@@ -1,5 +1,10 @@
+# 运行数据与构建产物
+data/
+dist/
+frontend/dist/
+frontend/node_modules/
 __pycache__/
 *.pyc
+*.exe
 .DS_Store
 Thumbs.db
-node_modules/

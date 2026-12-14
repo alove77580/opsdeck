@@ -1,0 +1,262 @@
+// 作者：Lethe；创建日期：2026-10-12。
+package app
+
+import "time"
+
+type ManualSiteBinding struct {
+	ID      string   `json:"id"`      // 手动绑定站点的稳定唯一标识
+	Name    string   `json:"name"`    // 站点显示名称
+	Domains []string `json:"domains"` // 绑定的域名列表，仅用于展示和检索
+	Path    string   `json:"path"`    // 站点静态内容目录绝对路径
+}
+
+type Server struct {
+	JarConcurrency int `json:"jarConcurrency"` // JAR 发布并发上限；零表示自动推荐，手动范围为一至十六
+
+	ID               string              `json:"id"`                         // 资源唯一编号；服务器、账号、安装包和任务使用随机编号
+	Name             string              `json:"name"`                       // 资源显示名称
+	Host             string              `json:"host"`                       // SSH 服务器的 IP 或主机名
+	Port             int                 `json:"port"`                       // SSH 端口，取值 1–65535
+	Username         string              `json:"username"`                   // 登录用户名
+	Fingerprint      string              `json:"fingerprint"`                // 管理员核对后的 SSH 主机公钥 SHA-256 指纹
+	BackupDir        string              `json:"backupDir"`                  // 目标服务器上的指定备份目录；空值表示自动选择
+	JarDir           string              `json:"jarDir"`                     // 旧版单目录字段，兼容已有配置与客户端
+	JarDirs          []string            `json:"jarDirs"`                    // 目标服务器上各项目的 JAR 目录，按配置顺序发现
+	AllowedSiteRoots []string            `json:"allowedSiteRoots,omitempty"` // 允许发布的站点根目录白名单
+	ManualSites      []ManualSiteBinding `json:"manualSites,omitempty"`      // 管理员手动绑定的站点列表
+	Production       bool                `json:"production"`                 // 是否为生产环境；用于全站警示与操作前确认
+	ReadOnly         bool                `json:"readOnly"`                   // 只读开关；启用时禁止发布和恢复
+	Secret           string              `json:"secret,omitempty"`           // AES-GCM 加密后的 SSH 认证资料；不返回给前端
+	HasCredentials   bool                `json:"hasCredentials"`             // 是否已保存认证资料，供前端展示
+}
+
+// jarDirectories 兼容旧版单目录；多目录配置存在时以新配置为准，未配置时返回空切片。
+func (s Server) jarDirectories() []string {
+	if len(s.JarDirs) > 0 {
+		return append([]string(nil), s.JarDirs...)
+	}
+	if s.JarDir != "" {
+		return []string{s.JarDir}
+	}
+	return []string{}
+}
+
+type Credentials struct {
+	Password   string `json:"password"`   // SSH 密码，仅在加密前短暂保存在内存中
+	PrivateKey string `json:"privateKey"` // SSH 私钥原文，与其他认证资料一起加密保存
+	Passphrase string `json:"passphrase"` // SSH 私钥口令，与其他认证资料一起加密保存
+}
+type User struct {
+	Name         string `json:"name,omitempty"`         // 可选姓名，显示操作人时优先于用户名，不参与登录和权限判断
+	ID           string `json:"id"`                     // 资源唯一编号；服务器、账号、安装包和任务使用随机编号
+	Username     string `json:"username"`               // 登录用户名
+	Role         string `json:"role"`                   // 账号角色：admin 管理员、operator 操作员、viewer 只读
+	PasswordHash string `json:"passwordHash,omitempty"` // 管理员账号密码的 bcrypt 哈希；不返回给前端
+}
+type Site struct {
+	ContainerID string   `json:"containerId,omitempty"` // 网站配置来源容器的完整编号；旧发现快照没有该字段
+	Source      string   `json:"source,omitempty"`      // 站点发现来源：host-nginx、docker-nginx、1panel、bt、manual
+	ConfigFile  string   `json:"configFile,omitempty"`  // 来源配置文件路径
+	TrustStatus string   `json:"trustStatus,omitempty"` // 安全信任状态：trusted、unverified、blocked
+	Note        string   `json:"note"`                  // OpsDeck 中维护的网站备注，不修改远端网站配置
+	ID          string   `json:"id"`                    // 资源唯一编号；服务器、账号、安装包和任务使用随机编号
+	Name        string   `json:"name"`                  // 资源显示名称
+	Domains     []string `json:"domains"`               // 从网站配置读取的绑定域名列表
+	Path        string   `json:"path"`                  // 目标服务器上的逻辑路径
+	RealPath    string   `json:"realPath"`              // 解析软链接后的真实内容目录
+	AllowedRoot string   `json:"allowedRoot"`           // 允许发布的网站目录范围，禁止更新网站根目录和范围外目录
+	Link        bool     `json:"link"`                  // 逻辑目录是否经过软链接
+	LinkTarget  string   `json:"linkTarget"`            // 软链接记录的原始目标路径
+	Primary     string   `json:"primary"`               // 同组主目录网站名称；没有主目录时标记为外部目录
+	Shared      []string `json:"shared"`                // 共用同一真实内容目录的全部网站名称
+	Valid       bool     `json:"valid"`                 // 目录是否存在且处于可发布范围
+	Problem     string   `json:"problem"`               // 目录异常的具体原因
+}
+type DirectoryMount struct {
+	Source     string `json:"source"`     // 宿主机上的持久目录绝对路径
+	Target     string `json:"target"`     // 容器内的目录绝对路径
+	ReadOnly   bool   `json:"readOnly"`   // 是否以只读方式挂载
+	Initialize bool   `json:"initialize"` // 是否允许创建宿主目录并按需修复目录本身的属主及写入权限，不递归修改文件
+}
+type ContainerMount struct {
+	Source   string `json:"source"`   // 现有挂载的宿主路径或卷名
+	Target   string `json:"target"`   // 现有挂载的容器路径
+	Type     string `json:"type"`     // Docker 挂载类型
+	ReadOnly bool   `json:"readOnly"` // 现有挂载是否只读
+}
+type Container struct {
+	BuildSource       string           `json:"buildSource"`       // 经过校验的原始 Dockerfile 或 auto.sh 绝对路径
+	BuildSourceKind   string           `json:"buildSourceKind"`   // 构建来源类型：dockerfile 独立配方、script 已识别的脚本模板
+	BuildSourceSHA256 string           `json:"buildSourceSHA256"` // 发现时构建来源的内容校验值，防止排队期间被替换
+	Mounts            []ContainerMount `json:"mounts"`            // 只读发现的实际挂载列表
+	ID                string           `json:"id"`                // 资源唯一编号；服务器、账号、安装包和任务使用随机编号
+	Name              string           `json:"name"`              // 资源显示名称
+	Image             string           `json:"image"`             // 当前容器使用的镜像引用
+	State             string           `json:"state"`             // Docker 容器运行状态
+	Health            string           `json:"health"`            // 已有 Docker 健康检查状态，未配置时为空
+	ComposeFile       string           `json:"composeFile"`       // 唯一且实际存在的 Compose 配置路径
+	Project           string           `json:"project"`           // 所属 Compose 项目名称
+	Service           string           `json:"service"`           // 所属 Compose 服务名称
+	JarPath           string           `json:"jarPath"`           // 与容器绑定的 JAR 路径
+	Dockerfile        string           `json:"dockerfile"`        // 已识别的构建配方路径
+	DeployMode        string           `json:"deployMode"`        // 发布方式：compose 使用已有配方，runtime 保留当前容器配置
+	ImageJarPath      string           `json:"imageJarPath"`      // 从容器启动参数识别的镜像内 JAR 完整路径
+	Deployable        bool             `json:"deployable"`        // 是否具备自动重建镜像的完整资料
+	Reason            string           `json:"reason"`            // 识别失败或备份目录推荐的说明
+	LogDirs           []string         `json:"logDirs"`           // 容器日志挂载对应的宿主机目录列表
+}
+type BackupCandidate struct {
+	Path   string `json:"path"`   // 目标服务器上的逻辑路径
+	Free   int64  `json:"free"`   // 备份候选磁盘剩余字节数
+	Reason string `json:"reason"` // 识别失败或备份目录推荐的说明
+}
+type ServerResources struct {
+	CPUCores        int   `json:"cpuCores"`        // 主机逻辑 CPU 核数
+	MemoryTotal     int64 `json:"memoryTotal"`     // 物理内存总字节数
+	MemoryAvailable int64 `json:"memoryAvailable"` // 采集时可用内存字节数
+}
+
+type ServerEnvironment struct {
+	OS               string   `json:"os"`               // 操作系统名称
+	Arch             string   `json:"arch"`             // 主机架构
+	User             string   `json:"user"`             // 当前登录用户名
+	IsRoot           bool     `json:"isRoot"`           // 是否为 root 用户
+	CanSudo          bool     `json:"canSudo"`          // 是否支持免密 sudo
+	DockerAvailable  bool     `json:"dockerAvailable"`  // Docker 服务是否可用
+	DockerVersion    string   `json:"dockerVersion"`    // Docker 版本号
+	ComposeAvailable bool     `json:"composeAvailable"` // Docker Compose 是否可用
+	WebServers       []string `json:"webServers"`       // 已探测的 Web 服务列表
+	SystemdAvailable bool     `json:"systemdAvailable"` // systemd 是否可用
+	Panels           []string `json:"panels"`           // 已识别的运维面板或系统特征
+}
+
+type Discovery struct {
+	RecommendedJarConcurrency int `json:"recommendedJarConcurrency"` // 按本次采集资源估算的保守 JAR 并发数
+
+	Resources   *ServerResources   `json:"resources,omitempty"`   // 只读采集的主机资源，用于推荐并发
+	Environment *ServerEnvironment `json:"environment,omitempty"` // 只读探测的服务器系统与运行环境信息
+
+	Sites      []Site              `json:"sites"`      // 发现的网站列表
+	Containers []Container         `json:"containers"` // 发现的容器列表
+	Images     []map[string]string `json:"images"`     // 本地镜像的仓库、标签、编号及体积
+	Backups    []BackupCandidate   `json:"backups"`    // 按优先顺序排列的备份目录候选
+	Warnings   []string            `json:"warnings"`   // 资源发现期间的异常与不支持项
+	At         time.Time           `json:"at"`         // 事件或发现完成时间
+}
+type Artifact struct {
+	ProtectedReason string    `json:"protectedReason,omitempty"` // 列表展示的使用中保护原因，不作为持久状态
+	UploadDirs      []string  `json:"uploadDirs,omitempty"`      // 从 JAR 配置识别的上传目录候选，仍需核对运行时覆盖配置
+	ID              string    `json:"id"`                        // 资源唯一编号；服务器、账号、安装包和任务使用随机编号
+	Name            string    `json:"name"`                      // 资源显示名称
+	Kind            string    `json:"kind"`                      // 资源或任务类型：site 前端、jar 后端、rollback 恢复
+	Size            int64     `json:"size"`                      // 压缩包原始文件大小，单位字节
+	Expanded        int64     `json:"expanded"`                  // 经过实际解压校验的内容大小，单位字节
+	SHA256          string    `json:"sha256"`                    // 安装包完整内容的 SHA-256 校验值
+	Root            string    `json:"root"`                      // 前端包的内容根目录，空值或 dist
+	Created         time.Time `json:"created"`                   // 记录创建时间
+}
+type Event struct {
+	At      time.Time `json:"at"`      // 事件或发现完成时间
+	Message string    `json:"message"` // 中文步骤日志或错误说明
+}
+type ScheduledReleasePlan struct {
+	ServerDigest    string         `json:"serverDigest"`              // 服务器配置摘要，执行前校验，不包含认证原文
+	Site            *Site          `json:"site,omitempty"`            // 已确认的网站范围
+	Container       *Container     `json:"container,omitempty"`       // 已确认的容器范围
+	Compose         map[string]any `json:"compose,omitempty"`         // 已确认的 Compose 发布参数
+	RemoteScheduled bool           `json:"remoteScheduled,omitempty"` // 是否已预置到目标服务器离线定时执行
+	RemoteScheduler string         `json:"remoteScheduler,omitempty"` // 目标服务器调度器类型：systemd / at / cron
+	RemoteDir       string         `json:"remoteDir,omitempty"`       // 目标服务器上的受保护任务/备份目录
+	RemoteUnit      string         `json:"remoteUnit,omitempty"`      // systemd unit 名、at job 编号或 cron 标记
+	RemoteSyncedAt  *time.Time     `json:"remoteSyncedAt,omitempty"`  // 最近一次成功同步远端状态的时间
+	RemoteSyncError string         `json:"remoteSyncError,omitempty"` // 最近一次远端同步失败原因
+}
+type Task struct {
+	RequestDigest string                `json:"requestDigest,omitempty"` // 独立 SQL 任务的原始请求摘要，用于重试去重，不含脚本或凭据原文
+	LogSummary    *TaskLogSummary       `json:"logSummary,omitempty"`    // 完成任务的日志摘要，完整日志保存在独立审计文件中
+	ScheduledFor  *time.Time            `json:"scheduledFor,omitempty"`  // 计划发布时间，使用带时区的绝对时间
+	ReleasePlan   *ScheduledReleasePlan `json:"releasePlan,omitempty"`   // 服务端持久化的执行范围
+
+	JarPath string     `json:"jarPath,omitempty"` // 经发现核对的 JAR 真实路径，用于同文件互斥
+	Started *time.Time `json:"started,omitempty"` // 实际获得执行名额的时间，排队期间为空
+
+	QueuePosition   int               `json:"queuePosition,omitempty"`   // 当前服务器发布队列中的位置，从一开始；仅查询时计算
+	QueueBlocked    bool              `json:"queueBlocked,omitempty"`    // 存在与当前任务冲突的待核对中断任务；仅查询时计算
+	Transfer        *TransferProgress `json:"transfer,omitempty"`        // 安装包到目标服务器的真实传输统计
+	DirectoryMounts []DirectoryMount  `json:"directoryMounts,omitempty"` // 创建任务时保存的服务映射快照
+	UploadDir       string            `json:"uploadDir,omitempty"`       // 发布者确认的运行时上传目录
+	ID              string            `json:"id"`                        // 资源唯一编号；服务器、账号、安装包和任务使用随机编号
+	ServerID        string            `json:"serverId"`                  // 任务所属服务器编号
+	ServerName      string            `json:"serverName"`                // 任务创建时的服务器名称快照
+	Kind            string            `json:"kind"`                      // 任务类型：site 前端、jar 后端、rollback 恢复、script 脚本、compose 批量发布、container 容器操作、cleanup 资源清理、database 独立数据库定时发布
+	Target          string            `json:"target"`                    // 网站编号、容器名称、远程脚本路径或 Compose 配置路径
+	TargetName      string            `json:"targetName"`                // 任务目标的显示名称快照
+	SiteNote        string            `json:"siteNote,omitempty"`        // 网站当前备注；查询任务时按服务器和网站编号补充，不改写历史名称
+	ArtifactID      string            `json:"artifactId"`                // 此次发布使用的已验证安装包编号
+	ReuseTaskID     string            `json:"reuseTaskId,omitempty"`     // 用户明确选择复用远端包时的来源任务编号，空值表示重新传输
+	BackupPath      string            `json:"backupPath"`                // 此次任务在远端的实际备份或恢复审计目录
+	BackupDeletedAt *time.Time        `json:"backupDeletedAt,omitempty"` // 备份文件实际删除或确认缺失的时间，保留发布历史
+	OriginalTask    string            `json:"originalTask,omitempty"`    // 恢复操作对应的原发布任务编号
+	Status          string            `json:"status"`                    // 任务状态，包括排队、执行、成功、失败、恢复和待核对
+	Actor           string            `json:"actor"`                     // 发起操作的登录账号用户名
+	ActorID         string            `json:"actorId,omitempty"`         // 发起账号的固定编号，用于个人通知归属，不随用户名变化
+	ActorName       string            `json:"actorName,omitempty"`       // 操作人的姓名或用户名显示快照，查询时优先补充现有账号姓名
+	Created         time.Time         `json:"created"`                   // 记录创建时间
+	Finished        *time.Time        `json:"finished,omitempty"`        // 任务确认结束时间；尚未结束时为空
+	Events          []Event           `json:"events"`                    // 按时间排列的任务步骤日志
+	Database        *ReleaseDatabase  `json:"database,omitempty"`        // 联动或独立发布的数据库变更；记录只整体替换，不就地修改
+}
+
+// TaskLogSummary 让列表与通知无需载入历史任务的全部日志。
+type TaskLogSummary struct {
+	status          string     // 摘要对应的状态，状态未变化且日志未追加时直接复用
+	Preview         []Event    `json:"-"`                         // 列表所需阶段与最近错误，最多保留有限的语义日志
+	Last            Event      `json:"last"`                      // 最近一条日志，保留历史耗时与结果提示
+	Started         *time.Time `json:"started,omitempty"`         // 旧版日志中记录的实际开始时间
+	Notice          string     `json:"notice"`                    // 根据当前任务状态生成的通知摘要
+	LegacyCancelled bool       `json:"legacyCancelled,omitempty"` // 旧版批量发布中实际未执行的任务
+}
+type ArtifactPolicy struct {
+	GroupBy     string     `json:"groupBy"`               // 分组方式：filename 按类型和文件名，kind 仅按类型
+	Enabled     bool       `json:"enabled"`               // 是否启用安装包自动清理，默认关闭
+	KeepCount   int        `json:"keepCount"`             // 每个保留分组保留的最新份数
+	LastAttempt *time.Time `json:"lastAttempt,omitempty"` // 最近执行保留策略的时间
+	LastSuccess *time.Time `json:"lastSuccess,omitempty"` // 最近清理成功时间
+	LastDeleted int        `json:"lastDeleted"`           // 最近一次清理删除的记录数
+	LastError   string     `json:"lastError,omitempty"`   // 最近清理失败原因
+}
+type BackupPolicy struct {
+	Enabled       bool       `json:"enabled"`               // 是否启用定期清理，默认关闭
+	IntervalHours int        `json:"intervalHours"`         // 两次自动清理之间的小时数
+	KeepCount     int        `json:"keepCount"`             // 每个发布目标至少保留的最新备份份数
+	NextRunAt     *time.Time `json:"nextRunAt,omitempty"`   // 下次自动清理计划时间，保存策略后重新计时
+	LastAttempt   *time.Time `json:"lastAttempt,omitempty"` // 最近一次自动或手动清理尝试时间
+	LastSuccess   *time.Time `json:"lastSuccess,omitempty"` // 最近一次清理成功时间
+	LastError     string     `json:"lastError,omitempty"`   // 最近一次清理失败原因，不包含认证资料
+}
+type State struct {
+	Databases             []DatabaseConnection        `json:"databases,omitempty"`        // 数据库连接配置，密码加密保存
+	AIMemories            []AIMemory                  `json:"aiMemories,omitempty"`       // 按账号隔离的候选与已确认长期记忆
+	AIMemorySettings      map[string]AIMemorySettings `json:"aiMemorySettings,omitempty"` // 按账号保存提取和召回开关
+	AIImages              map[string]AIStoredImage    `json:"aiImages,omitempty"`         // 按账号保存聊天图片的元数据，文件单独存放
+	AIConversations       []AIConversation            `json:"aiConversations,omitempty"`  // 按账号隔离的连续聊天会话，历史问答可迁入
+	AIPreferences         map[string]AIPreference     `json:"aiPreferences,omitempty"`    // 按账号保存悬浮助手是否显示
+	NoticeStates          map[string]NoticeState      `json:"noticeStates,omitempty"`     // 按账号编号保存通知已读和清空状态，不删除发布或 AI 历史
+	AIConfig              AIConfig                    `json:"aiConfig"`                   // 旧版全局配置，仅保留兼容存档，不作为账号调用的后备配置
+	AIConfigs             map[string]AIConfig         `json:"aiConfigs,omitempty"`        // 按账号编号隔离的平台、默认模型和加密接口密钥
+	AIConfigAccountScoped  bool                        `json:"aiConfigAccountScoped"`            // 已完成账号隔离升级，防止后续删减账号时重新分配旧全局配置
+	JarDirsDefaultMigrated bool                        `json:"jarDirsDefaultMigrated,omitempty"` // 已完成历史服务器默认 JAR 目录迁移，新建服务器不再默认 /ldmc
+	AIRecords             []AIRecord                  `json:"aiRecords,omitempty"`        // 持久化 AI 询问、测试、用量和估算费用
+	Notifications         []NotificationChannel       `json:"notifications,omitempty"`    // 管理员配置的通知渠道，认证配置加密保存
+	Scripts               []RemoteScript              `json:"scripts"`                    // 只保存远程脚本绑定，不保存脚本正文
+
+	ArtifactPolicy ArtifactPolicy                         `json:"artifactPolicy"` // 安装包仓库的全局保留策略
+	ServiceMounts  map[string]map[string][]DirectoryMount `json:"serviceMounts"`  // 按服务器和容器名称保存持久目录映射
+	BackupPolicies map[string]BackupPolicy                `json:"backupPolicies"` // 按服务器保存清理策略及执行结果
+	Discoveries    map[string]Discovery                   `json:"discoveries"`    // 按服务器保存最近成功的资源快照，重启和重新登录后仍可读取
+	SiteNotes      map[string]map[string]string           `json:"siteNotes"`      // 按服务器编号和网站编号保存的本地备注
+	Servers        []Server                               `json:"servers"`        // 持久化服务器配置列表，其中认证资料已加密
+	Users          []User                                 `json:"users"`          // 账号列表，其中密码仅保存哈希
+	Artifacts      []Artifact                             `json:"artifacts"`      // 已上传并通过校验的安装包记录
+	Tasks          []Task                                 `json:"tasks"`          // 持久化发布及恢复任务记录
+}

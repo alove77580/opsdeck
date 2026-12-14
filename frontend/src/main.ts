@@ -1,0 +1,48 @@
+// 作者：Lethe；创建日期：2026-10-12。
+import { createApp, defineAsyncComponent, defineComponent, h, onMounted, onUnmounted, ref } from 'vue'
+// 性能模式需在首屏渲染前生效，避免先播放一轮动画。
+import './performanceMode'
+const App = defineAsyncComponent(() => import('./App.vue'))
+const LandingHome = defineAsyncComponent(() => import('./LandingHome.vue'))
+import { desktopEnvironment } from './desktopDownload.mjs'
+import './style.css'
+import './login.css'
+import './opsdeck.css'
+import './ui-effects.css'
+import './glass/glass.css'
+import './glass/glass.js'
+
+function shouldEnterWebApp() {
+  if (desktopEnvironment(navigator).desktop) return true
+  const path = location.pathname || '/'
+  if (path.startsWith('/web') || path.startsWith('/app')) return true
+  const params = new URLSearchParams(location.search)
+  for (const key of ['log', 'server', 'view', 'tab', 'workspace', 'task']) {
+    if (params.has(key)) return true
+  }
+  return false
+}
+
+const WebEntryRoot = defineComponent({
+  setup() {
+    const inWeb = ref(shouldEnterWebApp())
+    function sync() {
+      inWeb.value = shouldEnterWebApp()
+    }
+    function enterWeb() {
+      if (!location.pathname.startsWith('/web')) {
+        history.pushState({}, '', '/web')
+      }
+      inWeb.value = true
+    }
+    onMounted(() => window.addEventListener('popstate', sync))
+    onUnmounted(() => window.removeEventListener('popstate', sync))
+    return () => (inWeb.value ? h(App) : h(LandingHome, { onEnterWeb: enterWeb }))
+  }
+})
+
+if (window.opsdeckAssistant && ['pet', 'chat'].includes(window.opsdeckAssistant.role)) {
+  void import('./DesktopAssistant.vue').then(({ default: DesktopAssistant }) => createApp(DesktopAssistant).mount('#app'))
+} else {
+  createApp(WebEntryRoot).mount('#app')
+}

@@ -1,0 +1,18 @@
+services:
+  opsdeck:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+    container_name: opsdeck
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8088:8088"
+    environment:
+      AUTOSHIP_LISTEN: "0.0.0.0:8088"
+      AUTOSHIP_DATA_DIR: "/app/data"
+      AUTOSHIP_WEB_DIR: "/app/web"
+      AUTOSHIP_ADMIN_USER: "admin"
+      # 首次启动请设置至少 12 位管理员密码，初始化后可移除该环境变量
+      AUTOSHIP_ADMIN_PASSWORD: "${OPSDECK_ADMIN_PASSWORD:?请在启动前设置至少 12 位 OPSDECK_ADMIN_PASSWORD}"
+    volumes:
+      - ./data:/app/data
