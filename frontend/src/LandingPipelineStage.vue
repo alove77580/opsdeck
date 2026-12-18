@@ -3,6 +3,31 @@
 // 云舵官网核心动画舞台：参考 Mira 吞吐流水线视觉叙事，左侧 10 个运维/研发场景节点
 // 持续向中央「云舵像素核心」发射彩色像素数据流，右侧源源不断弹出云舵安全交付成果卡片。
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { isEn } from './i18n'
+
+const nodeShortEn: Record<string, string> = {
+  site: 'Web',
+  jar: 'Docker',
+  db: 'Database',
+  ssh: 'SSH',
+  ai: 'AI Ops',
+  work: 'Collab',
+  shield: 'Guard',
+  schedule: 'Cron',
+  notify: 'Alerts',
+  plugin: 'Plugins',
+}
+
+const cardTitleEn: Record<string, string> = {
+  cutover: 'Instant Cutover',
+  rollback: 'Auto Rollback',
+  sql: 'SQL Migration Guard',
+  health: 'Health Checks Pass',
+  notify: 'Live Multi-Device Sync',
+  zero: 'Isolated Recreate',
+  audit: 'Full Audit Trail',
+  plugin: 'Ed25519 Signed',
+}
 
 const props = withDefaults(defineProps<{
   theme?: 'dark' | 'light'
@@ -465,7 +490,7 @@ watch([() => props.theme, hoveredNode], () => {
             </svg>
           </span>
           <span class="yd-node-pill">
-            <i>{{ node.short }}</i>
+            <i>{{ isEn ? (nodeShortEn[node.id] || node.short) : node.short }}</i>
           </span>
         </button>
       </div>
@@ -491,7 +516,7 @@ watch([() => props.theme, hoveredNode], () => {
           </div>
         </div>
         <span class="yd-core-shadow" aria-hidden="true"></span>
-        <span class="yd-core-caption">云舵调度引擎</span>
+        <span class="yd-core-caption">{{ isEn ? 'OpsDeck Engine' : '云舵调度引擎' }}</span>
       </div>
 
       <!-- 右侧：分批弹出的云舵交付成果卡片 -->
@@ -544,7 +569,7 @@ watch([() => props.theme, hoveredNode], () => {
               </template>
             </svg>
           </div>
-          <span class="yd-artifact-pill">{{ item.card.title }}</span>
+          <span class="yd-artifact-pill">{{ isEn ? (cardTitleEn[item.card.id] || item.card.title) : item.card.title }}</span>
         </div>
       </div>
 
@@ -562,9 +587,9 @@ watch([() => props.theme, hoveredNode], () => {
           @blur="hoveredNode = null"
         >
           <span class="yd-legend-bar" :style="{ backgroundColor: node.color }"></span>
-          <small>{{ node.short }}</small>
+          <small>{{ isEn ? (nodeShortEn[node.id] || node.short) : node.short }}</small>
         </button>
-        <span class="yd-legend-metric">零停机</span>
+        <span class="yd-legend-metric">{{ isEn ? 'Zero Downtime' : '零停机' }}</span>
       </div>
     </div>
   </section>

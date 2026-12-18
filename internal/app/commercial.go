@@ -483,15 +483,20 @@ func generateRedeemCode() (string, error) {
 }
 
 func (a *App) registerCommercial(m *http.ServeMux) {
-	// 公开信息与云端邮箱注册/找回密码
+	// 公开信息、验证码、GitHub 星标与云端邮箱注册/找回密码
 	m.HandleFunc("GET /api/cloud/public-info", a.cloudPublicInfoHTTP)
+	m.HandleFunc("GET /api/auth/captcha", a.authCaptchaHTTP)
+	m.HandleFunc("GET /api/public/github-meta", a.githubMetaHTTP)
 	m.HandleFunc("POST /api/auth/email/send-code", a.sendEmailCodeHTTP)
 	m.HandleFunc("POST /api/auth/register", a.registerAccountHTTP)
 	m.HandleFunc("POST /api/auth/reset-password", a.resetPasswordHTTP)
 
-	// 个人订阅控制台（任意已登录账号可用）
+	// 个人订阅与设备/服务器控制台（任意已登录账号可用）
 	m.HandleFunc("GET /api/account/subscription", a.accountSubscriptionHTTP)
 	m.HandleFunc("POST /api/account/redeem", a.accountRedeemHTTP)
+	m.HandleFunc("GET /api/account/devices", a.accountDevicesHTTP)
+	m.HandleFunc("POST /api/account/devices/{id}/logout", a.accountDeviceLogoutHTTP)
+	m.HandleFunc("GET /api/account/servers", a.accountServersHTTP)
 
 	// 商业化管理后台（仅超级管理员可用）
 	m.HandleFunc("GET /api/admin/commercial/overview", a.adminCommercialOverviewHTTP)
@@ -528,10 +533,13 @@ func (a *App) requireCommercialAdmin(w http.ResponseWriter, r *http.Request) (Us
 func (a *App) cloudPublicInfoHTTP(w http.ResponseWriter, r *http.Request) {
 	_, smtpOK := a.resolveSMTPConfig()
 	cloud := isCloudMode()
+	captchaProvider, turnstileSiteKey, _ := resolveCaptchaProvider()
 	writeJSON(w, 200, map[string]any{
 		"cloudMode":           cloud,
 		"registrationEnabled": cloud,
 		"smtpConfigured":      smtpOK,
+		"captchaProvider":     captchaProvider,
+		"turnstileSiteKey":    turnstileSiteKey,
 		"officialEndpoint":    officialEndpoint(),
 		"plans":               planCatalog(),
 	})
@@ -543,10 +551,17 @@ func (a *App) sendEmailCodeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Email   string `json:"email"`
-		Purpose string `json:"purpose"`
+		Email          string `json:"email"`
+		Purpose        string `json:"purpose"`
+		CaptchaID      string `json:"captchaId"`
+		CaptchaCode    string `json:"captchaCode"`
+		TurnstileToken string `json:"turnstileToken"`
 	}
 	if !decode(w, r, &in) {
+		return
+	}
+	if err := a.verifyCaptcha(r, in.CaptchaID, in.CaptchaCode, in.TurnstileToken); err != nil {
+		fail(w, 400, err.Error())
 		return
 	}
 	email, ok := normalizeEmail(in.Email)
@@ -791,8 +806,9 @@ func (a *App) registerAccountHTTP(w http.ResponseWriter, r *http.Request) {
 	publicUser.PasswordHash = ""
 	token := newID() + newID()
 	expires := a.sessionNow().Add(sessionTTL)
+	deviceMeta := parseClientDeviceMeta(r, a.clientIP(r), a.sessionNow())
 	a.mu.Lock()
-	a.sessions[sessionKey(token)] = session{User: publicUser, Expires: expires, PasswordMark: mark}
+	a.sessions[sessionKey(token)] = session{User: publicUser, Expires: expires, PasswordMark: mark, Device: deviceMeta}
 	a.loginCookie(w, "autoship_session", token, expires)
 	a.persistSessionsLocked("注册登录")
 	a.mu.Unlock()

@@ -1,14 +1,28 @@
 <script setup lang="ts">
 // 作者：Lethe；创建日期：2026-12-18。
-// 云端登录 / 邮箱验证码注册 / 找回密码弹窗。
-import { computed, onUnmounted, reactive, ref, watch } from 'vue'
+// 云端登录 / 邮箱验证码注册 / 找回密码弹窗：支持内置图形验证码、Cloudflare Turnstile 与中英文切换。
+import { computed, nextTick, onUnmounted, reactive, ref, watch } from 'vue'
 import Icon from './Icon.vue'
+import { messages } from './i18n'
+
+declare global {
+  interface Window {
+    turnstile?: {
+      render: (container: HTMLElement, options: Record<string, unknown>) => string
+      reset: (widgetId?: string) => void
+      remove: (widgetId?: string) => void
+    }
+  }
+}
 
 const props = defineProps<{
   open: boolean
   initialMode?: 'login' | 'register' | 'reset'
   registrationEnabled?: boolean
   smtpConfigured?: boolean
+  captchaProvider?: 'builtin' | 'turnstile' | 'off'
+  turnstileSiteKey?: string
+  theme?: 'dark' | 'light'
 }>()
 
 const emit = defineEmits<{
@@ -16,6 +30,7 @@ const emit = defineEmits<{
   success: [payload: { mode: 'login' | 'register' | 'reset' }]
 }>()
 
+const t = computed(() => messages.value.auth)
 const mode = ref<'login' | 'register' | 'reset'>(props.initialMode || 'login')
 const busy = ref(false)
 const sendingCode = ref(false)
@@ -23,6 +38,18 @@ const cooldown = ref(0)
 const error = ref('')
 const feedback = ref('')
 let timer: ReturnType<typeof setInterval> | undefined
+
+// 验证码状态
+const effectiveCaptchaProvider = ref<'builtin' | 'turnstile' | 'off'>(props.captchaProvider || 'builtin')
+const effectiveSiteKey = ref(props.turnstileSiteKey || '')
+const captchaId = ref('')
+const captchaImage = ref('')
+const captchaCode = ref('')
+const captchaLoading = ref(false)
+const turnstileToken = ref('')
+const turnstileEl = ref<HTMLElement | null>(null)
+const turnstileError = ref('')
+let turnstileWidgetId: string | null = null
 
 const form = reactive({
   username: '',
@@ -35,14 +62,149 @@ const form = reactive({
 })
 
 const title = computed(() =>
-  mode.value === 'register' ? '免费注册云舵账号' : mode.value === 'reset' ? '通过邮箱重置密码' : '登录云舵工作台'
+  mode.value === 'register'
+    ? t.value.titleRegister
+    : mode.value === 'reset'
+      ? t.value.titleReset
+      : t.value.titleLogin
 )
+
+function cleanupTurnstile() {
+  if (turnstileWidgetId && window.turnstile) {
+    try { window.turnstile.remove(turnstileWidgetId) } catch { /* 忽略清理异常 */ }
+  }
+  turnstileWidgetId = null
+  turnstileToken.value = ''
+}
+
+function loadTurnstileScript(): Promise<void> {
+  if (window.turnstile) return Promise.resolve()
+  const existing = document.querySelector('script[data-turnstile-script="1"]') as HTMLScriptElement | null
+  if (existing) {
+    return new Promise((resolve, reject) => {
+      existing.addEventListener('load', () => resolve(), { once: true })
+      existing.addEventListener('error', () => reject(new Error('turnstile-load-failed')), { once: true })
+    })
+  }
+  return new Promise((resolve, reject) => {
+    const script = document.createElement('script')
+    script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
+    script.async = true
+    script.defer = true
+    script.dataset.turnstileScript = '1'
+    script.onload = () => resolve()
+    script.onerror = () => reject(new Error('turnstile-load-failed'))
+    document.head.appendChild(script)
+  })
+}
+
+async function mountTurnstile() {
+  cleanupTurnstile()
+  turnstileError.value = ''
+  if (!effectiveSiteKey.value) return
+  try {
+    await loadTurnstileScript()
+    await nextTick()
+    if (!turnstileEl.value || !window.turnstile) return
+    turnstileWidgetId = window.turnstile.render(turnstileEl.value, {
+      sitekey: effectiveSiteKey.value,
+      theme: props.theme === 'light' ? 'light' : 'dark',
+      callback: (token: string) => {
+        turnstileToken.value = token
+      },
+      'expired-callback': () => {
+        turnstileToken.value = ''
+      },
+      'error-callback': () => {
+        turnstileToken.value = ''
+        turnstileError.value = t.value.turnstileError
+      }
+    })
+  } catch {
+    turnstileError.value = t.value.turnstileError
+  }
+}
+
+async function refreshCaptcha() {
+  captchaCode.value = ''
+  if (effectiveCaptchaProvider.value === 'off') return
+  if (effectiveCaptchaProvider.value === 'turnstile') {
+    if (turnstileWidgetId && window.turnstile) {
+      turnstileToken.value = ''
+      window.turnstile.reset(turnstileWidgetId)
+    } else {
+      await mountTurnstile()
+    }
+    return
+  }
+  captchaLoading.value = true
+  try {
+    const res = await fetch('/api/auth/captcha', { cache: 'no-store' })
+    const data = await res.json().catch(() => ({}))
+    if (data.provider === 'off') {
+      effectiveCaptchaProvider.value = 'off'
+      return
+    }
+    if (data.provider === 'turnstile' && data.siteKey) {
+      effectiveCaptchaProvider.value = 'turnstile'
+      effectiveSiteKey.value = data.siteKey
+      await mountTurnstile()
+      return
+    }
+    effectiveCaptchaProvider.value = 'builtin'
+    captchaId.value = data.id || ''
+    captchaImage.value = data.image || ''
+  } catch {
+    captchaId.value = ''
+    captchaImage.value = ''
+  } finally {
+    captchaLoading.value = false
+  }
+}
+
+function buildCaptchaPayload() {
+  if (effectiveCaptchaProvider.value === 'turnstile') {
+    return { turnstileToken: turnstileToken.value }
+  }
+  if (effectiveCaptchaProvider.value === 'builtin') {
+    return { captchaId: captchaId.value, captchaCode: captchaCode.value.trim() }
+  }
+  return {}
+}
+
+function validateCaptchaReady(): boolean {
+  if (effectiveCaptchaProvider.value === 'off') return true
+  if (effectiveCaptchaProvider.value === 'turnstile') {
+    if (!turnstileToken.value) {
+      error.value = t.value.errCaptchaRequired
+      return false
+    }
+    return true
+  }
+  if (!captchaId.value || !captchaCode.value.trim()) {
+    error.value = t.value.errCaptchaRequired
+    return false
+  }
+  return true
+}
+
+watch(() => props.captchaProvider, (v) => {
+  if (v) effectiveCaptchaProvider.value = v
+})
+watch(() => props.turnstileSiteKey, (v) => {
+  if (v !== undefined) effectiveSiteKey.value = v
+})
 
 watch(() => props.open, (v) => {
   if (v) {
     mode.value = props.initialMode || 'login'
     error.value = ''
     feedback.value = ''
+    if (props.captchaProvider) effectiveCaptchaProvider.value = props.captchaProvider
+    if (props.turnstileSiteKey) effectiveSiteKey.value = props.turnstileSiteKey
+    void refreshCaptcha()
+  } else {
+    cleanupTurnstile()
   }
 })
 
@@ -54,6 +216,7 @@ function switchMode(next: 'login' | 'register' | 'reset') {
   mode.value = next
   error.value = ''
   feedback.value = ''
+  void refreshCaptcha()
 }
 
 function startCooldown(seconds = 60) {
@@ -72,9 +235,10 @@ async function sendCode() {
   if (sendingCode.value || cooldown.value > 0) return
   const email = form.email.trim()
   if (!email) {
-    error.value = '请先输入邮箱地址'
+    error.value = t.value.errEmailRequired
     return
   }
+  if (!validateCaptchaReady()) return
   sendingCode.value = true
   error.value = ''
   feedback.value = ''
@@ -82,14 +246,20 @@ async function sendCode() {
     const res = await fetch('/api/auth/email/send-code', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-AutoShip-Request': '1' },
-      body: JSON.stringify({ email, purpose: mode.value === 'reset' ? 'reset' : 'register' })
+      body: JSON.stringify({
+        email,
+        purpose: mode.value === 'reset' ? 'reset' : 'register',
+        ...buildCaptchaPayload()
+      })
     })
     const data = await res.json().catch(() => ({}))
     if (!res.ok) throw new Error(data.error || '发送验证码失败')
-    feedback.value = '验证码已发送至邮箱，10 分钟内有效'
+    feedback.value = t.value.okCodeSent
     startCooldown(Number(data.cooldownSeconds) || 60)
+    void refreshCaptcha()
   } catch (e) {
     error.value = (e as Error).message || '发送验证码失败'
+    void refreshCaptcha()
   } finally {
     sendingCode.value = false
   }
@@ -102,15 +272,21 @@ async function submit() {
 
   if (mode.value === 'login') {
     if (!form.username.trim() || !form.password) {
-      error.value = '请输入用户名/邮箱和密码'
+      error.value = t.value.errLoginRequired
       return
     }
+    if (!validateCaptchaReady()) return
     busy.value = true
     try {
       const res = await fetch('/api/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-AutoShip-Request': '1' },
-        body: JSON.stringify({ username: form.username.trim(), password: form.password, remember: form.remember })
+        body: JSON.stringify({
+          username: form.username.trim(),
+          password: form.password,
+          remember: form.remember,
+          ...buildCaptchaPayload()
+        })
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(data.error || '登录失败')
@@ -118,6 +294,7 @@ async function submit() {
       emit('close')
     } catch (e) {
       error.value = (e as Error).message || '登录失败'
+      void refreshCaptcha()
     } finally {
       busy.value = false
     }
@@ -125,15 +302,15 @@ async function submit() {
   }
 
   if (form.password.length < 12) {
-    error.value = '密码长度至少需要 12 位'
+    error.value = t.value.errPassLen
     return
   }
   if (form.password !== form.confirmPassword) {
-    error.value = '两次输入的密码不一致'
+    error.value = t.value.errPassMatch
     return
   }
   if (!form.email.trim() || !form.code.trim()) {
-    error.value = '请填写邮箱地址和 6 位验证码'
+    error.value = t.value.errEmailCodeRequired
     return
   }
 
@@ -141,7 +318,7 @@ async function submit() {
   try {
     if (mode.value === 'register') {
       if (!form.username.trim()) {
-        error.value = '请输入用户名（3–40 位字母、数字、下划线或短横线）'
+        error.value = t.value.errUsernameRequired
         busy.value = false
         return
       }
@@ -172,12 +349,13 @@ async function submit() {
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(data.error || '重置密码失败')
-      feedback.value = '密码已重置，请使用新密码登录'
+      feedback.value = t.value.okResetDone
       form.username = form.email.trim()
       form.password = ''
       form.confirmPassword = ''
       form.code = ''
       mode.value = 'login'
+      void refreshCaptcha()
       emit('success', { mode: 'reset' })
     }
   } catch (e) {
@@ -187,7 +365,10 @@ async function submit() {
   }
 }
 
-onUnmounted(() => clearInterval(timer))
+onUnmounted(() => {
+  clearInterval(timer)
+  cleanupTurnstile()
+})
 </script>
 
 <template>
@@ -196,70 +377,131 @@ onUnmounted(() => clearInterval(timer))
       <section class="cloud-auth-dialog" role="dialog" aria-modal="true" :aria-label="title">
         <header class="cloud-auth-head">
           <div>
-            <span class="cloud-auth-eyebrow">云舵 OpsDeck</span>
+            <span class="cloud-auth-eyebrow">{{ t.eyebrow }}</span>
             <h3>{{ title }}</h3>
           </div>
-          <button type="button" class="cloud-close-btn" aria-label="关闭" @click="emit('close')">×</button>
+          <button type="button" class="cloud-close-btn" :aria-label="t.close" @click="emit('close')">×</button>
         </header>
 
         <div class="cloud-auth-tabs" role="tablist">
-          <button type="button" :class="{ active: mode === 'login' }" @click="switchMode('login')">账号登录</button>
-          <button v-if="registrationEnabled !== false" type="button" :class="{ active: mode === 'register' }" @click="switchMode('register')">免费注册</button>
-          <button v-if="registrationEnabled !== false" type="button" :class="{ active: mode === 'reset' }" @click="switchMode('reset')">找回密码</button>
+          <button type="button" :class="{ active: mode === 'login' }" @click="switchMode('login')">{{ t.tabLogin }}</button>
+          <button v-if="registrationEnabled !== false" type="button" :class="{ active: mode === 'register' }" @click="switchMode('register')">{{ t.tabRegister }}</button>
+          <button v-if="registrationEnabled !== false" type="button" :class="{ active: mode === 'reset' }" @click="switchMode('reset')">{{ t.tabReset }}</button>
         </div>
 
         <form class="cloud-auth-form" @submit.prevent="submit">
           <template v-if="mode === 'login'">
             <label class="cloud-field">
-              <span>用户名或邮箱</span>
-              <input v-model="form.username" type="text" autocomplete="username" placeholder="输入用户名或绑定邮箱" required>
+              <span>{{ t.usernameLabel }}</span>
+              <input v-model="form.username" type="text" autocomplete="username" :placeholder="t.usernamePlaceholder" required>
             </label>
             <label class="cloud-field">
-              <span>密码</span>
-              <input v-model="form.password" type="password" autocomplete="current-password" placeholder="输入登录密码" required>
+              <span>{{ t.passwordLabel }}</span>
+              <input v-model="form.password" type="password" autocomplete="current-password" :placeholder="t.passwordPlaceholder" required>
             </label>
+
+            <!-- 登录人机验证 -->
+            <div v-if="effectiveCaptchaProvider === 'builtin'" class="cloud-field">
+              <span>{{ t.captchaLabel }}</span>
+              <div class="cloud-captcha-row">
+                <input
+                  v-model="captchaCode"
+                  type="text"
+                  maxlength="6"
+                  autocomplete="off"
+                  :placeholder="t.captchaPlaceholder"
+                  required
+                >
+                <button
+                  type="button"
+                  class="cloud-captcha-img-btn"
+                  :title="t.captchaRefresh"
+                  :disabled="captchaLoading"
+                  @click="refreshCaptcha"
+                >
+                  <img v-if="captchaImage" :src="captchaImage" alt="captcha">
+                  <span v-else>…</span>
+                </button>
+              </div>
+            </div>
+            <div v-else-if="effectiveCaptchaProvider === 'turnstile'" class="cloud-field">
+              <span>{{ t.turnstileLabel }}</span>
+              <div ref="turnstileEl" class="cloud-turnstile-box"></div>
+              <small v-if="turnstileError" class="cloud-turnstile-err">{{ turnstileError }}</small>
+            </div>
+
             <label class="cloud-check">
               <input v-model="form.remember" type="checkbox">
-              <span>在此设备保持登录 30 天</span>
+              <span>{{ t.rememberMe }}</span>
             </label>
           </template>
 
           <template v-else>
             <div v-if="smtpConfigured === false" class="cloud-warn">
-              当前实例尚未配置邮件发信服务（SMTP），请管理员先在商业后台配置后使用验证码功能。
+              {{ t.smtpWarn }}
             </div>
+
+            <!-- 注册/重置发码前人机验证 -->
+            <div v-if="effectiveCaptchaProvider === 'builtin'" class="cloud-field">
+              <span>{{ t.captchaLabel }}</span>
+              <div class="cloud-captcha-row">
+                <input
+                  v-model="captchaCode"
+                  type="text"
+                  maxlength="6"
+                  autocomplete="off"
+                  :placeholder="t.captchaPlaceholder"
+                >
+                <button
+                  type="button"
+                  class="cloud-captcha-img-btn"
+                  :title="t.captchaRefresh"
+                  :disabled="captchaLoading"
+                  @click="refreshCaptcha"
+                >
+                  <img v-if="captchaImage" :src="captchaImage" alt="captcha">
+                  <span v-else>…</span>
+                </button>
+              </div>
+            </div>
+            <div v-else-if="effectiveCaptchaProvider === 'turnstile'" class="cloud-field">
+              <span>{{ t.turnstileLabel }}</span>
+              <div ref="turnstileEl" class="cloud-turnstile-box"></div>
+              <small v-if="turnstileError" class="cloud-turnstile-err">{{ turnstileError }}</small>
+            </div>
+
             <label class="cloud-field">
-              <span>邮箱地址</span>
+              <span>{{ t.emailLabel }}</span>
               <div class="cloud-code-row">
-                <input v-model="form.email" type="email" autocomplete="email" placeholder="name@example.com" required>
+                <input v-model="form.email" type="email" autocomplete="email" :placeholder="t.emailPlaceholder" required>
                 <button type="button" class="cloud-code-btn" :disabled="sendingCode || cooldown > 0" @click="sendCode">
-                  {{ sendingCode ? '发送中…' : cooldown > 0 ? `${cooldown}s 后重试` : '获取验证码' }}
+                  {{ sendingCode ? t.sending : cooldown > 0 ? t.retryAfter.replace('{s}', String(cooldown)) : t.sendCode }}
                 </button>
               </div>
             </label>
             <label class="cloud-field">
-              <span>邮箱验证码</span>
-              <input v-model="form.code" type="text" inputmode="numeric" maxlength="6" placeholder="输入 6 位数字验证码" required>
+              <span>{{ t.emailCodeLabel }}</span>
+              <input v-model="form.code" type="text" inputmode="numeric" maxlength="6" :placeholder="t.emailCodePlaceholder" required>
             </label>
             <template v-if="mode === 'register'">
               <div class="cloud-field-grid">
                 <label class="cloud-field">
-                  <span>登录用户名</span>
-                  <input v-model="form.username" type="text" placeholder="3-40 位字母/数字/下划线" required>
+                  <span>{{ t.regUsernameLabel }}</span>
+                  <input v-model="form.username" type="text" :placeholder="t.regUsernamePlaceholder" required>
                 </label>
                 <label class="cloud-field">
-                  <span>显示姓名（可选）</span>
-                  <input v-model="form.name" type="text" placeholder="例如 张三">
+                  <span>{{ t.displayNameLabel }}</span>
+                  <input v-model="form.name" type="text" :placeholder="t.displayNamePlaceholder">
                 </label>
               </div>
             </template>
             <label class="cloud-field">
-              <span>{{ mode === 'reset' ? '新密码（至少 12 位）' : '登录密码（至少 12 位）' }}</span>
-              <input v-model="form.password" type="password" autocomplete="new-password" minlength="12" placeholder="至少 12 位安全密码" required>
+              <span>{{ mode === 'reset' ? t.newPassLabel : t.regPassLabel }}</span>
+              <input v-model="form.password" type="password" autocomplete="new-password" minlength="12" :placeholder="t.passMinPlaceholder" required>
             </label>
             <label class="cloud-field">
-              <span>确认密码</span>
-              <input v-model="form.confirmPassword" type="password" autocomplete="new-password" minlength="12" placeholder="再次输入密码" required>
+              <span>{{ t.confirmPassLabel }}</span>
+              <input v-model="form.confirmPassword" type="password" autocomplete="new-password" minlength="12" :placeholder="t.confirmPassPlaceholder" required>
             </label>
           </template>
 
@@ -268,7 +510,7 @@ onUnmounted(() => clearInterval(timer))
 
           <button type="submit" class="cloud-submit-btn" :disabled="busy">
             <Icon name="arrow" :size="15" />
-            <span>{{ busy ? '处理中…' : (mode === 'login' ? '立即登录' : mode === 'register' ? '注册并进入云舵' : '确认重置密码') }}</span>
+            <span>{{ busy ? t.processing : (mode === 'login' ? t.submitLogin : mode === 'register' ? t.submitRegister : t.submitReset) }}</span>
           </button>
         </form>
       </section>
@@ -290,6 +532,8 @@ onUnmounted(() => clearInterval(timer))
 }
 .cloud-auth-dialog {
   width: min(440px, 100%);
+  max-height: 92vh;
+  overflow: auto;
   border-radius: 20px;
   padding: 24px 24px 22px;
   background: #111827;
@@ -348,71 +592,101 @@ onUnmounted(() => clearInterval(timer))
 }
 .cloud-auth-tabs button.active {
   background: rgba(59, 130, 246, 0.22);
-  color: #ffffff;
+  color: #eff6ff;
 }
 .cloud-auth-form {
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
+.cloud-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12.5px;
+  color: #cbd5e1;
+}
+.cloud-field input {
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  background: rgba(255, 255, 255, 0.05);
+  color: #f8fafc;
+  font-size: 13.5px;
+  outline: none;
+}
+.cloud-field input:focus {
+  border-color: #60a5fa;
+}
 .cloud-field-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 10px;
 }
-.cloud-field {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  font-size: 12.5px;
-  color: #cbd5e1;
-}
-.cloud-field input {
-  height: 38px;
-  padding: 0 12px;
-  border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(255, 255, 255, 0.05);
-  color: #f8fafc;
-  font-size: 13.5px;
-}
-.cloud-field input:focus {
-  outline: none;
-  border-color: #60a5fa;
-  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.22);
-}
-.cloud-code-row {
+.cloud-code-row,
+.cloud-captcha-row {
   display: flex;
   gap: 8px;
+  align-items: stretch;
 }
-.cloud-code-row input {
+.cloud-code-row input,
+.cloud-captcha-row input {
   flex: 1;
   min-width: 0;
 }
 .cloud-code-btn {
-  flex-shrink: 0;
   padding: 0 12px;
   border-radius: 10px;
-  border: 1px solid rgba(96, 165, 250, 0.45);
-  background: rgba(59, 130, 246, 0.16);
-  color: #bfdbfe;
+  border: 1px solid rgba(96, 165, 250, 0.4);
+  background: rgba(59, 130, 246, 0.18);
+  color: #dbeafe;
   font-size: 12.5px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
 }
 .cloud-code-btn:disabled {
-  opacity: 0.55;
+  opacity: 0.5;
   cursor: not-allowed;
 }
+.cloud-captcha-img-btn {
+  padding: 0;
+  width: 136px;
+  height: 40px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #0f172a;
+  overflow: hidden;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #94a3b8;
+  flex-shrink: 0;
+}
+.cloud-captcha-img-btn img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.cloud-turnstile-box {
+  min-height: 65px;
+}
+.cloud-turnstile-err {
+  color: #fca5a5;
+  font-size: 12px;
+}
 .cloud-check {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 8px;
   font-size: 12.5px;
-  color: #cbd5e1;
+  color: #9ca3af;
 }
 .cloud-warn {
-  padding: 9px 11px;
+  padding: 10px 12px;
   border-radius: 10px;
   background: rgba(245, 158, 11, 0.14);
   border: 1px solid rgba(245, 158, 11, 0.35);
@@ -439,17 +713,18 @@ onUnmounted(() => clearInterval(timer))
   font-size: 12.5px;
 }
 .cloud-submit-btn {
-  height: 40px;
+  margin-top: 4px;
+  height: 42px;
   border: 0;
-  border-radius: 11px;
+  border-radius: 12px;
   background: linear-gradient(135deg, #2563eb, #3b82f6);
-  color: #ffffff;
+  color: #fff;
   font-size: 14px;
   font-weight: 600;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 8px;
   cursor: pointer;
 }
 .cloud-submit-btn:disabled {

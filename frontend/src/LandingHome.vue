@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 作者：Lethe；创建日期：2026-12-11。
-// 云舵官网首页：参考 opsdeck.dev 极简克制设计语言，支持明暗主题切换、宣传视频展示、
-// 实时客户端版本与体积动态获取、平台自动识别引导，以及实时插件市场搜索与详情查看。
+// 云舵官网首页：保持居中悬浮胶囊与极简克制美学，支持明暗主题切换、中英文切换、
+// GitHub 星标实时同步、动态客户端下载、独立插件市场与云端账号体系。
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import Icon from './Icon.vue'
 import LandingPipelineStage from './LandingPipelineStage.vue'
@@ -9,6 +9,7 @@ import CloudAuthModal from './CloudAuthModal.vue'
 import { desktopEnvironment } from './desktopDownload.mjs'
 import { loadDesktopDownloads, type DesktopDownloadItem as DownloadItem } from './desktopDownloads'
 import { themeWaveTransition } from './uiEffects'
+import { formatStarCount, locale, messages, setLocale, toggleLocale } from './i18n'
 
 const emit = defineEmits<{ enterWeb: [] }>()
 
@@ -26,21 +27,15 @@ interface PublicPluginItem {
   downloadUrls?: string[]
 }
 
-const permissionLabels: Record<string, string> = {
-  windows: '独立窗口',
-  tray: '托盘展示',
-  settings: '设置入口',
-  secrets: '本机加密凭据',
-  storage: '插件数据',
-  http: '网络请求',
-  notifications: '系统通知',
-  audio: '插件提示音',
-  confirm: '操作确认',
-  localSystem: '本机文件与进程',
-  background: '后台常驻',
-  session: '宿主会话（只读）'
+interface GithubMeta {
+  repository: string
+  url: string
+  stars: number
+  forks?: number
+  license?: string
 }
 
+const t = computed(() => messages.value)
 const theme = ref<'dark' | 'light'>('dark')
 const activeTab = ref<'home' | 'plugins'>('home')
 const videoRef = ref<HTMLVideoElement | null>(null)
@@ -57,26 +52,68 @@ const pluginChannel = ref<'stable' | 'beta'>('stable')
 const pluginQuery = ref('')
 const activePlugin = ref<PublicPluginItem | null>(null)
 
+// GitHub 仓库与星标实时同步（默认 alove77580/opsdeck）
+const githubMeta = ref<GithubMeta>({
+  repository: 'alove77580/opsdeck',
+  url: 'https://github.com/alove77580/opsdeck',
+  stars: -1,
+})
+const starText = computed(() => formatStarCount(githubMeta.value.stars))
+
 // 云端账号与商业化状态
-const cloudInfo = ref<{ cloudMode: boolean; registrationEnabled: boolean; smtpConfigured: boolean }>({
+const cloudInfo = ref<{
+  cloudMode: boolean
+  registrationEnabled: boolean
+  smtpConfigured: boolean
+  captchaProvider: 'builtin' | 'turnstile' | 'off'
+  turnstileSiteKey: string
+}>({
   cloudMode: false,
   registrationEnabled: false,
-  smtpConfigured: false
+  smtpConfigured: false,
+  captchaProvider: 'builtin',
+  turnstileSiteKey: '',
 })
 const currentUser = ref<{ id: string; username: string; name?: string; email?: string; isSuper?: boolean; role?: string } | null>(null)
 const currentPlan = ref('free')
 const authModalOpen = ref(false)
 const authModalMode = ref<'login' | 'register' | 'reset'>('login')
 const accountMenuOpen = ref(false)
+const mobileMenuOpen = ref(false)
+const accountMenuRef = ref<HTMLElement | null>(null)
+const loggingOut = ref(false)
 
 const planBadgeText = computed(() => {
   const map: Record<string, string> = { free: 'Free', pro: 'Pro', team: 'Team', enterprise: 'Enterprise' }
   return map[currentPlan.value] || currentPlan.value.toUpperCase()
 })
 
-function openAuthModal(mode: 'login' | 'register' | 'reset') {
+const userInitial = computed(() => {
+  const raw = (currentUser.value?.name || currentUser.value?.username || 'U').trim()
+  return raw.slice(0, 1).toUpperCase()
+})
+
+function openAuthModal(mode: 'login' | 'register' | 'reset' = 'login') {
+  mobileMenuOpen.value = false
   authModalMode.value = mode
   authModalOpen.value = true
+}
+
+async function loadGithubMeta() {
+  try {
+    const res = await fetch('/api/public/github-meta', { cache: 'no-store' })
+    if (!res.ok) return
+    const data = await res.json()
+    if (data?.repository) {
+      githubMeta.value = {
+        repository: data.repository,
+        url: data.url || `https://github.com/${data.repository}`,
+        stars: typeof data.stars === 'number' ? data.stars : -1,
+        forks: data.forks,
+        license: data.license,
+      }
+    }
+  } catch { /* 静默忽略 GitHub 元数据拉取失败 */ }
 }
 
 async function loadCloudAndAccount() {
@@ -87,7 +124,9 @@ async function loadCloudAndAccount() {
       cloudInfo.value = {
         cloudMode: Boolean(data.cloudMode),
         registrationEnabled: Boolean(data.registrationEnabled),
-        smtpConfigured: Boolean(data.smtpConfigured)
+        smtpConfigured: Boolean(data.smtpConfigured),
+        captchaProvider: (data.captchaProvider === 'turnstile' || data.captchaProvider === 'off') ? data.captchaProvider : 'builtin',
+        turnstileSiteKey: typeof data.turnstileSiteKey === 'string' ? data.turnstileSiteKey : '',
       }
     }
   } catch { /* 静默忽略公开信息加载失败 */ }
@@ -115,6 +154,32 @@ async function handleAuthSuccess(payload: { mode: 'login' | 'register' | 'reset'
   }
 }
 
+async function logoutAccount() {
+  if (loggingOut.value) return
+  loggingOut.value = true
+  try {
+    await fetch('/api/logout', {
+      method: 'POST',
+      headers: { 'X-AutoShip-Request': '1' },
+    })
+  } catch { /* 忽略网络异常，强制清空前端态 */ }
+  finally {
+    currentUser.value = null
+    currentPlan.value = 'free'
+    accountMenuOpen.value = false
+    mobileMenuOpen.value = false
+    loggingOut.value = false
+  }
+}
+
+function handleDocumentClick(e: MouseEvent) {
+  if (!accountMenuOpen.value) return
+  const target = e.target as Node | null
+  if (accountMenuRef.value && target && !accountMenuRef.value.contains(target)) {
+    accountMenuOpen.value = false
+  }
+}
+
 const preferredPlatform = computed<'windows' | 'mac'>(() => (env.platform === 'mac' ? 'mac' : 'windows'))
 const primaryDownload = computed(() =>
   items.value.find(item => item.platform === preferredPlatform.value && item.available)
@@ -123,6 +188,7 @@ const primaryDownload = computed(() =>
 )
 const windowsDownload = computed(() => items.value.find(item => item.platform === 'windows'))
 const macDownload = computed(() => items.value.find(item => item.platform === 'mac'))
+const latestVersion = computed(() => primaryDownload.value?.version || windowsDownload.value?.version || macDownload.value?.version || '')
 
 const filteredPlugins = computed(() => {
   const kw = pluginQuery.value.trim().toLowerCase()
@@ -157,6 +223,7 @@ function syncTabFromHash() {
 }
 
 function openTab(tab: 'home' | 'plugins', anchor?: string) {
+  mobileMenuOpen.value = false
   activeTab.value = tab
   if (tab === 'plugins') {
     if (location.hash !== '#plugins') history.replaceState(null, '', '#plugins')
@@ -180,7 +247,7 @@ async function loadDownloads() {
   try {
     items.value = await loadDesktopDownloads()
   } catch {
-    error.value = '暂未获取到安装包信息，可直接进入网页版使用。'
+    error.value = t.value.downloads.error
     items.value = []
   } finally {
     loading.value = false
@@ -192,11 +259,11 @@ async function loadPlugins() {
   pluginsError.value = ''
   try {
     const res = await fetch(`/api/plugin-market/catalog?channel=${pluginChannel.value}`, { cache: 'no-store' })
-    if (!res.ok) throw new Error('插件市场暂不可用')
+    if (!res.ok) throw new Error('catalog-error')
     const data = await res.json()
     plugins.value = Array.isArray(data?.plugins) ? data.plugins : []
   } catch {
-    pluginsError.value = '暂未获取到插件清单，请稍后刷新。'
+    pluginsError.value = t.value.plugins.error
     plugins.value = []
   } finally {
     pluginsLoading.value = false
@@ -209,45 +276,6 @@ function switchPluginChannel(next: 'stable' | 'beta') {
   void loadPlugins()
 }
 
-const features = [
-  {
-    index: '01',
-    icon: 'box',
-    title: '安全发布与一键回滚',
-    desc: '网站、JAR 与 Compose 发布前自动校验真实目录并保留备份，异常即刻回滚，严防全项目误重启。'
-  },
-  {
-    index: '02',
-    icon: 'database',
-    title: '多库工作台与发布联动',
-    desc: '内置 MySQL、PostgreSQL 与达梦 DM8 管理台，支持 Schema 切换、表格编辑与发布数据库同步变更。'
-  },
-  {
-    index: '03',
-    icon: 'terminal',
-    title: '交互式 SSH 与远程文件',
-    desc: '自带低延迟 SSH 终端、跟随目录的远程文件管理与脚本编排，生产环境全流程二次确认护航。'
-  },
-  {
-    index: '04',
-    icon: 'sparkles',
-    title: '小柚 AI 助手与故障诊断',
-    desc: '结合实时任务日志与只读排障工具辅助分析异常，支持多会话历史与项目上下文记忆。'
-  },
-  {
-    index: '05',
-    icon: 'package',
-    title: '独立签名插件生态',
-    desc: '配置对比、日志洞察、AI 用量监控与 Nginx 管理等插件独立签名分发，按需安装互不干扰。'
-  },
-  {
-    index: '06',
-    icon: 'bell',
-    title: '原生轻量桌面与后台守护',
-    desc: 'Windows 端采用 Rust + Tauri 2 内核，缩小到托盘自动释放内存，保留系统通知与静默覆盖升级。'
-  }
-] as const
-
 onMounted(() => {
   try {
     const saved = localStorage.getItem('yunduo-landing-theme')
@@ -255,13 +283,16 @@ onMounted(() => {
   } catch { /* 忽略存储异常 */ }
   syncTabFromHash()
   window.addEventListener('hashchange', syncTabFromHash)
+  document.addEventListener('click', handleDocumentClick)
   void loadDownloads()
   void loadPlugins()
   void loadCloudAndAccount()
+  void loadGithubMeta()
 })
 
 onUnmounted(() => {
   window.removeEventListener('hashchange', syncTabFromHash)
+  document.removeEventListener('click', handleDocumentClick)
 })
 </script>
 
@@ -274,249 +305,378 @@ onUnmounted(() => {
       <div class="yd-grain"></div>
     </div>
 
-    <!-- 居中悬浮胶囊导航（参考 opsdeck.dev 风格） -->
+    <!-- 居中悬浮毛玻璃胶囊导航（保持云舵形态，吸收 kettu.sh 导航精炼度与 GitHub 星标/语言切换） -->
     <header class="yd-nav-wrap">
-      <nav class="yd-nav" aria-label="云舵官网导航" @keydown.esc="accountMenuOpen = false">
+      <nav class="yd-nav" :aria-label="t.nav.aria" @keydown.esc="accountMenuOpen = false; mobileMenuOpen = false">
         <a class="yd-brand" href="#top" @click.prevent="openTab('home')">
           <span class="yd-brand-dot"><Icon name="compass" :size="15" /></span>
-          <strong>云舵</strong>
+          <strong>{{ t.brand }}</strong>
         </a>
-        <a href="#top" :class="{ active: activeTab === 'home' }" @click.prevent="openTab('home')">首页</a>
-        <a href="#features" @click.prevent="openTab('home', 'features')">核心能力</a>
-        <a href="#showcase" @click.prevent="openTab('home', 'showcase')">产品演示</a>
-        <a href="#downloads" @click.prevent="openTab('home', 'downloads')">客户端下载</a>
-        <button
-          type="button"
-          class="yd-nav-tab"
-          :class="{ active: activeTab === 'plugins' }"
-          @click="openTab('plugins')"
-        >
-          <span>插件市场</span>
+
+        <div class="yd-nav-links">
+          <a href="#top" :class="{ active: activeTab === 'home' }" @click.prevent="openTab('home')">{{ t.nav.home }}</a>
+          <a href="#features" @click.prevent="openTab('home', 'features')">{{ t.nav.features }}</a>
+          <a href="#downloads" @click.prevent="openTab('home', 'downloads')">{{ t.nav.downloads }}</a>
+          <button
+            type="button"
+            class="yd-nav-tab"
+            :class="{ active: activeTab === 'plugins' }"
+            @click="openTab('plugins')"
+          >
+            <span>{{ t.nav.plugins }}</span>
+            <em v-if="plugins.length" class="yd-nav-count">{{ plugins.length }}</em>
+          </button>
+        </div>
+
+        <span class="yd-nav-divider" aria-hidden="true"></span>
+
+        <div class="yd-nav-utils">
+          <!-- GitHub 星标实时徽章 -->
+          <a
+            class="yd-gh-pill"
+            :href="githubMeta.url"
+            target="_blank"
+            rel="noopener noreferrer"
+            :aria-label="t.nav.githubStar"
+            :title="`${githubMeta.repository}${starText ? ` ★ ${starText}` : ''}`"
+          >
+            <Icon name="github" :size="14" />
+            <template v-if="starText">
+              <Icon name="star" :size="12" class="yd-star-icon" />
+              <span class="yd-star-num">{{ starText }}</span>
+            </template>
+          </a>
+
+          <!-- 中英文切换 -->
+          <button
+            type="button"
+            class="yd-lang-btn"
+            :aria-label="t.nav.switchLang"
+            :title="t.nav.switchLang"
+            @click="toggleLocale"
+          >
+            <span>{{ t.nav.langShort }}</span>
+          </button>
+
+          <!-- 明暗主题切换（已修复为太阳/新月图标） -->
+          <button
+            type="button"
+            class="yd-theme-btn"
+            :aria-label="theme === 'dark' ? t.nav.themeToLight : t.nav.themeToDark"
+            :title="theme === 'dark' ? t.nav.themeToLight : t.nav.themeToDark"
+            @click="toggleTheme($event)"
+          >
+            <Icon :name="theme === 'dark' ? 'sun' : 'moon'" :size="15" class="yd-theme-icon" />
+          </button>
+
+          <!-- 已登录：优化后的下拉触发器 + 含退出的完整菜单 + 进入工作台 -->
+          <template v-if="currentUser">
+            <div ref="accountMenuRef" class="yd-account-menu">
+              <button
+                type="button"
+                class="yd-nav-user"
+                :class="{ open: accountMenuOpen }"
+                aria-haspopup="menu"
+                :aria-expanded="accountMenuOpen"
+                @click.stop="accountMenuOpen = !accountMenuOpen"
+              >
+                <span class="yd-user-avatar">{{ userInitial }}</span>
+                <span class="yd-user-name">{{ currentUser.name || currentUser.username }}</span>
+                <Icon name="chevron-down" :size="14" class="yd-chevron-icon" />
+              </button>
+              <div v-if="accountMenuOpen" class="yd-account-dropdown" role="menu">
+                <div class="yd-account-summary">
+                  <strong>{{ currentUser.name || currentUser.username }}</strong>
+                  <span class="yd-account-plan">
+                    <i class="yd-plan-tag" :data-plan="currentPlan">{{ planBadgeText }}</i>
+                    <span>{{ currentUser.email || t.nav.myAccount }}</span>
+                  </span>
+                </div>
+                <a href="/console" role="menuitem">
+                  <Icon name="user" :size="14" />
+                  <span>{{ t.nav.console }}</span>
+                </a>
+                <a v-if="currentUser.isSuper || currentUser.role === 'admin'" href="/admin" role="menuitem" class="yd-nav-admin-link">
+                  <Icon name="shield" :size="14" />
+                  <span>{{ t.nav.admin }}</span>
+                </a>
+                <div class="yd-dropdown-sep" role="separator"></div>
+                <button type="button" class="yd-dropdown-logout" role="menuitem" :disabled="loggingOut" @click="logoutAccount">
+                  <Icon name="logout" :size="14" />
+                  <span>{{ t.nav.logout }}</span>
+                </button>
+              </div>
+            </div>
+            <a href="/web" class="yd-nav-cta" @click.prevent="emit('enterWeb')">
+              <span>{{ t.nav.enterWorkbench }}</span>
+              <Icon name="arrow" :size="13" />
+            </a>
+          </template>
+
+          <!-- 未登录：右上角仅保留单一【登录 / 注册】按钮 -->
+          <template v-else>
+            <button type="button" class="yd-nav-cta" @click="openAuthModal('login')">
+              <span>{{ cloudInfo.registrationEnabled ? t.nav.loginRegister : t.nav.loginOnly }}</span>
+              <Icon name="arrow" :size="13" />
+            </button>
+          </template>
+
+          <!-- 移动端折叠按钮 -->
+          <button
+            type="button"
+            class="yd-mobile-toggle"
+            :aria-label="mobileMenuOpen ? t.nav.menuClose : t.nav.menuOpen"
+            :aria-expanded="mobileMenuOpen"
+            @click="mobileMenuOpen = !mobileMenuOpen"
+          >
+            <Icon :name="mobileMenuOpen ? 'close' : 'menu'" :size="16" />
+          </button>
+        </div>
+      </nav>
+
+      <!-- 移动端抽屉菜单 -->
+      <div v-if="mobileMenuOpen" class="yd-mobile-drawer">
+        <a href="#top" :class="{ active: activeTab === 'home' }" @click.prevent="openTab('home')">{{ t.nav.home }}</a>
+        <a href="#features" @click.prevent="openTab('home', 'features')">{{ t.nav.features }}</a>
+        <a href="#downloads" @click.prevent="openTab('home', 'downloads')">{{ t.nav.downloads }}</a>
+        <button type="button" :class="{ active: activeTab === 'plugins' }" @click="openTab('plugins')">
+          <span>{{ t.nav.plugins }}</span>
           <em v-if="plugins.length" class="yd-nav-count">{{ plugins.length }}</em>
         </button>
-        <button
-          type="button"
-          class="yd-theme-btn"
-          :aria-label="theme === 'dark' ? '切换浅色主题' : '切换深色主题'"
-          :title="theme === 'dark' ? '切换浅色主题' : '切换深色主题'"
-          @click="toggleTheme($event)"
-        >
-          <Icon :name="theme === 'dark' ? 'sun' : 'moon'" :size="15" />
-        </button>
+        <a :href="githubMeta.url" target="_blank" rel="noopener noreferrer">
+          <Icon name="github" :size="14" />
+          <span>GitHub{{ starText ? ` ★ ${starText}` : '' }}</span>
+        </a>
         <template v-if="currentUser">
-          <div class="yd-account-menu">
-            <button type="button" class="yd-nav-user" aria-haspopup="menu" :aria-expanded="accountMenuOpen" @click="accountMenuOpen = !accountMenuOpen">
-              <span>{{ currentUser.name || currentUser.username }}</span><span aria-hidden="true">⌄</span>
-            </button>
-            <div v-if="accountMenuOpen" class="yd-account-dropdown" role="menu">
-              <span class="yd-account-plan">{{ planBadgeText }} · 我的账号</span>
-              <a href="/console">个人控制台</a>
-              <a v-if="currentUser.isSuper || currentUser.role === 'admin'" href="/admin">管理后台</a>
-            </div>
-          </div>
-          <a href="/web" class="yd-nav-cta" @click.prevent="emit('enterWeb')">
-            <span>进入工作台</span>
-            <Icon name="arrow" :size="13" />
-          </a>
+          <a href="/console">{{ t.nav.console }}</a>
+          <a v-if="currentUser.isSuper || currentUser.role === 'admin'" href="/admin">{{ t.nav.admin }}</a>
+          <a href="/web" @click.prevent="mobileMenuOpen = false; emit('enterWeb')">{{ t.nav.enterWorkbench }}</a>
+          <button type="button" class="yd-drawer-danger" @click="logoutAccount">{{ t.nav.logout }}</button>
         </template>
-        <template v-else>
-          <button type="button" class="yd-nav-tab" @click="openAuthModal('login')">登录</button>
-          <button v-if="cloudInfo.registrationEnabled" type="button" class="yd-nav-cta" @click="openAuthModal('register')">
-            <span>免费注册</span>
-            <Icon name="arrow" :size="13" />
-          </button>
-          <a v-else href="/web" class="yd-nav-cta" @click.prevent="emit('enterWeb')">
-            <span>进入网页版</span>
-            <Icon name="arrow" :size="13" />
-          </a>
-        </template>
-      </nav>
+      </div>
     </header>
 
     <main id="top" class="yd-container">
       <template v-if="activeTab === 'home'">
-      <!-- 首屏 Hero + 宣传视频（默认不自动播放） -->
-      <section class="yd-hero">
-        <div class="yd-hero-grid">
-          <div class="yd-hero-copy">
-            <span class="yd-badge">
-              <i class="yd-pulse"></i>
-              <span>云舵 · 统一云端运维与发布工作台</span>
-            </span>
-            <h1>
-              把发布、数据库与 SSH<br>
-              收进一块克制高效的桌面
-            </h1>
-            <p class="yd-lead">
-              一套面向开发与运维团队的云端发布与多端管理工具。自动识别内外网入口、Ed25519 签名静默更新、实时插件生态，网页与桌面共享同一套安全边界。
-            </p>
-
-            <div class="yd-cta-group">
+        <!-- 首屏 Hero + 宣传视频（默认不自动播放） -->
+        <section class="yd-hero">
+          <div class="yd-hero-grid">
+            <div class="yd-hero-copy">
               <a
-                v-if="primaryDownload?.available"
-                class="yd-btn-primary"
-                :href="primaryDownload.url"
+                class="yd-badge yd-badge-link"
+                href="#downloads"
+                @click.prevent="openTab('home', 'downloads')"
+              >
+                <i class="yd-pulse"></i>
+                <span v-if="latestVersion">v{{ latestVersion }} · {{ t.hero.releaseLatest }}</span>
+                <span v-else>{{ t.hero.badgeDefault }}</span>
+                <Icon name="arrow" :size="12" />
+              </a>
+              <h1>
+                {{ t.hero.titleLine1 }}<br>
+                {{ t.hero.titleLine2 }}
+              </h1>
+              <p class="yd-lead">{{ t.hero.lead }}</p>
+
+              <div class="yd-cta-group">
+                <a
+                  v-if="primaryDownload?.available"
+                  class="yd-btn-primary"
+                  :href="primaryDownload.url"
+                  download
+                >
+                  <Icon name="download" :size="16" />
+                  <span>
+                    {{ t.hero.downloadFor.replace('{platform}', primaryDownload.platform === 'mac' ? 'macOS' : 'Windows') }}
+                    <small v-if="primaryDownload.version">v{{ primaryDownload.version }} · {{ formatSize(primaryDownload.size) }}</small>
+                  </span>
+                </a>
+                <a v-else class="yd-btn-primary" href="#downloads" @click.prevent="openTab('home', 'downloads')">
+                  <Icon name="download" :size="16" />
+                  <span>{{ t.hero.viewDownloads }}</span>
+                </a>
+                <a class="yd-btn-ghost" href="/web" @click.prevent="emit('enterWeb')">
+                  <Icon name="globe" :size="15" />
+                  <span>{{ t.hero.enterWeb }}</span>
+                </a>
+              </div>
+
+              <div class="yd-detected-tip">
+                <span>{{ t.hero.detectedPrefix }}<strong>{{ preferredPlatform === 'mac' ? 'macOS' : 'Windows' }}</strong></span>
+                <span class="yd-sep">·</span>
+                <a href="#downloads" @click.prevent="openTab('home', 'downloads')">Windows / macOS</a>
+                <span class="yd-sep">·</span>
+                <a href="/web" @click.prevent="emit('enterWeb')">{{ t.hero.webPlatform }}</a>
+              </div>
+            </div>
+
+            <div id="showcase" class="yd-video-card">
+              <div class="yd-video-bar">
+                <span class="yd-win-dots"><i></i><i></i><i></i></span>
+                <span class="yd-video-title">{{ t.hero.videoTitle }}</span>
+              </div>
+              <div class="yd-video-frame">
+                <video
+                  ref="videoRef"
+                  src="/media/yunduo-intro.webm"
+                  controls
+                  playsinline
+                  preload="metadata"
+                  @play="videoStarted = true"
+                ></video>
+                <button
+                  v-if="!videoStarted"
+                  type="button"
+                  class="yd-video-cover"
+                  :aria-label="t.hero.videoPlayAria"
+                  @click="playShowcaseVideo"
+                >
+                  <span class="yd-video-play-btn" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5.14v14l11-7-11-7z" /></svg>
+                  </span>
+                  <strong>{{ t.hero.videoPlayTitle }}</strong>
+                  <small>{{ t.hero.videoPlaySub }}</small>
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 云舵像素吞吐流水线动画 -->
+        <LandingPipelineStage :theme="theme" />
+
+        <!-- 核心能力 -->
+        <section id="features" class="yd-section">
+          <div class="yd-section-head">
+            <h2>{{ t.features.title }} <span>/ CAPABILITIES</span></h2>
+            <p>{{ t.features.sub }}</p>
+          </div>
+          <div class="yd-feature-grid">
+            <article v-for="item in t.features.items" :key="item.index" class="yd-card yd-feature-card">
+              <div class="yd-feature-top">
+                <span class="yd-feature-icon"><Icon :name="item.icon" :size="18" /></span>
+                <span class="yd-mono-index">{{ item.index }}</span>
+              </div>
+              <h3>{{ item.title }}</h3>
+              <p>{{ item.desc }}</p>
+              <button
+                v-if="item.index === '05'"
+                type="button"
+                class="yd-feature-link"
+                @click="openTab('plugins')"
+              >
+                <span>{{ t.features.goPlugins }}</span>
+                <Icon name="arrow" :size="13" />
+              </button>
+            </article>
+          </div>
+        </section>
+
+        <!-- 客户端实时下载 -->
+        <section id="downloads" class="yd-section">
+          <div class="yd-section-head">
+            <h2>{{ t.downloads.title }} <span>/ DOWNLOAD</span></h2>
+            <p>{{ t.downloads.sub }}</p>
+          </div>
+
+          <p v-if="loading" class="yd-status">{{ t.downloads.loading }}</p>
+          <p v-else-if="error" class="yd-status">{{ error }}</p>
+
+          <div class="yd-dl-grid">
+            <article class="yd-card yd-dl-card" :class="{ recommended: preferredPlatform === 'windows' }">
+              <div class="yd-dl-top">
+                <div>
+                  <span class="yd-dl-label">{{ t.downloads.winLabel }}</span>
+                  <h3>{{ t.downloads.winTitle }}</h3>
+                </div>
+                <span v-if="windowsDownload?.version" class="yd-ver-badge">v{{ windowsDownload.version }}</span>
+              </div>
+              <p class="yd-dl-desc">{{ t.downloads.winDesc }}</p>
+              <div class="yd-dl-meta">
+                <span v-if="windowsDownload?.available">{{ t.downloads.fileSize }}{{ formatSize(windowsDownload.size) }}</span>
+                <span v-else>{{ t.downloads.winNone }}</span>
+                <span v-if="preferredPlatform === 'windows'" class="yd-rec-tag">{{ t.downloads.recommended }}</span>
+              </div>
+              <a
+                v-if="windowsDownload?.available"
+                class="yd-btn-primary yd-dl-btn"
+                :href="windowsDownload.url"
                 download
               >
-                <Icon name="download" :size="16" />
-                <span>
-                  下载 {{ primaryDownload.platform === 'mac' ? 'macOS' : 'Windows' }} 客户端
-                  <small v-if="primaryDownload.version">v{{ primaryDownload.version }} · {{ formatSize(primaryDownload.size) }}</small>
-                </span>
+                <Icon name="download" :size="15" />
+                <span>{{ t.downloads.winBtn }}</span>
               </a>
-              <a v-else class="yd-btn-primary" href="#downloads">
-                <Icon name="download" :size="16" />
-                <span>查看客户端下载</span>
+              <button v-else type="button" class="yd-btn-ghost yd-dl-btn" disabled>{{ t.downloads.unavailable }}</button>
+              <div v-if="windowsDownload?.downloadUrls?.length" class="yd-download-lines">
+                <a v-for="(address, index) in windowsDownload.downloadUrls.slice(1)" :key="address" :href="address" rel="noopener noreferrer">
+                  {{ index === (windowsDownload.downloadUrls.length - 2) ? t.downloads.githubDirect : `${t.downloads.mirrorLine} ${index + 1}` }}
+                </a>
+              </div>
+            </article>
+
+            <article class="yd-card yd-dl-card" :class="{ recommended: preferredPlatform === 'mac' }">
+              <div class="yd-dl-top">
+                <div>
+                  <span class="yd-dl-label">{{ t.downloads.macLabel }}</span>
+                  <h3>{{ t.downloads.macTitle }}</h3>
+                </div>
+                <span v-if="macDownload?.version" class="yd-ver-badge">v{{ macDownload.version }}</span>
+              </div>
+              <p class="yd-dl-desc">{{ t.downloads.macDesc }}</p>
+              <div class="yd-dl-meta">
+                <span v-if="macDownload?.available">{{ t.downloads.fileSize }}{{ formatSize(macDownload.size) }}</span>
+                <span v-else>{{ t.downloads.macNone }}</span>
+                <span v-if="preferredPlatform === 'mac'" class="yd-rec-tag">{{ t.downloads.recommended }}</span>
+              </div>
+              <a
+                v-if="macDownload?.available"
+                class="yd-btn-primary yd-dl-btn"
+                :href="macDownload.url"
+                download
+              >
+                <Icon name="download" :size="15" />
+                <span>{{ t.downloads.macBtn }}</span>
               </a>
+              <button v-else type="button" class="yd-btn-ghost yd-dl-btn" disabled>{{ t.downloads.unavailable }}</button>
+              <div v-if="macDownload?.downloadUrls?.length" class="yd-download-lines">
+                <a v-for="(address, index) in macDownload.downloadUrls.slice(1)" :key="address" :href="address" rel="noopener noreferrer">
+                  {{ index === (macDownload.downloadUrls.length - 2) ? t.downloads.githubDirect : `${t.downloads.mirrorLine} ${index + 1}` }}
+                </a>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <!-- 开源与生态收尾区（吸收 kettu.sh 开源社区区块思路，保持云舵克制卡片风格） -->
+        <section class="yd-section yd-community-section">
+          <div class="yd-card yd-community-card">
+            <div class="yd-community-copy">
+              <span class="yd-community-eyebrow">{{ t.community.eyebrow }}</span>
+              <h2>{{ t.community.title }}</h2>
+              <p>{{ t.community.desc }}</p>
+            </div>
+            <div class="yd-community-actions">
+              <a
+                class="yd-btn-primary"
+                :href="githubMeta.url"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <Icon name="github" :size="16" />
+                <span>{{ t.community.starBtn }}</span>
+                <span v-if="starText" class="yd-btn-star-chip">★ {{ starText }}</span>
+              </a>
+              <button type="button" class="yd-btn-ghost" @click="openTab('plugins')">
+                <Icon name="package" :size="15" />
+                <span>{{ t.community.pluginsBtn }}</span>
+              </button>
               <a class="yd-btn-ghost" href="/web" @click.prevent="emit('enterWeb')">
                 <Icon name="globe" :size="15" />
-                <span>进入网页版</span>
+                <span>{{ t.community.webBtn }}</span>
               </a>
             </div>
-
-            <div class="yd-detected-tip">
-              <span>已自动识别当前系统：<strong>{{ preferredPlatform === 'mac' ? 'macOS' : 'Windows' }}</strong></span>
-              <span class="yd-sep">·</span>
-              <a href="#downloads">切换其他平台</a>
-            </div>
           </div>
-
-          <div id="showcase" class="yd-video-card">
-            <div class="yd-video-bar">
-              <span class="yd-win-dots"><i></i><i></i><i></i></span>
-              <span class="yd-video-title">云舵桌面端 · 实时演示</span>
-            </div>
-            <div class="yd-video-frame">
-              <video
-                ref="videoRef"
-                src="/media/yunduo-intro.webm"
-                controls
-                playsinline
-                preload="metadata"
-                @play="videoStarted = true"
-              ></video>
-              <button
-                v-if="!videoStarted"
-                type="button"
-                class="yd-video-cover"
-                aria-label="点击播放云舵演示视频"
-                @click="playShowcaseVideo"
-              >
-                <span class="yd-video-play-btn" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5.14v14l11-7-11-7z" /></svg>
-                </span>
-                <strong>点击播放云舵演示视频</strong>
-                <small>默认不自动播放 · 约 1 分钟了解核心流程</small>
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- 云舵像素吞吐流水线动画（参考 Mira 交互式吞吐叙事，贴合云舵 10 大运维场景） -->
-      <LandingPipelineStage :theme="theme" />
-
-      <!-- 核心能力 -->
-      <section id="features" class="yd-section">
-        <div class="yd-section-head">
-          <h2>核心能力 <span>/ CAPABILITIES</span></h2>
-          <p>聚焦高频运维场景，用确定性的备份、校验和权限边界替代繁琐的人工操作。</p>
-        </div>
-        <div class="yd-feature-grid">
-          <article v-for="item in features" :key="item.index" class="yd-card yd-feature-card">
-            <div class="yd-feature-top">
-              <span class="yd-feature-icon"><Icon :name="item.icon" :size="18" /></span>
-              <span class="yd-mono-index">{{ item.index }}</span>
-            </div>
-            <h3>{{ item.title }}</h3>
-            <p>{{ item.desc }}</p>
-            <button
-              v-if="item.index === '05'"
-              type="button"
-              class="yd-feature-link"
-              @click="openTab('plugins')"
-            >
-              <span>前往独立插件市场</span>
-              <Icon name="arrow" :size="13" />
-            </button>
-          </article>
-        </div>
-      </section>
-
-      <!-- 客户端实时下载 -->
-      <section id="downloads" class="yd-section">
-        <div class="yd-section-head">
-          <h2>客户端下载 <span>/ DOWNLOAD</span></h2>
-          <p>从 GitHub 官方发布目录获取最新版本，默认通过加速线路下载。</p>
-        </div>
-
-        <p v-if="loading" class="yd-status">正在读取最新客户端版本…</p>
-        <p v-else-if="error" class="yd-status">{{ error }}</p>
-
-        <div class="yd-dl-grid">
-          <article class="yd-card yd-dl-card" :class="{ recommended: preferredPlatform === 'windows' }">
-            <div class="yd-dl-top">
-              <div>
-                <span class="yd-dl-label">Windows 64 位 · Rust 原生版</span>
-                <h3>Windows 客户端</h3>
-              </div>
-              <span v-if="windowsDownload?.version" class="yd-ver-badge">v{{ windowsDownload.version }}</span>
-            </div>
-            <p class="yd-dl-desc">
-              采用 Rust + Tauri 2 轻量内核。缩小到后台自动释放内存，支持静默覆盖升级与多目录一键迁移。
-            </p>
-            <div class="yd-dl-meta">
-              <span v-if="windowsDownload?.available">文件大小：{{ formatSize(windowsDownload.size) }}</span>
-              <span v-else>暂未发布 Windows 安装包</span>
-              <span v-if="preferredPlatform === 'windows'" class="yd-rec-tag">推荐当前系统</span>
-            </div>
-            <a
-              v-if="windowsDownload?.available"
-              class="yd-btn-primary yd-dl-btn"
-              :href="windowsDownload.url"
-              download
-            >
-              <Icon name="download" :size="15" />
-              <span>下载 Windows 版</span>
-            </a>
-            <button v-else type="button" class="yd-btn-ghost yd-dl-btn" disabled>暂未发布</button>
-            <div v-if="windowsDownload?.downloadUrls?.length" class="yd-download-lines">
-              <a v-for="(address, index) in windowsDownload.downloadUrls.slice(1)" :key="address" :href="address" rel="noopener noreferrer">{{ index === (windowsDownload.downloadUrls.length - 2) ? 'GitHub 直连' : `备用线路 ${index + 1}` }}</a>
-            </div>
-          </article>
-
-          <article class="yd-card yd-dl-card" :class="{ recommended: preferredPlatform === 'mac' }">
-            <div class="yd-dl-top">
-              <div>
-                <span class="yd-dl-label">macOS · Intel / Apple Silicon</span>
-                <h3>macOS 客户端</h3>
-              </div>
-              <span v-if="macDownload?.version" class="yd-ver-badge">v{{ macDownload.version }}</span>
-            </div>
-            <p class="yd-dl-desc">
-              通用架构安装包，开箱即用，支持全局快捷键、菜单栏状态常驻与自动检测最新更新。
-            </p>
-            <div class="yd-dl-meta">
-              <span v-if="macDownload?.available">文件大小：{{ formatSize(macDownload.size) }}</span>
-              <span v-else>暂未发布 macOS 安装包</span>
-              <span v-if="preferredPlatform === 'mac'" class="yd-rec-tag">推荐当前系统</span>
-            </div>
-            <a
-              v-if="macDownload?.available"
-              class="yd-btn-primary yd-dl-btn"
-              :href="macDownload.url"
-              download
-            >
-              <Icon name="download" :size="15" />
-              <span>下载 macOS 版</span>
-            </a>
-            <button v-else type="button" class="yd-btn-ghost yd-dl-btn" disabled>暂未发布</button>
-            <div v-if="macDownload?.downloadUrls?.length" class="yd-download-lines">
-              <a v-for="(address, index) in macDownload.downloadUrls.slice(1)" :key="address" :href="address" rel="noopener noreferrer">{{ index === (macDownload.downloadUrls.length - 2) ? 'GitHub 直连' : `备用线路 ${index + 1}` }}</a>
-            </div>
-          </article>
-        </div>
-      </section>
+        </section>
       </template>
 
       <!-- 独立插件市场页面 -->
@@ -524,12 +684,12 @@ onUnmounted(() => {
         <div class="yd-plugins-hero">
           <button type="button" class="yd-back-home" @click="openTab('home')">
             <Icon name="arrow" :size="13" class="yd-back-icon" />
-            <span>返回官网首页</span>
+            <span>{{ t.plugins.backHome }}</span>
           </button>
           <div class="yd-section-head yd-section-head-row">
             <div>
-              <h1>插件市场 <span>/ PLUGIN MARKETPLACE</span></h1>
-              <p>所有官方与扩展插件均采用 Ed25519 独立签名打包，按需安装、互不干扰，实时同步当前服务端版本。</p>
+              <h1>{{ t.plugins.title }} <span>/ PLUGIN MARKETPLACE</span></h1>
+              <p>{{ t.plugins.sub }}</p>
             </div>
             <div class="yd-plugin-controls">
               <div class="yd-search-box">
@@ -537,25 +697,25 @@ onUnmounted(() => {
                 <input
                   v-model="pluginQuery"
                   type="search"
-                  placeholder="搜索插件名称、编号或说明…"
-                  aria-label="搜索插件"
+                  :placeholder="t.plugins.searchPlaceholder"
+                  :aria-label="t.plugins.searchAria"
                 >
               </div>
-              <div class="yd-seg" role="tablist" aria-label="插件通道">
-                <button type="button" :class="{ active: pluginChannel === 'stable' }" @click="switchPluginChannel('stable')">稳定版</button>
-                <button type="button" :class="{ active: pluginChannel === 'beta' }" @click="switchPluginChannel('beta')">测试版</button>
+              <div class="yd-seg" role="tablist" :aria-label="t.plugins.channelAria">
+                <button type="button" :class="{ active: pluginChannel === 'stable' }" @click="switchPluginChannel('stable')">{{ t.plugins.stable }}</button>
+                <button type="button" :class="{ active: pluginChannel === 'beta' }" @click="switchPluginChannel('beta')">{{ t.plugins.beta }}</button>
               </div>
             </div>
           </div>
           <div class="yd-plugins-stats">
-            <span>当前通道：<strong>{{ pluginChannel === 'stable' ? '稳定版' : '测试版' }}</strong></span>
+            <span>{{ t.plugins.currentChannel }} <strong>{{ pluginChannel === 'stable' ? t.plugins.stable : t.plugins.beta }}</strong></span>
             <span>·</span>
-            <span>已收录 <strong>{{ plugins.length }}</strong> 款签名插件</span>
-            <span v-if="pluginQuery.trim()">· 匹配 <strong>{{ filteredPlugins.length }}</strong> 项</span>
+            <span>{{ t.plugins.totalPrefix }} <strong>{{ plugins.length }}</strong> {{ t.plugins.totalSuffix }}</span>
+            <span v-if="pluginQuery.trim()">· {{ t.plugins.matchedPrefix }} <strong>{{ filteredPlugins.length }}</strong> {{ t.plugins.matchedSuffix }}</span>
           </div>
         </div>
 
-        <p v-if="pluginsLoading" class="yd-status">正在实时读取插件市场目录…</p>
+        <p v-if="pluginsLoading" class="yd-status">{{ t.plugins.loading }}</p>
         <p v-else-if="pluginsError" class="yd-status">{{ pluginsError }}</p>
         <div v-else-if="filteredPlugins.length" class="yd-plugin-grid">
           <article
@@ -572,31 +732,70 @@ onUnmounted(() => {
               </div>
               <span class="yd-ver-badge">v{{ plugin.version }}</span>
             </div>
-            <p class="yd-plugin-desc">{{ plugin.description || '暂无插件简介' }}</p>
+            <p class="yd-plugin-desc">{{ plugin.description || t.plugins.noDesc }}</p>
             <div class="yd-plugin-foot">
-              <span class="yd-plugin-meta">大小 {{ formatSize(plugin.size) }} · {{ plugin.author || '云舵官方' }}</span>
-              <button type="button" class="yd-link-btn" @click.stop="activePlugin = plugin">查看详情</button>
+              <span class="yd-plugin-meta">{{ t.plugins.sizePrefix }} {{ formatSize(plugin.size) }} · {{ plugin.author || t.plugins.officialAuthor }}</span>
+              <button type="button" class="yd-link-btn" @click.stop="activePlugin = plugin">{{ t.plugins.detailBtn }}</button>
             </div>
           </article>
         </div>
         <p v-else class="yd-status">
-          {{ pluginQuery.trim() ? '未找到匹配的插件，请更换关键词。' : '当前通道暂未发布插件。' }}
+          {{ pluginQuery.trim() ? t.plugins.emptySearch : t.plugins.emptyChannel }}
         </p>
       </section>
     </main>
 
-    <!-- 极简页脚 -->
+    <!-- 多列结构化页脚（参考 kettu.sh 分组与底部语言切换，延续云舵克制风格） -->
     <footer class="yd-footer">
-      <div class="yd-container yd-footer-inner">
-        <div>
-          <strong>云舵</strong>
-          <span> · 统一云端运维与发布工作台</span>
+      <div class="yd-container">
+        <div class="yd-footer-grid">
+          <div class="yd-footer-brand">
+            <div class="yd-footer-brand-head">
+              <span class="yd-brand-dot"><Icon name="compass" :size="14" /></span>
+              <strong>{{ t.brand }}</strong>
+              <span v-if="latestVersion" class="yd-footer-ver">v{{ latestVersion }}</span>
+            </div>
+            <p>{{ t.footer.tagline }}</p>
+            <div class="yd-footer-badges">
+              <span v-if="githubMeta.license" class="yd-footer-chip">{{ githubMeta.license }}</span>
+              <a :href="githubMeta.url" target="_blank" rel="noopener noreferrer" class="yd-footer-chip yd-footer-chip-link">
+                <Icon name="github" :size="12" />
+                <span>{{ githubMeta.repository }}</span>
+                <template v-if="starText"> · ★ {{ starText }}</template>
+              </a>
+            </div>
+          </div>
+
+          <div class="yd-footer-col">
+            <h4>{{ t.footer.colProduct }}</h4>
+            <a href="#downloads" @click.prevent="openTab('home', 'downloads')">{{ t.footer.linkDownload }}</a>
+            <a href="#features" @click.prevent="openTab('home', 'features')">{{ t.footer.linkFeatures }}</a>
+            <a href="#plugins" @click.prevent="openTab('plugins')">{{ t.footer.linkPlugins }}</a>
+            <a href="/web" @click.prevent="emit('enterWeb')">{{ t.footer.linkWeb }}</a>
+          </div>
+
+          <div class="yd-footer-col">
+            <h4>{{ t.footer.colResources }}</h4>
+            <a :href="githubMeta.url" target="_blank" rel="noopener noreferrer">{{ t.footer.linkGithub }}</a>
+            <a :href="`${githubMeta.url}/issues`" target="_blank" rel="noopener noreferrer">{{ t.footer.linkIssues }}</a>
+            <a href="https://github.com/alove77580/opsdeck" target="_blank" rel="noopener noreferrer">{{ t.footer.linkSite }}</a>
+          </div>
+
+          <div class="yd-footer-col">
+            <h4>{{ t.footer.colAccount }}</h4>
+            <a v-if="!currentUser" href="#login" @click.prevent="openAuthModal('login')">{{ t.footer.linkLogin }}</a>
+            <a href="/console">{{ t.footer.linkConsole }}</a>
+            <a v-if="currentUser && (currentUser.isSuper || currentUser.role === 'admin')" href="/admin">{{ t.footer.linkAdmin }}</a>
+          </div>
         </div>
-        <div class="yd-footer-links">
-          <span>作者：Lethe</span>
-          <a href="https://github.com/alove77580/" target="_blank" rel="noopener noreferrer">GitHub</a>
-          <a href="https://github.com/alove77580/opsdeck" target="_blank" rel="noopener noreferrer">opsdeck.dev</a>
-          <a href="/web" @click.prevent="emit('enterWeb')">网页版入口</a>
+
+        <div class="yd-footer-bottom">
+          <span>© 2026 {{ t.brand }} · {{ t.footer.author }}</span>
+          <div class="yd-footer-locale">
+            <button type="button" :class="{ active: locale === 'zh-CN' }" @click="setLocale('zh-CN')">简体中文</button>
+            <span>·</span>
+            <button type="button" :class="{ active: locale === 'en-US' }" @click="setLocale('en-US')">English</button>
+          </div>
         </div>
       </div>
     </footer>
@@ -609,27 +808,27 @@ onUnmounted(() => {
             <span class="yd-ver-badge">v{{ activePlugin.version }}</span>
             <h3 id="yd-plugin-modal-title">{{ activePlugin.name || activePlugin.id }}</h3>
           </div>
-          <button type="button" class="yd-modal-close" aria-label="关闭详情" @click="activePlugin = null">×</button>
+          <button type="button" class="yd-modal-close" :aria-label="t.plugins.modalClose" @click="activePlugin = null">×</button>
         </header>
-        <p class="yd-modal-desc">{{ activePlugin.description || '暂无详细介绍' }}</p>
+        <p class="yd-modal-desc">{{ activePlugin.description || t.plugins.modalNoDesc }}</p>
         <dl class="yd-modal-meta">
-          <div><dt>插件编号</dt><dd>{{ activePlugin.id }}</dd></div>
-          <div><dt>当前版本</dt><dd>v{{ activePlugin.version }}</dd></div>
-          <div><dt>安装包大小</dt><dd>{{ formatSize(activePlugin.size) }}</dd></div>
-          <div><dt>作者</dt><dd>{{ activePlugin.author || '云舵官方' }}</dd></div>
+          <div><dt>{{ t.plugins.metaId }}</dt><dd>{{ activePlugin.id }}</dd></div>
+          <div><dt>{{ t.plugins.metaVer }}</dt><dd>v{{ activePlugin.version }}</dd></div>
+          <div><dt>{{ t.plugins.metaSize }}</dt><dd>{{ formatSize(activePlugin.size) }}</dd></div>
+          <div><dt>{{ t.plugins.metaAuthor }}</dt><dd>{{ activePlugin.author || t.plugins.officialAuthor }}</dd></div>
           <div>
-            <dt>声明能力</dt>
-            <dd>{{ activePlugin.permissions.length ? activePlugin.permissions.map(p => permissionLabels[p] || p).join('、') : '基础只读能力' }}</dd>
+            <dt>{{ t.plugins.metaPerms }}</dt>
+            <dd>{{ activePlugin.permissions.length ? activePlugin.permissions.map(p => t.plugins.permissions[p] || p).join('、') : t.plugins.metaBasicRead }}</dd>
           </div>
         </dl>
         <div v-if="activePlugin.releaseNotes" class="yd-modal-notes">
-          <strong>更新说明</strong>
+          <strong>{{ t.plugins.releaseNotes }}</strong>
           <p>{{ activePlugin.releaseNotes }}</p>
         </div>
         <footer class="yd-modal-foot">
-          <span class="yd-modal-hint">在云舵桌面端「设置 → 插件」中即可一键安装与更新</span>
-          <a v-if="activePlugin.downloadUrl" class="yd-btn-ghost" :href="activePlugin.downloadUrl" download>下载插件包</a>
-          <button type="button" class="yd-btn-primary" @click="activePlugin = null">知道了</button>
+          <span class="yd-modal-hint">{{ t.plugins.installHint }}</span>
+          <a v-if="activePlugin.downloadUrl" class="yd-btn-ghost" :href="activePlugin.downloadUrl" download>{{ t.plugins.downloadPkg }}</a>
+          <button type="button" class="yd-btn-primary" @click="activePlugin = null">{{ t.plugins.gotIt }}</button>
         </footer>
       </section>
     </div>
@@ -639,6 +838,9 @@ onUnmounted(() => {
       :initial-mode="authModalMode"
       :registration-enabled="cloudInfo.registrationEnabled"
       :smtp-configured="cloudInfo.smtpConfigured"
+      :captcha-provider="cloudInfo.captchaProvider"
+      :turnstile-site-key="cloudInfo.turnstileSiteKey"
+      :theme="theme"
       @close="authModalOpen = false"
       @success="handleAuthSuccess"
     />
@@ -646,13 +848,9 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.yd-download-lines { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 12px; font-size: 12px; color: #8596b4; }
+.yd-download-lines { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 12px; font-size: 12px; color: var(--muted); }
 .yd-download-lines a { color: inherit; text-decoration: none; }
-.yd-account-menu { position: relative; }
-.yd-account-dropdown { position: absolute; top: calc(100% + 16px); right: 0; min-width: 190px; padding: 8px; display: grid; gap: 4px; border-radius: 16px; border: 1px solid var(--border); background: var(--bg); box-shadow: 0 18px 48px #0005; z-index: 30; }
-.yd-account-dropdown a { padding: 10px 12px; border-radius: 8px; white-space: nowrap; }
-.yd-account-dropdown a:hover { background: #7d9eff18; }
-.yd-account-plan { padding: 8px 12px; color: #8e9bb1; font-size: 11px; }
+.yd-download-lines a:hover { color: var(--text); text-decoration: underline; }
 
 .yd-landing {
   --bg: #0d0f14;
@@ -726,7 +924,8 @@ onUnmounted(() => {
   right: 0;
   z-index: 40;
   display: flex;
-  justify-content: center;
+  flex-direction: column;
+  align-items: center;
   padding: 0 16px;
   pointer-events: none;
 }
@@ -737,19 +936,31 @@ onUnmounted(() => {
   gap: 4px;
   padding: 6px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--bg) 76%, transparent);
+  background: color-mix(in srgb, var(--bg) 78%, transparent);
   border: 1px solid var(--border);
-  backdrop-filter: blur(16px) saturate(140%);
-  -webkit-backdrop-filter: blur(16px) saturate(140%);
+  backdrop-filter: blur(18px) saturate(145%);
+  -webkit-backdrop-filter: blur(18px) saturate(145%);
   box-shadow: var(--shadow);
   max-width: 100%;
   overflow: visible;
+}
+.yd-nav-links,
+.yd-nav-utils {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.yd-nav-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--border);
+  margin: 0 4px;
 }
 .yd-nav a,
 .yd-nav button {
   font-size: 13.5px;
   color: var(--muted);
-  padding: 7px 13px;
+  padding: 7px 12px;
   border-radius: 999px;
   white-space: nowrap;
   border: 0;
@@ -759,7 +970,7 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  transition: color 0.25s var(--ease), background-color 0.25s var(--ease);
+  transition: color 0.25s var(--ease), background-color 0.25s var(--ease), transform 0.25s var(--ease);
 }
 .yd-nav a:hover,
 .yd-nav button:hover {
@@ -784,7 +995,7 @@ onUnmounted(() => {
 .yd-brand {
   color: var(--text) !important;
   font-weight: 650;
-  padding-right: 14px !important;
+  padding-right: 12px !important;
 }
 .yd-brand-dot {
   width: 24px;
@@ -795,20 +1006,195 @@ onUnmounted(() => {
   background: color-mix(in srgb, var(--accent) 18%, transparent);
   color: var(--accent);
 }
+.yd-gh-pill {
+  padding: 6px 10px !important;
+  border: 1px solid var(--border) !important;
+  background: var(--card) !important;
+  color: var(--text) !important;
+  font-size: 12.5px !important;
+  gap: 5px !important;
+}
+.yd-star-icon {
+  color: #f59e0b;
+}
+.yd-star-num {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+}
+.yd-lang-btn {
+  padding: 6px 10px !important;
+  font-size: 12px !important;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
 .yd-theme-btn {
   width: 34px;
   height: 34px;
   padding: 0 !important;
   justify-content: center;
 }
+.yd-theme-btn:hover .yd-theme-icon {
+  transform: rotate(18deg) scale(1.06);
+}
+.yd-theme-icon {
+  transition: transform 0.3s var(--ease);
+}
 .yd-nav-cta {
   background: var(--text) !important;
   color: var(--bg) !important;
   font-weight: 600;
-  padding: 7px 15px !important;
+  padding: 7px 14px !important;
 }
 .yd-nav-cta:hover {
-  opacity: 0.9;
+  opacity: 0.92;
+}
+
+/* 已登录账号下拉菜单 */
+.yd-account-menu { position: relative; }
+.yd-nav-user {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px 4px 5px !important;
+  border-radius: 999px;
+  border: 1px solid var(--border) !important;
+  background: var(--card) !important;
+  color: var(--text) !important;
+  font-size: 13px !important;
+  font-weight: 600;
+}
+.yd-user-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+  color: var(--accent);
+}
+.yd-user-name {
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.yd-chevron-icon {
+  color: var(--muted);
+  transition: transform 0.22s var(--ease), color 0.22s var(--ease);
+}
+.yd-nav-user.open .yd-chevron-icon {
+  transform: rotate(180deg);
+  color: var(--text);
+}
+.yd-account-dropdown {
+  position: absolute;
+  top: calc(100% + 12px);
+  right: 0;
+  min-width: 224px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-soft) 96%, transparent);
+  backdrop-filter: blur(18px);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.42);
+  z-index: 50;
+}
+.yd-account-summary {
+  padding: 8px 10px 10px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.yd-account-summary strong {
+  font-size: 13.5px;
+  color: var(--text);
+}
+.yd-account-plan {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.yd-account-dropdown a,
+.yd-account-dropdown button {
+  width: 100%;
+  justify-content: flex-start;
+  padding: 9px 10px !important;
+  border-radius: 10px !important;
+  color: var(--text) !important;
+  font-size: 13px !important;
+}
+.yd-account-dropdown a:hover,
+.yd-account-dropdown button:hover {
+  background: color-mix(in srgb, var(--accent) 14%, transparent) !important;
+}
+.yd-nav-admin-link {
+  color: #f59e0b !important;
+}
+.yd-dropdown-sep {
+  height: 1px;
+  background: var(--border);
+  margin: 4px 6px;
+}
+.yd-dropdown-logout {
+  color: #f87171 !important;
+}
+.yd-dropdown-logout:hover {
+  background: rgba(239, 68, 68, 0.14) !important;
+}
+
+.yd-mobile-toggle {
+  display: none !important;
+  width: 34px;
+  height: 34px;
+  padding: 0 !important;
+  justify-content: center;
+}
+.yd-mobile-drawer {
+  pointer-events: auto;
+  margin-top: 10px;
+  width: min(360px, 100%);
+  padding: 10px;
+  border-radius: 18px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-soft) 95%, transparent);
+  backdrop-filter: blur(18px);
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.yd-mobile-drawer a,
+.yd-mobile-drawer button {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-decoration: none;
+  font-size: 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+}
+.yd-mobile-drawer a:hover,
+.yd-mobile-drawer button:hover,
+.yd-mobile-drawer a.active,
+.yd-mobile-drawer button.active {
+  background: var(--card-hover);
+}
+.yd-drawer-danger {
+  color: #f87171 !important;
 }
 
 /* 主体容器 */
@@ -839,6 +1225,13 @@ onUnmounted(() => {
   border-radius: 999px;
   border: 1px solid var(--border);
   background: var(--card);
+  text-decoration: none;
+  transition: border-color 0.25s var(--ease), color 0.25s var(--ease), background-color 0.25s var(--ease);
+}
+.yd-badge-link:hover {
+  color: var(--text);
+  background: var(--card-hover);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
 }
 .yd-pulse {
   width: 7px;
@@ -902,12 +1295,20 @@ onUnmounted(() => {
   border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
 }
 .yd-btn-ghost:disabled { opacity: 0.5; cursor: not-allowed; }
+.yd-btn-star-chip {
+  font-family: var(--mono);
+  font-size: 12px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg) 18%, transparent);
+}
 .yd-detected-tip {
   margin-top: 16px;
   font-size: 12.5px;
   color: var(--muted);
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 .yd-detected-tip a {
@@ -932,175 +1333,34 @@ onUnmounted(() => {
   border-bottom: 1px solid var(--border);
   background: var(--bg-soft);
 }
-.yd-win-dots {
-  display: flex;
-  gap: 6px;
-}
-.yd-win-dots i {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: var(--border);
-  display: block;
-}
-.yd-video-title {
-  font-size: 12px;
-  color: var(--muted);
-  font-family: var(--mono);
-}
-.yd-video-frame {
-  position: relative;
-  background: #07090d;
-  aspect-ratio: 16 / 10;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
+.yd-win-dots { display: flex; gap: 6px; }
+.yd-win-dots i { width: 9px; height: 9px; border-radius: 50%; background: var(--border); display: block; }
+.yd-video-title { font-size: 12px; color: var(--muted); font-family: var(--mono); }
+.yd-video-frame { position: relative; background: #07090d; aspect-ratio: 16 / 10; display: flex; align-items: center; justify-content: center; }
+.yd-video-frame video { width: 100%; height: 100%; object-fit: cover; display: block; }
 .yd-video-cover {
-  position: absolute;
-  inset: 0;
-  z-index: 2;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  border: 0;
-  background: radial-gradient(circle at 50% 45%, rgba(20, 26, 40, 0.56), rgba(7, 9, 13, 0.82));
-  color: #f8fafc;
-  cursor: pointer;
-  transition: background-color 0.25s var(--ease);
+  position: absolute; inset: 0; z-index: 2;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+  border: 0; background: radial-gradient(circle at 50% 45%, rgba(20, 26, 40, 0.56), rgba(7, 9, 13, 0.82));
+  color: #f8fafc; cursor: pointer; transition: background-color 0.25s var(--ease);
 }
-.yd-video-cover:hover .yd-video-play-btn {
-  transform: scale(1.08);
-  box-shadow: 0 12px 32px rgba(59, 130, 246, 0.45);
-}
+.yd-video-cover:hover .yd-video-play-btn { transform: scale(1.08); box-shadow: 0 12px 32px rgba(59, 130, 246, 0.45); }
 .yd-video-play-btn {
-  width: 58px;
-  height: 58px;
-  border-radius: 999px;
-  display: grid;
-  place-items: center;
-  padding-left: 3px;
-  background: linear-gradient(135deg, #3b82f6, #6366f1);
-  color: #fff;
+  width: 58px; height: 58px; border-radius: 999px; display: grid; place-items: center; padding-left: 3px;
+  background: linear-gradient(135deg, #3b82f6, #6366f1); color: #fff;
   box-shadow: 0 10px 26px rgba(37, 99, 235, 0.35);
   transition: transform 0.24s var(--ease), box-shadow 0.24s var(--ease);
 }
-.yd-video-cover strong {
-  font-size: 14px;
-  font-weight: 600;
-}
-.yd-video-cover small {
-  font-size: 12px;
-  color: rgba(226, 232, 240, 0.72);
-}
-.yd-feature-link {
-  margin-top: 12px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--accent);
-  font-size: 13px;
-  font-weight: 600;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  cursor: pointer;
-}
-.yd-feature-link:hover {
-  text-decoration: underline;
-}
-.yd-plugins-page {
-  padding: 120px 0 56px;
-  min-height: calc(100vh - 120px);
-}
-.yd-plugins-hero {
-  margin-bottom: 26px;
-}
-.yd-plugins-hero h1 {
-  margin: 0 0 8px;
-  font-size: clamp(26px, 3.2vw, 34px);
-  font-weight: 700;
-  letter-spacing: -0.02em;
-}
-.yd-plugins-hero h1 span {
-  font-family: var(--mono);
-  font-size: 12.5px;
-  font-weight: 400;
-  color: var(--accent);
-  margin-left: 8px;
-}
-.yd-back-home {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 18px;
-  padding: 6px 12px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--card);
-  color: var(--muted);
-  font-size: 12.5px;
-  cursor: pointer;
-}
-.yd-back-home:hover {
-  color: var(--text);
-  background: var(--card-hover);
-}
-.yd-back-icon {
-  transform: rotate(180deg);
-}
-.yd-plugins-stats {
-  margin-top: 14px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  color: var(--muted);
-}
-.yd-plugins-stats strong {
-  color: var(--text);
-}
-.yd-video-frame video {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
+.yd-video-cover strong { font-size: 14px; font-weight: 600; }
+.yd-video-cover small { font-size: 12px; color: rgba(226, 232, 240, 0.72); }
 
 /* 通用分区 */
-.yd-section {
-  padding: 72px 0 24px;
-}
-.yd-section-head {
-  margin-bottom: 28px;
-}
-.yd-section-head-row {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 20px;
-  flex-wrap: wrap;
-}
-.yd-section-head h2 {
-  font-size: clamp(24px, 2.8vw, 30px);
-  font-weight: 680;
-  letter-spacing: -0.02em;
-  margin: 0 0 8px;
-}
-.yd-section-head h2 span {
-  font-family: var(--mono);
-  font-size: 12.5px;
-  font-weight: 400;
-  color: var(--accent);
-  margin-left: 8px;
-}
-.yd-section-head p {
-  margin: 0;
-  color: var(--muted);
-  font-size: 14.5px;
-}
+.yd-section { padding: 72px 0 24px; }
+.yd-section-head { margin-bottom: 28px; }
+.yd-section-head-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
+.yd-section-head h2 { font-size: clamp(24px, 2.8vw, 30px); font-weight: 680; letter-spacing: -0.02em; margin: 0 0 8px; }
+.yd-section-head h2 span { font-family: var(--mono); font-size: 12.5px; font-weight: 400; color: var(--accent); margin-left: 8px; }
+.yd-section-head p { margin: 0; color: var(--muted); font-size: 14.5px; }
 
 .yd-card {
   border-radius: var(--radius);
@@ -1109,395 +1369,225 @@ onUnmounted(() => {
   padding: 22px;
   transition: border-color 0.25s var(--ease), background-color 0.25s var(--ease), transform 0.25s var(--ease);
 }
-.yd-card:hover {
-  background: var(--card-hover);
-  border-color: color-mix(in srgb, var(--accent) 34%, var(--border));
-}
+.yd-card:hover { background: var(--card-hover); border-color: color-mix(in srgb, var(--accent) 34%, var(--border)); }
 
 /* 核心能力 */
-.yd-feature-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 16px;
-}
-.yd-feature-top {
+.yd-feature-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.yd-feature-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+.yd-feature-icon { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+.yd-mono-index { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+.yd-feature-card h3 { margin: 0 0 8px; font-size: 16px; font-weight: 620; }
+.yd-feature-card p { margin: 0; font-size: 13.5px; line-height: 1.65; color: var(--muted); }
+.yd-feature-link { margin-top: 12px; padding: 0; border: 0; background: transparent; color: var(--accent); font-size: 13px; font-weight: 600; display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.yd-feature-link:hover { text-decoration: underline; }
+
+/* 下载区 */
+.yd-dl-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+.yd-dl-card { display: flex; flex-direction: column; gap: 14px; }
+.yd-dl-card.recommended { border-color: color-mix(in srgb, var(--accent) 46%, var(--border)); }
+.yd-dl-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.yd-dl-label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.yd-dl-top h3 { margin: 0; font-size: 19px; font-weight: 650; }
+.yd-dl-desc { margin: 0; font-size: 13.5px; line-height: 1.7; color: var(--muted); flex: 1; }
+.yd-dl-meta { display: flex; align-items: center; justify-content: space-between; font-size: 12.5px; color: var(--muted); }
+.yd-rec-tag { color: var(--accent-3); font-weight: 600; }
+.yd-dl-btn { width: 100%; }
+
+/* 开源社区收尾区 */
+.yd-community-section { padding-top: 48px; }
+.yd-community-card {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 14px;
+  gap: 28px;
+  flex-wrap: wrap;
+  padding: 28px 30px;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 10%, var(--card)), color-mix(in srgb, var(--accent-2) 8%, var(--card)));
 }
-.yd-feature-icon {
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-  display: grid;
-  place-items: center;
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
+.yd-community-copy { max-width: 560px; }
+.yd-community-eyebrow {
+  display: inline-block;
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
   color: var(--accent);
+  margin-bottom: 8px;
 }
-.yd-mono-index {
-  font-family: var(--mono);
-  font-size: 12px;
-  color: var(--muted);
-}
-.yd-feature-card h3 {
-  margin: 0 0 8px;
-  font-size: 16px;
-  font-weight: 620;
-}
-.yd-feature-card p {
-  margin: 0;
-  font-size: 13.5px;
-  line-height: 1.65;
-  color: var(--muted);
-}
+.yd-community-copy h2 { margin: 0 0 10px; font-size: clamp(20px, 2.4vw, 26px); font-weight: 680; letter-spacing: -0.02em; }
+.yd-community-copy p { margin: 0; font-size: 14px; line-height: 1.7; color: var(--muted); }
+.yd-community-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 
 /* 插件市场 */
-.yd-plugin-controls {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
+.yd-plugins-page { padding: 120px 0 56px; min-height: calc(100vh - 120px); }
+.yd-plugins-hero { margin-bottom: 26px; }
+.yd-plugins-hero h1 { margin: 0 0 8px; font-size: clamp(26px, 3.2vw, 34px); font-weight: 700; letter-spacing: -0.02em; }
+.yd-plugins-hero h1 span { font-family: var(--mono); font-size: 12.5px; font-weight: 400; color: var(--accent); margin-left: 8px; }
+.yd-back-home { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 18px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--border); background: var(--card); color: var(--muted); font-size: 12.5px; cursor: pointer; }
+.yd-back-home:hover { color: var(--text); background: var(--card-hover); }
+.yd-back-icon { transform: rotate(180deg); }
+.yd-plugins-stats { margin-top: 14px; display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+.yd-plugins-stats strong { color: var(--text); }
+.yd-plugin-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.yd-search-box { display: flex; align-items: center; gap: 8px; padding: 0 12px; height: 38px; border-radius: 10px; border: 1px solid var(--border); background: var(--card); color: var(--muted); min-width: 240px; }
+.yd-search-box input { border: 0; outline: 0; background: transparent; color: var(--text); font-size: 13.5px; width: 100%; }
+.yd-seg { display: inline-flex; padding: 3px; border-radius: 10px; border: 1px solid var(--border); background: var(--card); }
+.yd-seg button { border: 0; background: transparent; color: var(--muted); font-size: 13px; padding: 5px 12px; border-radius: 7px; cursor: pointer; }
+.yd-seg button.active { background: var(--text); color: var(--bg); font-weight: 600; }
+.yd-plugin-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.yd-plugin-card { cursor: pointer; display: flex; flex-direction: column; gap: 12px; }
+.yd-plugin-head { display: flex; align-items: center; gap: 12px; }
+.yd-plugin-avatar { width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center; background: color-mix(in srgb, var(--accent-2) 18%, transparent); color: var(--accent-2); font-weight: 700; font-size: 15px; flex-shrink: 0; }
+.yd-plugin-title { min-width: 0; flex: 1; }
+.yd-plugin-title strong { display: block; font-size: 15px; font-weight: 620; }
+.yd-plugin-title small { display: block; font-size: 12px; color: var(--muted); font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; }
+.yd-ver-badge { font-family: var(--mono); font-size: 12px; padding: 4px 9px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); white-space: nowrap; }
+.yd-plugin-desc { margin: 0; font-size: 13.5px; color: var(--muted); line-height: 1.65; flex: 1; }
+.yd-plugin-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
+.yd-plugin-meta { font-size: 12.5px; color: var(--muted); }
+.yd-link-btn { border: 0; background: transparent; color: var(--accent); font-size: 13px; font-weight: 600; cursor: pointer; padding: 0; }
+.yd-link-btn:hover { text-decoration: underline; }
+.yd-status { color: var(--muted); font-size: 14px; padding: 12px 0; }
+
+/* 多列结构化页脚 */
+.yd-footer {
+  margin-top: 84px;
+  border-top: 1px solid var(--border);
+  padding: 44px 0 36px;
 }
-.yd-search-box {
+.yd-footer-grid {
+  display: grid;
+  grid-template-columns: 1.6fr 1fr 1fr 1fr;
+  gap: 32px;
+  padding-bottom: 32px;
+  border-bottom: 1px solid var(--border);
+}
+.yd-footer-brand-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 0 12px;
-  height: 38px;
-  border-radius: 10px;
-  border: 1px solid var(--border);
+  margin-bottom: 10px;
+}
+.yd-footer-brand-head strong { font-size: 15px; color: var(--text); }
+.yd-footer-ver {
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
   background: var(--card);
-  color: var(--muted);
-  min-width: 240px;
-}
-.yd-search-box input {
-  border: 0;
-  outline: 0;
-  background: transparent;
-  color: var(--text);
-  font-size: 13.5px;
-  width: 100%;
-}
-.yd-seg {
-  display: inline-flex;
-  padding: 3px;
-  border-radius: 10px;
   border: 1px solid var(--border);
-  background: var(--card);
-}
-.yd-seg button {
-  border: 0;
-  background: transparent;
   color: var(--muted);
+}
+.yd-footer-brand p {
+  margin: 0 0 14px;
   font-size: 13px;
-  padding: 5px 12px;
-  border-radius: 7px;
-  cursor: pointer;
-}
-.yd-seg button.active {
-  background: var(--text);
-  color: var(--bg);
-  font-weight: 600;
-}
-.yd-plugin-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-}
-.yd-plugin-card {
-  cursor: pointer;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.yd-plugin-head {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.yd-plugin-avatar {
-  width: 38px;
-  height: 38px;
-  border-radius: 11px;
-  display: grid;
-  place-items: center;
-  background: color-mix(in srgb, var(--accent-2) 18%, transparent);
-  color: var(--accent-2);
-  font-weight: 700;
-  font-size: 15px;
-  flex-shrink: 0;
-}
-.yd-plugin-title {
-  min-width: 0;
-  flex: 1;
-}
-.yd-plugin-title strong {
-  display: block;
-  font-size: 15px;
-  font-weight: 620;
-}
-.yd-plugin-title small {
-  display: block;
-  font-size: 12px;
+  line-height: 1.65;
   color: var(--muted);
-  font-family: var(--mono);
-  overflow: hidden;
-  text-overflow: ellipsis;
+  max-width: 300px;
 }
-.yd-ver-badge {
+.yd-footer-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.yd-footer-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
   font-family: var(--mono);
-  font-size: 12px;
   padding: 4px 9px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--accent);
-  white-space: nowrap;
-}
-.yd-plugin-desc {
-  margin: 0;
-  font-size: 13.5px;
-  color: var(--muted);
-  line-height: 1.65;
-  flex: 1;
-}
-.yd-plugin-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding-top: 10px;
-  border-top: 1px solid var(--border);
-}
-.yd-plugin-meta {
-  font-size: 12.5px;
-  color: var(--muted);
-}
-.yd-link-btn {
-  border: 0;
-  background: transparent;
-  color: var(--accent);
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  padding: 0;
-}
-.yd-link-btn:hover { text-decoration: underline; }
-
-/* 下载区 */
-.yd-dl-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 18px;
-}
-.yd-dl-card {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-.yd-dl-card.recommended {
-  border-color: color-mix(in srgb, var(--accent) 46%, var(--border));
-}
-.yd-dl-top {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-}
-.yd-dl-label {
-  display: block;
-  font-size: 12px;
-  color: var(--muted);
-  margin-bottom: 4px;
-}
-.yd-dl-top h3 {
-  margin: 0;
-  font-size: 19px;
-  font-weight: 650;
-}
-.yd-dl-desc {
-  margin: 0;
-  font-size: 13.5px;
-  line-height: 1.7;
-  color: var(--muted);
-  flex: 1;
-}
-.yd-dl-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 12.5px;
-  color: var(--muted);
-}
-.yd-rec-tag {
-  color: var(--accent-3);
-  font-weight: 600;
-}
-.yd-dl-btn {
-  width: 100%;
-}
-
-.yd-status {
-  color: var(--muted);
-  font-size: 14px;
-  padding: 12px 0;
-}
-
-/* 页脚 */
-.yd-footer {
-  margin-top: 72px;
-  border-top: 1px solid var(--border);
-  padding: 28px 0 42px;
-}
-.yd-footer-inner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  flex-wrap: wrap;
-  font-size: 13px;
-  color: var(--muted);
-}
-.yd-footer-inner strong { color: var(--text); }
-.yd-footer-links {
-  display: flex;
-  align-items: center;
-  gap: 18px;
-  flex-wrap: wrap;
-}
-.yd-footer-links a {
+  border: 1px solid var(--border);
+  background: var(--card);
   color: var(--muted);
   text-decoration: none;
 }
-.yd-footer-links a:hover { color: var(--text); }
-
-/* 插件详情弹窗 */
-.yd-modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  background: rgba(8, 10, 15, 0.68);
-  backdrop-filter: blur(8px);
-  display: grid;
-  place-items: center;
-  padding: 20px;
-}
-.yd-modal {
-  width: min(520px, 100%);
-  border-radius: var(--radius);
-  border: 1px solid var(--border);
-  background: var(--bg-soft);
-  color: var(--text);
-  padding: 24px;
-  box-shadow: var(--shadow);
-}
-.yd-modal-head {
+.yd-footer-chip-link:hover { color: var(--text); border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
+.yd-footer-col {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
-}
-.yd-modal-head h3 {
-  margin: 8px 0 0;
-  font-size: 20px;
-}
-.yd-modal-close {
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  background: transparent;
-  color: var(--muted);
-  font-size: 18px;
-  cursor: pointer;
-}
-.yd-modal-close:hover { color: var(--text); background: var(--card-hover); }
-.yd-modal-desc {
-  margin: 0 0 18px;
-  font-size: 14px;
-  line-height: 1.7;
-  color: var(--muted);
-}
-.yd-modal-meta {
-  display: grid;
+  flex-direction: column;
   gap: 10px;
-  margin: 0 0 18px;
-  padding: 14px;
-  border-radius: 12px;
-  border: 1px solid var(--border);
-  background: var(--card);
 }
-.yd-modal-meta > div {
-  display: flex;
-  justify-content: space-between;
-  gap: 14px;
+.yd-footer-col h4 {
+  margin: 0 0 4px;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text);
+}
+.yd-footer-col a {
   font-size: 13px;
-}
-.yd-modal-meta dt { color: var(--muted); flex-shrink: 0; }
-.yd-modal-meta dd { margin: 0; text-align: right; word-break: break-all; }
-.yd-modal-notes {
-  padding: 12px 14px;
-  border-radius: 12px;
-  border: 1px solid var(--border);
-  background: var(--card);
-  margin-bottom: 18px;
-  font-size: 13px;
-}
-.yd-modal-notes p {
-  margin: 6px 0 0;
   color: var(--muted);
-  white-space: pre-wrap;
-  line-height: 1.6;
+  text-decoration: none;
 }
-.yd-modal-foot {
+.yd-footer-col a:hover { color: var(--text); }
+.yd-footer-bottom {
+  padding-top: 22px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 16px;
   flex-wrap: wrap;
-}
-.yd-modal-hint {
   font-size: 12.5px;
   color: var(--muted);
 }
-.yd-nav-user {
+.yd-footer-locale {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--card);
-  color: var(--text);
+  gap: 8px;
+}
+.yd-footer-locale button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
   font-size: 12.5px;
-  font-weight: 600;
   cursor: pointer;
+  padding: 2px 4px;
 }
-.yd-plan-tag {
-  font-style: normal;
-  font-size: 10.5px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: rgba(59, 130, 246, 0.22);
-  color: #93c5fd;
+.yd-footer-locale button.active,
+.yd-footer-locale button:hover {
+  color: var(--text);
+  font-weight: 600;
 }
+
+/* 插件详情弹窗 */
+.yd-modal-backdrop { position: fixed; inset: 0; z-index: 60; background: rgba(8, 10, 15, 0.68); backdrop-filter: blur(8px); display: grid; place-items: center; padding: 20px; }
+.yd-modal { width: min(520px, 100%); border-radius: var(--radius); border: 1px solid var(--border); background: var(--bg-soft); color: var(--text); padding: 24px; box-shadow: var(--shadow); }
+.yd-modal-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.yd-modal-head h3 { margin: 8px 0 0; font-size: 20px; }
+.yd-modal-close { width: 32px; height: 32px; border-radius: 8px; border: 1px solid var(--border); background: transparent; color: var(--muted); font-size: 18px; cursor: pointer; }
+.yd-modal-close:hover { color: var(--text); background: var(--card-hover); }
+.yd-modal-desc { margin: 0 0 18px; font-size: 14px; line-height: 1.7; color: var(--muted); }
+.yd-modal-meta { display: grid; gap: 10px; margin: 0 0 18px; padding: 14px; border-radius: 12px; border: 1px solid var(--border); background: var(--card); }
+.yd-modal-meta > div { display: flex; justify-content: space-between; gap: 14px; font-size: 13px; }
+.yd-modal-meta dt { color: var(--muted); flex-shrink: 0; }
+.yd-modal-meta dd { margin: 0; text-align: right; word-break: break-all; }
+.yd-modal-notes { padding: 12px 14px; border-radius: 12px; border: 1px solid var(--border); background: var(--card); margin-bottom: 18px; font-size: 13px; }
+.yd-modal-notes p { margin: 6px 0 0; color: var(--muted); white-space: pre-wrap; line-height: 1.6; }
+.yd-modal-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.yd-modal-hint { font-size: 12.5px; color: var(--muted); }
+
+.yd-plan-tag { font-style: normal; font-size: 10.5px; padding: 1px 6px; border-radius: 999px; background: rgba(59, 130, 246, 0.22); color: #93c5fd; font-weight: 600; }
 .yd-plan-tag[data-plan="pro"] { background: rgba(16, 185, 129, 0.22); color: #6ee7b7; }
 .yd-plan-tag[data-plan="team"] { background: rgba(139, 92, 246, 0.24); color: #c4b5fd; }
 .yd-plan-tag[data-plan="enterprise"] { background: rgba(245, 158, 11, 0.24); color: #fcd34d; }
-.yd-nav-admin {
-  color: #fbbf24 !important;
-}
 
-@media (max-width: 900px) {
-  .yd-nav { flex-wrap: wrap; justify-content: center; border-radius: 22px; }
-  .yd-nav > a[href="#features"], .yd-nav > a[href="#showcase"] { display: none; }
+@media (max-width: 960px) {
+  .yd-nav-links,
+  .yd-nav-divider,
+  .yd-gh-pill {
+    display: none;
+  }
+  .yd-mobile-toggle {
+    display: inline-flex !important;
+  }
   .yd-hero-grid,
   .yd-feature-grid,
   .yd-plugin-grid,
-  .yd-dl-grid {
+  .yd-dl-grid,
+  .yd-footer-grid {
     grid-template-columns: 1fr;
   }
-  .yd-hero { padding-top: 148px; }
+  .yd-hero { padding-top: 120px; }
 }
 </style>

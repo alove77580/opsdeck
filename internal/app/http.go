@@ -31,6 +31,7 @@ type session struct {
 	Expires      time.Time
 	PasswordMark string // 签发时密码哈希的摘要；为空表示仅存在于内存的会话
 	Kind         string // remember 表示仅用于主动登录的设备凭证，不能直接访问业务接口
+	Device       sessionDeviceMeta
 }
 type attempt struct {
 	Count int
@@ -66,6 +67,7 @@ type App struct {
 	remoteSyncState      map[string]remoteSyncBackoff                                                                         // 远端离线定时任务同步退避状态，由 a.mu 保护
 	remoteScheduleRunner func(ctx context.Context, s Server, action string, req map[string]any) (remoteScheduleResult, error) // 远端调度脚本调用钩子，默认走 SSH，测试可替换
 	commercial           *commercialState                                                                                     // 云端模式邮箱验证码、限流与签名密钥缓存
+	publicMetaState      *publicMetaState                                                                                     // 图形验证码与 GitHub 星标缓存
 	emailSender          func(cfg resolvedSMTP, to, subject, body string) error                                               // 邮件发送钩子，默认走真实 SMTP，测试可替换
 }
 
@@ -188,10 +190,20 @@ func (a *App) user(r *http.Request) (User, bool) {
 		a.mu.Lock()
 		var exists bool
 		s, exists = a.sessions[key]
-		if !exists || !a.sessionNow().Before(s.Expires) || s.Kind != "" {
+		now := a.sessionNow()
+		if !exists || !now.Before(s.Expires) || s.Kind != "" {
 			delete(a.sessions, key)
 			a.mu.Unlock()
 			return User{}, false
+		}
+		// 每 2 分钟刷新一次设备活跃时间，供个人控制台设备列表展示。
+		if s.Device.LastActive.IsZero() || now.Sub(s.Device.LastActive) >= 2*time.Minute {
+			if s.Device.DeviceName == "" {
+				s.Device = parseClientDeviceMeta(r, a.clientIP(r), now)
+			} else {
+				s.Device.LastActive = now
+			}
+			a.sessions[key] = s
 		}
 		a.mu.Unlock()
 	}
@@ -375,10 +387,13 @@ func (a *App) newHandler() http.Handler {
 
 func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Username      string `json:"username"`
-		Password      string `json:"password"`
-		Remember      bool   `json:"remember"`      // 在本设备保留三十天的登录凭证
-		UseRemembered bool   `json:"useRemembered"` // 用户主动点击登录时使用设备凭证
+		Username       string `json:"username"`
+		Password       string `json:"password"`
+		Remember       bool   `json:"remember"`       // 在本设备保留三十天的登录凭证
+		UseRemembered  bool   `json:"useRemembered"`  // 用户主动点击登录时使用设备凭证
+		CaptchaID      string `json:"captchaId"`      // 内置图形验证码编号
+		CaptchaCode    string `json:"captchaCode"`    // 内置图形验证码内容
+		TurnstileToken string `json:"turnstileToken"` // Cloudflare Turnstile 验证令牌
 	}
 	if !decode(w, r, &in) {
 		return
@@ -387,6 +402,12 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	if a.loginAttempt(ip, in.Username) {
 		fail(w, 429, "登录尝试过多，请 15 分钟后重试")
 		return
+	}
+	if !in.UseRemembered {
+		if err := a.verifyCaptcha(r, in.CaptchaID, in.CaptchaCode, in.TurnstileToken); err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
 	}
 	a.store.mu.Lock()
 	var u User
@@ -446,7 +467,8 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 			delete(a.sessions, k)
 		}
 	}
-	a.sessions[sessionKey(token)] = session{User: u, Expires: expires, PasswordMark: mark}
+	deviceMeta := parseClientDeviceMeta(r, ip, now)
+	a.sessions[sessionKey(token)] = session{User: u, Expires: expires, PasswordMark: mark, Device: deviceMeta}
 	a.loginCookie(w, "autoship_session", token, expires)
 	if in.Remember && !useRemembered {
 		a.removeRememberedLocked(r)

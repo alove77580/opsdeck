@@ -16,11 +16,12 @@ const rememberedTTL = 30 * 24 * time.Hour
 
 // storedSession 是持久化的登录会话，只保存令牌摘要，文件泄露也无法直接冒用登录。
 type storedSession struct {
-	Key          string    `json:"key"`            // 会话令牌的 SHA-256 摘要
-	UserID       string    `json:"userId"`         // 登录账号的固定编号
-	PasswordMark string    `json:"passwordMark"`   // 签发时密码哈希的摘要，密码重置后会话自动失效
-	Expires      time.Time `json:"expires"`        // 会话过期时间，与 Cookie 有效期一致
-	Kind         string    `json:"kind,omitempty"` // remember 为设备登录凭证，其余为空的正式会话
+	Key          string            `json:"key"`            // 会话令牌的 SHA-256 摘要
+	UserID       string            `json:"userId"`         // 登录账号的固定编号
+	PasswordMark string            `json:"passwordMark"`   // 签发时密码哈希的摘要，密码重置后会话自动失效
+	Expires      time.Time         `json:"expires"`        // 会话过期时间，与 Cookie 有效期一致
+	Kind         string            `json:"kind,omitempty"` // remember 为设备登录凭证，其余为空的正式会话
+	Device       sessionDeviceMeta `json:"device,omitempty"`
 }
 
 // sessionKey 把浏览器持有的原始令牌转换为内存与文件中使用的索引。
@@ -64,7 +65,7 @@ func (a *App) loadSessions() {
 		if item.Kind != "" && item.Kind != "remember" {
 			continue
 		}
-		a.sessions[item.Key] = session{User: User{ID: item.UserID}, Expires: item.Expires, PasswordMark: item.PasswordMark, Kind: item.Kind}
+		a.sessions[item.Key] = session{User: User{ID: item.UserID}, Expires: item.Expires, PasswordMark: item.PasswordMark, Kind: item.Kind, Device: item.Device}
 	}
 }
 
@@ -76,7 +77,7 @@ func (a *App) saveSessionsLocked() error {
 		if s.PasswordMark == "" || s.User.ID == "" || !now.Before(s.Expires) {
 			continue
 		}
-		items = append(items, storedSession{Key: key, UserID: s.User.ID, PasswordMark: s.PasswordMark, Expires: s.Expires, Kind: s.Kind})
+		items = append(items, storedSession{Key: key, UserID: s.User.ID, PasswordMark: s.PasswordMark, Expires: s.Expires, Kind: s.Kind, Device: s.Device})
 	}
 	data, err := json.Marshal(items)
 	if err != nil {
