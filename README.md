@@ -117,6 +117,10 @@ node scripts/publish-github-release.cjs publish .local/release-plugins
 
 个人控制台位于 `/console`，管理后台位于 `/admin`；普通用户无法访问管理接口。暂不展示或配置月度 AI 额度。
 
+### 官方多中继池（opsdeck-relay）
+
+当官网使用 CDN 防护时，可部署多台轻量 `opsdeck-relay` 节点作为端到端 TLS 密文透传中继（仅放行官方域名 SNI，不解密、不落盘，支持无需域名/备案与 90% 流量上限自动排空），客户端自动并发测速并直连延迟最低的在线节点。预编译 Linux `amd64/arm64` 二进制自动发布于 GitHub Releases 的 `relay-latest` 标签，完整部署与 AI 助手操作指南见 [官方中继节点部署指南](docs/relay-deployment.md)。
+
 ## 插件开发
 
 四个插件的完整源码位于 `plugins-v2/`。以环境配置对比插件为例：
