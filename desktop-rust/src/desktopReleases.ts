@@ -27,6 +27,7 @@ export interface DesktopUpdateModalData {
   releaseUrl: string
   size?: number
   ready?: boolean
+  installMode?: string
   releases: DesktopReleaseNote[]
 }
 
@@ -55,6 +56,14 @@ export const DETAIL_CATEGORY_ORDER: UpdateCategoryKey[] = [
 
 // 内置近期 Rust 桌面端版本说明，用于更新完成后回看、离线预览与跨版本更新汇总。
 export const DESKTOP_RELEASE_HISTORY: DesktopReleaseNote[] = [
+  {
+    version: '0.2.30', date: '2026-12-18',
+    summary: ['安装包与插件统一从 GitHub 分发，默认使用加速线路，保留公司业务连接。'],
+    items: [
+      { category: 'feature', title: 'GitHub 统一分发与多线路下载', description: '更新与插件源独立于业务服务器；加速下载失败或摘要校验失败后自动切换备用线路。' },
+      { category: 'upgrade', title: '公司客户端平滑迁移', description: '保留原有连接、账号与插件数据；旧服务器仍可作为分发兜底。Windows 支持覆盖升级，Mac 下载验签后手动安装。' },
+    ],
+  },
   {
     version: '0.2.29',
     date: '2026-12-18',
@@ -303,6 +312,7 @@ export function buildUpdateModalData(input: {
   releases?: any[]
   size?: number
   ready?: boolean
+  installMode?: string
 }): DesktopUpdateModalData {
   const targetVersion = cleanVersion(input.targetVersion || input.currentVersion || DESKTOP_RELEASE_HISTORY[0]?.version || '0.2.26')
   const fromVersion = cleanVersion(input.fromVersion || (input.mode === 'available' ? input.currentVersion : ''))
@@ -370,6 +380,7 @@ export function buildUpdateModalData(input: {
     releaseUrl: (input.releaseUrl || '').trim() || DEFAULT_GITHUB_REPO_URL,
     size: input.size,
     ready: input.ready,
+    installMode: input.installMode,
     releases: list,
   }
 }

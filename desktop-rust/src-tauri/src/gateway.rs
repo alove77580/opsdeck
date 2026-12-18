@@ -44,7 +44,7 @@ const DEFAULT_MODE: &str = match option_env!("OPSDECK_DEFAULT_MODE") {
 };
 const OFFICIAL_ENDPOINT: &str = match option_env!("OPSDECK_OFFICIAL_ENDPOINT") {
     Some(v) if !v.is_empty() => v,
-    _ => "https://opsdeck.opsdeck.dev",
+    _ => "https://opsdeck.itzkb.cn",
 };
 const LAN_ENDPOINT: &str = match option_env!("OPSDECK_DEFAULT_LAN") {
     Some(value) => value,
@@ -60,8 +60,8 @@ static CURRENT_APPEARANCE: std::sync::OnceLock<std::sync::Mutex<(String, String)
     std::sync::OnceLock::new();
 
 fn set_current_appearance(theme: &str, glass: &str) {
-    let lock = CURRENT_APPEARANCE
-        .get_or_init(|| std::sync::Mutex::new(("dark".into(), "full".into())));
+    let lock =
+        CURRENT_APPEARANCE.get_or_init(|| std::sync::Mutex::new(("dark".into(), "full".into())));
     if let Ok(mut guard) = lock.lock() {
         *guard = (theme.into(), glass.into());
     }
@@ -302,19 +302,30 @@ fn is_local_task_producing_path(method: &str, path: &str) -> bool {
 fn is_terminal_task_status(status: &str) -> bool {
     matches!(
         status,
-        "succeeded" | "failed" | "rolled_back" | "partial" | "cancelled" | "expired" | "interrupted"
+        "succeeded"
+            | "failed"
+            | "rolled_back"
+            | "partial"
+            | "cancelled"
+            | "expired"
+            | "interrupted"
     )
 }
 
-// 远程主目标始终作为更新和插件的发布源。
-fn release_origins(config: &Config, target: &Target) -> Vec<String> {
-    if target.local_token.is_none() {
-        return vec![target.origin.clone()];
+// 官方分发与业务连接独立，公司内网只作为最后兜底，迁移不修改连接配置。
+fn release_origins(config: &Config, target: Option<&Target>) -> Vec<String> {
+    let mut origins = vec![OFFICIAL_ENDPOINT.to_owned()];
+    if let Some(target) = target.filter(|t| t.local_token.is_none()) {
+        if !origins.contains(&target.origin) {
+            origins.push(target.origin.clone());
+        }
     }
-    let mut origins = Vec::new();
+    if config.service_profile == "official" {
+        return origins;
+    }
     for value in [&config.lan, &config.wan] {
         if let Ok(origin) = checked_origin(value) {
-            if origin != target.origin && !origins.contains(&origin) {
+            if !origins.contains(&origin) {
                 origins.push(origin);
             }
         }
@@ -696,15 +707,12 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
             .unwrap_or_else(|| crate::desktop::preferences(&state.app).update_channel);
         if action == "update-status" {
             let target = state.target.read().await.clone();
-            let Some(target) = target else {
-                return error(StatusCode::BAD_GATEWAY, "连接服务后可检查更新");
-            };
             let config = state.config.read().await.clone();
             let mut failure = "请在连接设置中配置远程更新服务地址".to_owned();
-            for origin in release_origins(&config, &target) {
-                match crate::updater::check(
-                    &state.app, &state.client, &origin, &update_channel,
-                ).await {
+            for origin in release_origins(&config, target.as_ref()) {
+                match crate::updater::check(&state.app, &state.client, &origin, &update_channel)
+                    .await
+                {
                     Ok(val) => return axum::Json(val).into_response(),
                     Err(message) => failure = message,
                 }
@@ -713,9 +721,6 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
         }
         if action == "update-download" {
             let target = state.target.read().await.clone();
-            let Some(target) = target else {
-                return error(StatusCode::BAD_GATEWAY, "连接服务后可下载更新");
-            };
             let data_dir = state
                 .config_path
                 .parent()
@@ -723,10 +728,16 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
                 .unwrap_or_else(|| PathBuf::from("."));
             let config = state.config.read().await.clone();
             let mut failure = "请在连接设置中配置远程更新服务地址".to_owned();
-            for origin in release_origins(&config, &target) {
+            for origin in release_origins(&config, target.as_ref()) {
                 match crate::updater::download(
-                    &state.app, &state.client, &origin, &data_dir, &update_channel,
-                ).await {
+                    &state.app,
+                    &state.client,
+                    &origin,
+                    &data_dir,
+                    &update_channel,
+                )
+                .await
+                {
                     Ok(val) => return axum::Json(val).into_response(),
                     Err(message) => failure = message,
                 }
@@ -770,7 +781,9 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
             || raw_val
                 .as_ref()
                 .and_then(|v| v.as_object())
-                .is_some_and(|obj| obj.get("setup_completed").and_then(|v| v.as_bool()) == Some(true))
+                .is_some_and(|obj| {
+                    obj.get("setup_completed").and_then(|v| v.as_bool()) == Some(true)
+                })
         {
             config.setup_completed = true;
         }
@@ -903,7 +916,7 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
             generation,
             local_token: None,
         };
-        let sources = release_origins(&*state.config.read().await, &target);
+        let sources = release_origins(&*state.config.read().await, Some(&target));
         *state.target.write().await = Some(target);
         *state.local_upstream.write().await = next_local_upstream;
         if !local_accelerate_active {
@@ -1105,7 +1118,10 @@ fn extract_task_ids_from_json(value: &serde_json::Value) -> Vec<String> {
     ids
 }
 
-async fn report_single_local_task(state: &Arc<Shared>, task_id: &str) -> Result<Option<String>, ()> {
+async fn report_single_local_task(
+    state: &Arc<Shared>,
+    task_id: &str,
+) -> Result<Option<String>, ()> {
     let Some(local) = state.local_upstream.read().await.clone() else {
         return Err(());
     };
@@ -1191,7 +1207,11 @@ fn spawn_local_task_reporter(state: Arc<Shared>, task_id: String) {
                 Ok(None) => {}
                 Err(()) => {
                     // 远程暂不可达或未就绪，保留在待补传集合中等待重试。
-                    state.pending_report_tasks.lock().await.insert(task_id.clone());
+                    state
+                        .pending_report_tasks
+                        .lock()
+                        .await
+                        .insert(task_id.clone());
                 }
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
@@ -1506,8 +1526,16 @@ async fn proxy_inner(
             if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&bytes) {
                 let task_ids = extract_task_ids_from_json(&json);
                 for task_id in task_ids {
-                    state.active_local_tasks.write().await.insert(task_id.clone());
-                    state.pending_report_tasks.lock().await.insert(task_id.clone());
+                    state
+                        .active_local_tasks
+                        .write()
+                        .await
+                        .insert(task_id.clone());
+                    state
+                        .pending_report_tasks
+                        .lock()
+                        .await
+                        .insert(task_id.clone());
                     spawn_local_task_reporter(state.clone(), task_id);
                 }
             }
@@ -1575,10 +1603,7 @@ pub async fn plugin_get(app: &tauri::AppHandle, path: &str) -> Result<serde_json
             .ok_or("请先在主窗口登录")?;
         req = req.header(header::COOKIE, cookie);
     }
-    let response = req
-        .send()
-        .await
-        .map_err(|_| "宿主接口请求失败")?;
+    let response = req.send().await.map_err(|_| "宿主接口请求失败")?;
     if is_blocked_redirect(response.status()) {
         return Err("宿主接口禁止重定向".into());
     }
@@ -1803,7 +1828,10 @@ mod csp_tests {
             HeaderValue::from_static("spoofed-token"),
         );
         let mut cleaned = clean_headers(&headers);
-        assert!(cleaned.get(LOCAL_TOKEN_HEADER).is_none(), "前端传入的伪造令牌头必须先剥离");
+        assert!(
+            cleaned.get(LOCAL_TOKEN_HEADER).is_none(),
+            "前端传入的伪造令牌头必须先剥离"
+        );
 
         // 本机回环目标应注入令牌
         let local_target = Target {
@@ -1813,7 +1841,9 @@ mod csp_tests {
         };
         apply_upstream_local_token(&mut cleaned, &local_target);
         assert_eq!(
-            cleaned.get(LOCAL_TOKEN_HEADER).and_then(|v| v.to_str().ok()),
+            cleaned
+                .get(LOCAL_TOKEN_HEADER)
+                .and_then(|v| v.to_str().ok()),
             Some("secret-local-token")
         );
 
@@ -1824,7 +1854,10 @@ mod csp_tests {
             local_token: None,
         };
         apply_upstream_local_token(&mut cleaned, &remote_target);
-        assert!(cleaned.get(LOCAL_TOKEN_HEADER).is_none(), "转发给远程主机绝不能携带本机令牌");
+        assert!(
+            cleaned.get(LOCAL_TOKEN_HEADER).is_none(),
+            "转发给远程主机绝不能携带本机令牌"
+        );
 
         // 防御性校验：即使非回环地址意外带有 token，也不得注入
         let non_loopback = Target {
@@ -1833,6 +1866,9 @@ mod csp_tests {
             local_token: Some("should-never-leak".into()),
         };
         apply_upstream_local_token(&mut cleaned, &non_loopback);
-        assert!(cleaned.get(LOCAL_TOKEN_HEADER).is_none(), "非回环地址禁止注入本机令牌");
+        assert!(
+            cleaned.get(LOCAL_TOKEN_HEADER).is_none(),
+            "非回环地址禁止注入本机令牌"
+        );
     }
 }

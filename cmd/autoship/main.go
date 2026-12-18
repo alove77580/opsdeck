@@ -62,7 +62,7 @@ func main() {
 		go watchStdinEOF(os.Stdin, stop)
 	}
 	var schedulers sync.WaitGroup
-	for _, run := range []func(context.Context){a.RunBackupScheduler, a.RunReleaseScheduler, a.RunArtifactScheduler, a.RunCollabScheduler} {
+	for _, run := range []func(context.Context){a.RunBackupScheduler, a.RunReleaseScheduler, a.RunArtifactScheduler, a.RunCollabScheduler, a.RunDistributionScheduler} {
 		schedulers.Add(1)
 		go func(run func(context.Context)) { defer schedulers.Done(); run(ctx) }(run)
 	}

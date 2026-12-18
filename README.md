@@ -90,11 +90,30 @@ node scripts/build-rust-desktop.cjs
 
 此入口自动安装桌面前端依赖、构建本机 Go 引擎并打包 Rust 客户端。Windows 输出 x64 EXE 至 `.local/desktop-windows/`；macOS 输出同时包含 Intel 和 Apple 芯片架构的 DMG / ZIP 至 `.local/desktop-macos/`。Mac 构建机需预先安装 Rust，构建入口会准备两个 Rust 目标架构；本地也可以双击 `一键构建Mac.command`。
 
-GitHub Actions 的 **Rust 桌面端安装包**工作流分别在标准 Windows 和 macOS 构建机运行同一入口，可以手动触发，也可以推送 `desktop-v*` 标签触发。产物保留 7 天，可在对应 Actions 运行记录的 Artifacts 中下载。该流程不依赖官方私钥，不自动推送服务器，也不自动发布更新。
+GitHub Actions 的 **Rust 桌面端安装包**工作流分别在标准 Windows 和 macOS 构建机运行同一入口，可以手动触发，也可以推送 `desktop-v*` 标签触发。产物保留 7 天，可在对应 Actions 运行记录的 Artifacts 中下载。只构建时不需要官方私钥。手动勾选 `publish` 或推送 `desktop-v版本号`（抢先版追加 `-beta`）标签时，会在双平台构建成功后签名并发布 Releases；仓库 Actions Secrets 必须配置与内置公钥匹配的 `OPSDECK_UPDATE_SIGNING_KEY`。流程不会部署服务器。
 
 默认 Mac 构建使用临时本地签名，未进行 Apple Developer ID 签名或公证。自行正式分发需要配置自己的证书、签名和公证流程；`--signed` 选择 `APPLE_SIGNING_IDENTITY` 指定的系统钥匙串证书。
 
-Windows 官方更新发布入口仍位于 `desktop-rust/scripts/pack-windows-update.cjs`、`scripts/release-tools.cjs` 和 `scripts/Build.ps1`，需要与客户端公钥匹配的更新签名私钥。公开仓库不包含官方私钥。自行发行时必须使用自己的密钥与更新服务，不能直接生成受官方客户端信任的更新包。Rust Mac 当前安装包采用手动安装，未实现应用内静默更新。
+旧服务器兼容更新包的生成入口位于 `desktop-rust/scripts/pack-windows-update.cjs`、`scripts/release-tools.cjs` 和 `scripts/Build.ps1`，需要与客户端公钥匹配的更新签名私钥。公开仓库不包含官方私钥。自行发行时必须使用自己的密钥与更新服务，不能直接生成受官方客户端信任的更新包。Rust Mac 当前安装包采用手动安装，未实现应用内静默更新。
+
+### GitHub 统一分发
+
+官网云端模式默认启用 GitHub 发布目录（自托管可设置 `AUTOSHIP_DISTRIBUTION_ENABLED=true`），每 5 分钟同步已验签的元数据并缓存到数据目录，失败保留上次成功目录。仓库默认 `alove77580/opsdeck`，可用 `GITHUB_RELEASE_REPO` 配置；加速前缀用 `GITHUB_PROXY_MIRRORS` 逗号分隔，默认 `https://gh-proxy.com/`。管理员可在 `/admin` 的「发布与下载」中修改线路并刷新目录。安装包与插件包从加速线路直接下载，最后回退 GitHub 直连，官方服务器不转发大文件。
+
+桌面端更新和插件优先使用官方分发服务，公司原服务器保留为兜底。迁移版本不修改业务服务器连接、登录会话或插件数据；公司旧客户端需要先通过原更新源接收一次迁移版。部署公司过渡版须单独执行，不会随 GitHub 发版自动部署飞牛。Windows 保持覆盖安装，Mac 下载并验签后打开 DMG 手动替换应用。
+
+本地可将两个平台的构建产物放在同一目录（可含子目录），准备后发布：
+
+```bash
+node scripts/publish-github-release.cjs prepare-desktop .local/github-artifacts .local/release-desktop stable
+node scripts/publish-github-release.cjs publish .local/release-desktop
+node scripts/publish-github-release.cjs prepare-plugins .local/release-plugins stable
+node scripts/publish-github-release.cjs publish .local/release-plugins
+```
+
+暂存目录必须是 `.local/` 下尚不存在的目录。签名使用本地原有私钥或 `OPSDECK_UPDATE_SIGNING_KEY`、`OPSDECK_PLUGIN_SIGNING_KEY` 环境变量；发布使用 `GITHUB_TOKEN` 或已登录的 GitHub CLI。禁止用新的密钥替换现有客户端信任密钥。插件也可运行 **开源插件签名发布**工作流，需配置 `OPSDECK_PLUGIN_SIGNING_KEY` Secret。发布先上传完整草稿、核对附件再公开；版本附件不可覆盖，稳定版与抢先版分别同步。
+
+个人控制台位于 `/console`，管理后台位于 `/admin`；普通用户无法访问管理接口。暂不展示或配置月度 AI 额度。
 
 ## 插件开发
 

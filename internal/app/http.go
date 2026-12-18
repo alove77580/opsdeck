@@ -37,6 +37,7 @@ type attempt struct {
 	Since time.Time
 }
 type App struct {
+	distribution *distributionState            // GitHub 发布目录与加速线路缓存
 	routeTableMu sync.Mutex                    // 保护本实例接口能力映射
 	routeTable   []routePermission             // 本实例接口能力映射
 	aiCancels    map[string]context.CancelFunc // 智能体停止入口，由应用互斥锁保护
@@ -62,10 +63,10 @@ type App struct {
 	schedulerWake  chan struct{}    // 唤醒提醒与外部投递调度
 	// externalSender 外部渠道发送器，默认复用现有通知发送；测试替换为模拟渠道。
 	externalSender       func(ctx context.Context, channel NotificationChannel, title, body string, data map[string]any) error
-	remoteSyncState      map[string]remoteSyncBackoff                                                                  // 远端离线定时任务同步退避状态，由 a.mu 保护
+	remoteSyncState      map[string]remoteSyncBackoff                                                                         // 远端离线定时任务同步退避状态，由 a.mu 保护
 	remoteScheduleRunner func(ctx context.Context, s Server, action string, req map[string]any) (remoteScheduleResult, error) // 远端调度脚本调用钩子，默认走 SSH，测试可替换
-	commercial           *commercialState                                                                              // 云端模式邮箱验证码、限流与签名密钥缓存
-	emailSender          func(cfg resolvedSMTP, to, subject, body string) error                                        // 邮件发送钩子，默认走真实 SMTP，测试可替换
+	commercial           *commercialState                                                                                     // 云端模式邮箱验证码、限流与签名密钥缓存
+	emailSender          func(cfg resolvedSMTP, to, subject, body string) error                                               // 邮件发送钩子，默认走真实 SMTP，测试可替换
 }
 
 func New(dir, webDir string) (*App, error) {
@@ -118,6 +119,7 @@ func decodeLimit(w http.ResponseWriter, r *http.Request, v any, limit int64) boo
 	}
 	return true
 }
+
 // hasValidLocalToken 使用常量时间比较校验本机 Sidecar 请求头令牌，防止计时侧信道泄露。
 func (a *App) hasValidLocalToken(r *http.Request) bool {
 	if a.localToken == "" {
@@ -238,6 +240,10 @@ func (a *App) newHandler() http.Handler {
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
 	m.HandleFunc("GET /api/version", a.releaseVersionHTTP)
 	m.HandleFunc("GET /api/desktop-downloads", a.desktopDownloadsHTTP)
+	m.HandleFunc("GET /api/distribution/resolve", a.distributionResolveHTTP)
+	m.HandleFunc("GET /api/admin/commercial/distribution", a.adminDistributionHTTP)
+	m.HandleFunc("POST /api/admin/commercial/distribution", a.adminDistributionHTTP)
+	m.HandleFunc("POST /api/admin/commercial/distribution/refresh", a.adminDistributionRefreshHTTP)
 	m.HandleFunc("GET /desktop-updates/", a.desktopUpdatesHTTP)
 	m.HandleFunc("GET /plugin-market/", a.pluginMarketHTTP)
 	m.HandleFunc("GET /api/plugin-market", a.pluginMarketInfoHTTP)

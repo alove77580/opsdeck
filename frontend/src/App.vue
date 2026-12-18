@@ -52,8 +52,6 @@ const RoleManager = defineAsyncComponent(() => import('./RoleManager.vue'))
 const ReportingRelations = defineAsyncComponent(() => import('./ReportingRelations.vue'))
 const AuditLog = defineAsyncComponent(() => import('./AuditLog.vue'))
 const ProfileSettings = defineAsyncComponent(() => import('./ProfileSettings.vue'))
-const AccountConsoleModal = defineAsyncComponent(() => import('./AccountConsoleModal.vue'))
-const CommercialAdminModal = defineAsyncComponent(() => import('./CommercialAdminModal.vue'))
 const NotificationDeliveries = defineAsyncComponent(() => import('./NotificationDeliveries.vue'))
 import ReleaseInbox from './ReleaseInbox.vue'
 import AuraNoticeHost from './AuraNoticeHost.vue'
@@ -173,8 +171,7 @@ watch(navCollapsed, value => { try { localStorage.setItem('opsdeck-nav-collapsed
 // 顶栏账号菜单：点击菜单外部或按 Esc 收起。
 const accountMenu = ref<HTMLElement | null>(null)
 const accountMenuOpen = ref(false)
-const accountConsoleOpen = ref(false)
-const commercialAdminOpen = ref(false)
+function openAccountPage(path: '/console' | '/admin') { window.location.assign(path) }
 function closeAccountMenu(event: Event) {
   if (!accountMenuOpen.value) return
   if (event instanceof KeyboardEvent ? event.key === 'Escape' : !accountMenu.value?.contains(event.target as Node)) accountMenuOpen.value = false
@@ -1118,8 +1115,8 @@ useSerialPoll(pollSession, () => document.hidden ? 15000 : tasks.value.some(task
           <div v-if="accountMenuOpen" class="account-dropdown" role="menu">
             <div class="account-info"><strong>{{ user.name || user.username }}</strong><small>{{ user.username }} · {{ roleName() }}</small></div>
             <button type="button" role="menuitem" @click="accountMenuOpen = false; navigate('profile')"><Icon name="user" :size="15" />个人设置</button>
-            <button v-if="user?.cloudMode || user?.isSuper || authz.data?.super" type="button" role="menuitem" @click="accountMenuOpen = false; accountConsoleOpen = true"><Icon name="sparkles" :size="15" />个人控制台</button>
-            <button v-if="user?.isSuper || authz.data?.super" type="button" role="menuitem" @click="accountMenuOpen = false; commercialAdminOpen = true"><Icon name="settings" :size="15" />商业后台</button>
+            <button v-if="user?.cloudMode || user?.isSuper || authz.data?.super" type="button" role="menuitem" @click="accountMenuOpen = false; openAccountPage('/console')"><Icon name="sparkles" :size="15" />个人控制台</button>
+            <button v-if="user?.isSuper || authz.data?.super" type="button" role="menuitem" @click="accountMenuOpen = false; openAccountPage('/admin')"><Icon name="settings" :size="15" />商业后台</button>
             <!-- 桌面端性能模式由桌面设置统一控制，隐藏业务页灰显占位项。 -->
             <button v-if="!performanceManaged" type="button" role="menuitemcheckbox" class="account-performance" :aria-checked="performanceMode" title="关闭动画与 3D 特效，降低 CPU / 显卡占用" @click="setPerformanceMode(!performanceMode)"><Icon name="cpu" :size="15" />性能模式<span class="account-switch" :class="{ on: performanceMode }" aria-hidden="true"></span></button>
             <button type="button" role="menuitemcheckbox" class="account-performance" :aria-checked="companionEnabled" @click="companionEnabled = !companionEnabled"><Icon name="bell" :size="15" />小柚任务提示<span class="account-switch" :class="{ on: companionEnabled }" aria-hidden="true"></span></button>
@@ -1226,8 +1223,6 @@ useSerialPoll(pollSession, () => document.hidden ? 15000 : tasks.value.some(task
   <AIAskDialog :open="aiOpen" :task-id="aiTaskId || undefined" :record-id="aiRecordId || undefined" @close="aiOpen = false" @changed="reloadAINotifications" />
   <TaskDialog v-if="chosenTask" :key="chosenTask.id" :task="chosenTask" :can-schedule="(user?.id === chosenTask.actorId || authz.data?.super) && can(chosenTask.kind === 'site' ? 'site.release' : 'container.release')" @schedule-changed="reload" :open="taskOpen" :can-write="canAny('backup.restore', 'task.resolve')" :busy="!!busy" @close="taskOpen = false" @closed="taskId = ''" @resolve-remote="resolveRemote" :can-resolve-database="!!(user?.id === chosenTask.actorId || authz.data?.super) && can('task.resolve') && can('database.release')" @resolve-database="resolveDatabase" @inspect="inspect" @rollback="rollback" @ask="t => openAIQuestion(t.id)" :admin="can('backup.delete')" @restore-database="restoreDatabase" @drop-database-backups="dropDatabaseBackups" />
   <JarReuseDialog />
-  <AccountConsoleModal :open="accountConsoleOpen" @close="accountConsoleOpen = false" />
-  <CommercialAdminModal :open="commercialAdminOpen" @close="commercialAdminOpen = false" />
 </template>
 
 <style>

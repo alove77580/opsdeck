@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod desktop;
+mod distribution;
 mod dynamic_plugins;
 mod floating;
 mod floating_geometry;

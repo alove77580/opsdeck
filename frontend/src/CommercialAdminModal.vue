@@ -5,13 +5,14 @@ import { reactive, ref, watch } from 'vue'
 
 const props = defineProps<{
   open: boolean
+  embedded?: boolean
 }>()
 
 const emit = defineEmits<{
   close: []
 }>()
 
-type AdminTab = 'overview' | 'users' | 'redeem' | 'licenses' | 'smtp'
+type AdminTab = 'overview' | 'users' | 'redeem' | 'licenses' | 'smtp' | 'distribution'
 const tab = ref<AdminTab>('overview')
 const busy = ref(false)
 const error = ref('')
@@ -27,6 +28,8 @@ const redeemForm = reactive({ plan: 'pro', durationDays: 30, count: 5, note: '' 
 const licenseForm = reactive({ subject: '', plan: 'enterprise', durationDays: 365, maxDevices: 20, offline: true, note: '' })
 const smtpForm = reactive({ host: '', port: 465, username: '', password: '', from: '', fromName: '云舵 OpsDeck', useTLS: true, hasSecret: false })
 const testEmailTo = ref('')
+const distributionForm = reactive({ enabled: true, repository: 'alove77580/opsdeck', mirrors: 'https://gh-proxy.com/' })
+const distributionStatus = ref<any>(null)
 
 async function request(path: string, method = 'GET', body?: any) {
   const res = await fetch(path, {
@@ -53,6 +56,10 @@ async function loadTab(nextTab = tab.value) {
     } else if (nextTab === 'licenses') {
       const data = await request('/api/admin/commercial/licenses')
       licenses.value = data.licenses || []
+    } else if (nextTab === 'distribution') {
+      const data = await request('/api/admin/commercial/distribution')
+      distributionStatus.value = data
+      Object.assign(distributionForm, data.config, { mirrors: (data.config?.mirrors || []).join('\n') })
     } else if (nextTab === 'smtp') {
       const data = await request('/api/admin/commercial/smtp')
       const c = data.config || {}
@@ -86,7 +93,6 @@ async function saveUserRow(u: any) {
     await request(`/api/admin/commercial/users/${encodeURIComponent(u.id)}`, 'POST', {
       plan: u.plan,
       expiresAt: u._expiresInput !== undefined ? u._expiresInput : undefined,
-      aiQuotaMonthly: Number(u.aiQuotaMonthly) || 0,
       disabled: Boolean(u.disabled)
     })
     feedback.value = `已保存账号 ${u.username} 的套餐与状态`
@@ -200,6 +206,23 @@ async function copyText(text: string, label = '内容') {
   }
 }
 
+async function saveDistribution() {
+  busy.value = true; error.value = ''; feedback.value = ''
+  try {
+    distributionStatus.value = await request('/api/admin/commercial/distribution', 'POST', { ...distributionForm, mirrors: distributionForm.mirrors.split(/\r?\n/).map(v => v.trim()).filter(Boolean) })
+    feedback.value = '发布源已保存，可立即刷新目录'
+  } catch (e) { error.value = (e as Error).message }
+  finally { busy.value = false }
+}
+async function refreshDistribution() {
+  busy.value = true; error.value = ''; feedback.value = ''
+  try {
+    await request('/api/admin/commercial/distribution/refresh', 'POST', {})
+    await loadTab('distribution'); feedback.value = '发布目录已同步'
+  } catch (e) { error.value = (e as Error).message }
+  finally { busy.value = false }
+}
+
 watch(() => props.open, (v) => {
   if (v) {
     tab.value = 'overview'
@@ -211,15 +234,15 @@ watch(() => props.open, (v) => {
 </script>
 
 <template>
-  <Teleport to="body">
-    <div v-if="open" class="comm-backdrop" @click.self="emit('close')">
-      <section class="comm-dialog" role="dialog" aria-modal="true" aria-label="商业化管理后台">
+  <Teleport to="body" :disabled="embedded">
+    <div v-if="open" class="comm-backdrop" :class="{ embedded }" @click.self="emit('close')">
+      <section class="comm-dialog" :role="embedded ? undefined : 'dialog'" :aria-modal="embedded ? undefined : true" aria-label="商业化管理后台">
         <header class="comm-head">
           <div>
             <span class="comm-eyebrow">超级管理员专属</span>
             <h3>云舵商业化管理后台</h3>
           </div>
-          <button type="button" class="comm-close" aria-label="关闭" @click="emit('close')">×</button>
+          <button v-if="!embedded" type="button" class="comm-close" aria-label="关闭" @click="emit('close')">×</button>
         </header>
 
         <nav class="comm-tabs">
@@ -228,6 +251,7 @@ watch(() => props.open, (v) => {
           <button type="button" :class="{ active: tab === 'redeem' }" @click="switchTab('redeem')">兑换码</button>
           <button type="button" :class="{ active: tab === 'licenses' }" @click="switchTab('licenses')">离线 License</button>
           <button type="button" :class="{ active: tab === 'smtp' }" @click="switchTab('smtp')">SMTP 发信</button>
+          <button type="button" :class="{ active: tab === 'distribution' }" @click="switchTab('distribution')">发布与下载</button>
         </nav>
 
         <p v-if="error" class="comm-error" role="alert">{{ error }}</p>
@@ -252,7 +276,6 @@ watch(() => props.open, (v) => {
                   <th>账号 / 邮箱</th>
                   <th>套餐</th>
                   <th>到期日 (YYYY-MM-DD)</th>
-                  <th>AI 额度</th>
                   <th>禁用</th>
                   <th>操作</th>
                 </tr>
@@ -278,7 +301,6 @@ watch(() => props.open, (v) => {
                       @input="u._expiresInput = ($event.target as HTMLInputElement).value"
                     >
                   </td>
-                  <td><input v-model.number="u.aiQuotaMonthly" type="number" min="0" style="width: 78px"></td>
                   <td><input v-model="u.disabled" type="checkbox"></td>
                   <td><button type="button" class="comm-btn-sm" @click="saveUserRow(u)">保存</button></td>
                 </tr>
@@ -356,6 +378,18 @@ watch(() => props.open, (v) => {
             </div>
           </div>
 
+          <div v-else-if="tab === 'distribution'" class="comm-stack">
+            <form class="comm-smtp-grid" @submit.prevent="saveDistribution">
+              <label class="comm-check"><input v-model="distributionForm.enabled" type="checkbox"><span>启用 GitHub 统一分发</span></label>
+              <label><span>发布仓库</span><input v-model="distributionForm.repository" placeholder="owner/repository" required></label>
+              <label style="grid-column:1/-1"><span>加速线路（每行一个 HTTPS 前缀，依次尝试，最后自动回退 GitHub）</span><textarea v-model="distributionForm.mirrors" rows="4" placeholder="https://gh-proxy.com/" /></label>
+              <div><button type="submit" class="comm-btn-primary" :disabled="busy">保存发布源</button></div>
+            </form>
+            <p class="comm-sub">最近成功同步：{{ distributionStatus?.updatedAt && !distributionStatus.updatedAt.startsWith('0001') ? new Date(distributionStatus.updatedAt).toLocaleString('zh-CN') : '尚未同步' }} · {{ distributionStatus?.entries || 0 }} 个发布文件</p>
+            <p v-if="distributionStatus?.lastError" class="comm-error">{{ distributionStatus.lastError }}</p>
+            <div><button type="button" class="comm-btn-sm" :disabled="busy" @click="refreshDistribution">{{ busy ? '同步中…' : '立即刷新版本与插件目录' }}</button></div>
+            <p class="comm-sub">安装包与插件由客户端直接下载；同步失败时保留上次可用目录。</p>
+          </div>
           <!-- SMTP 配置 -->
           <div v-else-if="tab === 'smtp'" class="comm-stack">
             <form class="comm-smtp-grid" @submit.prevent="saveSMTP">
@@ -380,6 +414,10 @@ watch(() => props.open, (v) => {
 </template>
 
 <style scoped>
+.comm-backdrop.embedded { position: static; display: block; padding: 0; background: none; backdrop-filter: none; }
+.comm-backdrop.embedded .comm-dialog { width: 100%; max-height: none; box-sizing: border-box; box-shadow: none; padding: 32px; }
+.comm-smtp-grid textarea { padding: 12px; border: 1px solid #ffffff24; border-radius: 10px; background: #ffffff08; color: #e5e7eb; resize: vertical; font: inherit; }
+
 .comm-backdrop {
   position: fixed;
   inset: 0;

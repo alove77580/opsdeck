@@ -77,6 +77,7 @@ const updateInfo = ref<{
   current?: string
   hasUpdate?: boolean
   ready?: boolean
+  installMode?: string
   version?: string
   publishedAt?: string
   notes?: string
@@ -995,7 +996,7 @@ onUnmounted(() => {
               </select>
             </label>
             <label class="settings-row">
-              <span><strong>自动检查更新</strong><small>启动后及每 15 分钟自动检测更新通道，发现新版自动提示并引导静默覆盖升级。</small></span>
+              <span><strong>自动检查更新</strong><small>启动后及每 15 分钟自动检测更新通道，发现新版后提示安装；Windows 覆盖升级，Mac 手动替换应用。</small></span>
               <input v-model="preferences.autoCheckUpdates" type="checkbox">
             </label>
             <article v-if="updateInfo?.hasUpdate" class="metric-card" style="margin-top:14px">
@@ -1009,7 +1010,7 @@ onUnmounted(() => {
               <p v-if="updateInfo.notes" class="settings-origin" style="white-space:pre-wrap;margin-bottom:12px">{{ updateInfo.notes }}</p>
               <div class="settings-button-row">
                 <button v-if="!updateInfo.ready" class="desktop-primary" style="width:auto" :disabled="busy || pending" @click="inspect('update-download')">{{ busy ? '正在下载并校验…' : '下载新版本' }}</button>
-                <button v-else class="desktop-primary" style="width:auto" :disabled="busy || pending" @click="inspect('update-install')">立即静默覆盖更新</button>
+                <button v-else class="desktop-primary" style="width:auto" :disabled="busy || pending" @click="inspect('update-install')">{{ updateInfo.installMode === 'manual' ? '打开安装包' : '立即静默覆盖更新' }}</button>
                 <button
                   type="button"
                   class="desktop-secondary"
@@ -1021,7 +1022,7 @@ onUnmounted(() => {
               <button class="desktop-secondary" :disabled="busy || pending" @click="inspect('update-status')">{{ busy ? '正在检查…' : '检查更新' }}</button>
               <button type="button" class="desktop-secondary" @click="emit('show-update-notes', { mode: 'history' })">查看更新内容</button>
             </div>
-            <p class="settings-origin" style="margin-top:14px">已安装环境升级会自动关闭当前程序并覆盖原目录，不再重复弹窗选目录或重复创建桌面图标。</p>
+            <p class="settings-origin" style="margin-top:14px">Windows 升级会自动关闭程序并覆盖原目录；Mac 下载校验后打开安装包，退出旧程序并手动替换应用。</p>
           </section>
 
           <!-- 关于 -->

@@ -6,8 +6,6 @@ import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import Icon from './Icon.vue'
 import LandingPipelineStage from './LandingPipelineStage.vue'
 import CloudAuthModal from './CloudAuthModal.vue'
-import AccountConsoleModal from './AccountConsoleModal.vue'
-import CommercialAdminModal from './CommercialAdminModal.vue'
 import { desktopEnvironment } from './desktopDownload.mjs'
 import { loadDesktopDownloads, type DesktopDownloadItem as DownloadItem } from './desktopDownloads'
 import { themeWaveTransition } from './uiEffects'
@@ -25,6 +23,7 @@ interface PublicPluginItem {
   size: number
   publishedAt?: string
   downloadUrl?: string
+  downloadUrls?: string[]
 }
 
 const permissionLabels: Record<string, string> = {
@@ -68,8 +67,7 @@ const currentUser = ref<{ id: string; username: string; name?: string; email?: s
 const currentPlan = ref('free')
 const authModalOpen = ref(false)
 const authModalMode = ref<'login' | 'register' | 'reset'>('login')
-const consoleModalOpen = ref(false)
-const adminModalOpen = ref(false)
+const accountMenuOpen = ref(false)
 
 const planBadgeText = computed(() => {
   const map: Record<string, string> = { free: 'Free', pro: 'Pro', team: 'Team', enterprise: 'Enterprise' }
@@ -278,7 +276,7 @@ onUnmounted(() => {
 
     <!-- 居中悬浮胶囊导航（参考 opsdeck.dev 风格） -->
     <header class="yd-nav-wrap">
-      <nav class="yd-nav" aria-label="云舵官网导航">
+      <nav class="yd-nav" aria-label="云舵官网导航" @keydown.esc="accountMenuOpen = false">
         <a class="yd-brand" href="#top" @click.prevent="openTab('home')">
           <span class="yd-brand-dot"><Icon name="compass" :size="15" /></span>
           <strong>云舵</strong>
@@ -306,12 +304,16 @@ onUnmounted(() => {
           <Icon :name="theme === 'dark' ? 'sun' : 'moon'" :size="15" />
         </button>
         <template v-if="currentUser">
-          <button type="button" class="yd-nav-user" @click="consoleModalOpen = true">
-            <span>{{ currentUser.name || currentUser.username }}</span>
-            <em class="yd-plan-tag" :data-plan="currentPlan">{{ planBadgeText }}</em>
-          </button>
-          <button type="button" class="yd-nav-tab" @click="consoleModalOpen = true">个人控制台</button>
-          <button v-if="currentUser.isSuper || currentUser.role === 'admin'" type="button" class="yd-nav-tab yd-nav-admin" @click="adminModalOpen = true">商业后台</button>
+          <div class="yd-account-menu">
+            <button type="button" class="yd-nav-user" aria-haspopup="menu" :aria-expanded="accountMenuOpen" @click="accountMenuOpen = !accountMenuOpen">
+              <span>{{ currentUser.name || currentUser.username }}</span><span aria-hidden="true">⌄</span>
+            </button>
+            <div v-if="accountMenuOpen" class="yd-account-dropdown" role="menu">
+              <span class="yd-account-plan">{{ planBadgeText }} · 我的账号</span>
+              <a href="/console">个人控制台</a>
+              <a v-if="currentUser.isSuper || currentUser.role === 'admin'" href="/admin">管理后台</a>
+            </div>
+          </div>
           <a href="/web" class="yd-nav-cta" @click.prevent="emit('enterWeb')">
             <span>进入工作台</span>
             <Icon name="arrow" :size="13" />
@@ -445,7 +447,7 @@ onUnmounted(() => {
       <section id="downloads" class="yd-section">
         <div class="yd-section-head">
           <h2>客户端下载 <span>/ DOWNLOAD</span></h2>
-          <p>实时读取服务器最新推送的安装包版本与体积，每次推送新包自动生效。</p>
+          <p>从 GitHub 官方发布目录获取最新版本，默认通过加速线路下载。</p>
         </div>
 
         <p v-if="loading" class="yd-status">正在读取最新客户端版本…</p>
@@ -478,6 +480,9 @@ onUnmounted(() => {
               <span>下载 Windows 版</span>
             </a>
             <button v-else type="button" class="yd-btn-ghost yd-dl-btn" disabled>暂未发布</button>
+            <div v-if="windowsDownload?.downloadUrls?.length" class="yd-download-lines">
+              <a v-for="(address, index) in windowsDownload.downloadUrls.slice(1)" :key="address" :href="address" rel="noopener noreferrer">{{ index === (windowsDownload.downloadUrls.length - 2) ? 'GitHub 直连' : `备用线路 ${index + 1}` }}</a>
+            </div>
           </article>
 
           <article class="yd-card yd-dl-card" :class="{ recommended: preferredPlatform === 'mac' }">
@@ -506,6 +511,9 @@ onUnmounted(() => {
               <span>下载 macOS 版</span>
             </a>
             <button v-else type="button" class="yd-btn-ghost yd-dl-btn" disabled>暂未发布</button>
+            <div v-if="macDownload?.downloadUrls?.length" class="yd-download-lines">
+              <a v-for="(address, index) in macDownload.downloadUrls.slice(1)" :key="address" :href="address" rel="noopener noreferrer">{{ index === (macDownload.downloadUrls.length - 2) ? 'GitHub 直连' : `备用线路 ${index + 1}` }}</a>
+            </div>
           </article>
         </div>
       </section>
@@ -620,6 +628,7 @@ onUnmounted(() => {
         </div>
         <footer class="yd-modal-foot">
           <span class="yd-modal-hint">在云舵桌面端「设置 → 插件」中即可一键安装与更新</span>
+          <a v-if="activePlugin.downloadUrl" class="yd-btn-ghost" :href="activePlugin.downloadUrl" download>下载插件包</a>
           <button type="button" class="yd-btn-primary" @click="activePlugin = null">知道了</button>
         </footer>
       </section>
@@ -633,19 +642,18 @@ onUnmounted(() => {
       @close="authModalOpen = false"
       @success="handleAuthSuccess"
     />
-    <AccountConsoleModal
-      :open="consoleModalOpen"
-      @close="consoleModalOpen = false"
-      @updated="plan => currentPlan = plan"
-    />
-    <CommercialAdminModal
-      :open="adminModalOpen"
-      @close="adminModalOpen = false"
-    />
   </div>
 </template>
 
 <style scoped>
+.yd-download-lines { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 12px; font-size: 12px; color: #8596b4; }
+.yd-download-lines a { color: inherit; text-decoration: none; }
+.yd-account-menu { position: relative; }
+.yd-account-dropdown { position: absolute; top: calc(100% + 16px); right: 0; min-width: 190px; padding: 8px; display: grid; gap: 4px; border-radius: 16px; border: 1px solid var(--border); background: var(--bg); box-shadow: 0 18px 48px #0005; z-index: 30; }
+.yd-account-dropdown a { padding: 10px 12px; border-radius: 8px; white-space: nowrap; }
+.yd-account-dropdown a:hover { background: #7d9eff18; }
+.yd-account-plan { padding: 8px 12px; color: #8e9bb1; font-size: 11px; }
+
 .yd-landing {
   --bg: #0d0f14;
   --bg-soft: #141821;
@@ -735,7 +743,7 @@ onUnmounted(() => {
   -webkit-backdrop-filter: blur(16px) saturate(140%);
   box-shadow: var(--shadow);
   max-width: 100%;
-  overflow-x: auto;
+  overflow: visible;
 }
 .yd-nav a,
 .yd-nav button {
@@ -1482,12 +1490,14 @@ onUnmounted(() => {
 }
 
 @media (max-width: 900px) {
+  .yd-nav { flex-wrap: wrap; justify-content: center; border-radius: 22px; }
+  .yd-nav > a[href="#features"], .yd-nav > a[href="#showcase"] { display: none; }
   .yd-hero-grid,
   .yd-feature-grid,
   .yd-plugin-grid,
   .yd-dl-grid {
     grid-template-columns: 1fr;
   }
-  .yd-hero { padding-top: 104px; }
+  .yd-hero { padding-top: 148px; }
 }
 </style>

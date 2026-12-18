@@ -79,12 +79,7 @@ pub fn init(app: &tauri::AppHandle, data: PathBuf) {
             cards: BTreeMap::new(),
         })),
         operation: Arc::new(Mutex::new(())),
-        client: reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_millis(1800))
-            .timeout(Duration::from_secs(30))
-            .build()
-            .expect("创建插件客户端失败"),
+        client: crate::distribution::client(),
     };
     app.manage(runtime.clone());
     tauri::async_runtime::spawn(async move {
@@ -154,8 +149,16 @@ fn no_links(root: &Path, path: &Path) -> Result<(), String> {
     }
     Ok(())
 }
-async fn download_bytes(client: &reqwest::Client, url: &str, limit: usize) -> Result<Vec<u8>, String> {
-    let response = client.get(url).send().await.map_err(|_| "插件市场连接失败")?;
+async fn download_bytes(
+    client: &reqwest::Client,
+    url: &str,
+    limit: usize,
+) -> Result<Vec<u8>, String> {
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|_| "插件市场连接失败")?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         return Err("NOT_FOUND".into());
     }
@@ -184,10 +187,20 @@ async fn fetch_catalog(
     if origins.is_empty() {
         return Err("请在连接设置中配置远程插件市场地址".into());
     }
-    let name = if channel == "beta" { "catalog-v2-beta.json" } else { "catalog-v2.json" };
+    let name = if channel == "beta" {
+        "catalog-v2-beta.json"
+    } else {
+        "catalog-v2.json"
+    };
     let mut failure = "插件市场连接失败".to_owned();
     for origin in origins {
-        match download_bytes(client, &format!("{origin}/plugin-market/{name}"), 4 * 1024 * 1024).await {
+        match download_bytes(
+            client,
+            &format!("{origin}/plugin-market/{name}"),
+            4 * 1024 * 1024,
+        )
+        .await
+        {
             Ok(raw) => {
                 // 每个候选源都必须通过签名和通道校验，安装时固定使用所选清单的来源。
                 match package::catalog(&raw, channel) {
@@ -235,8 +248,41 @@ impl DynamicPlugins {
         }
         json!({"plugins":items,"channel":s.channel,"marketError":s.error,"busy":self.operation.try_lock().is_err(),"cards":s.cards.values().cloned().collect::<Vec<_>>(),"apiVersion":2,"nodeAvailable":true,"operation":null})
     }
-    async fn download(&self, url: &str, limit: usize) -> Result<Vec<u8>, String> {
-        download_bytes(&self.client, url, limit).await
+    async fn download(
+        &self,
+        url: &str,
+        limit: usize,
+        expected: Option<&Release>,
+    ) -> Result<Vec<u8>, String> {
+        let parsed = url::Url::parse(url).map_err(|_| "插件地址无效")?;
+        let candidates = crate::distribution::urls(
+            &self.client,
+            &parsed.origin().ascii_serialization(),
+            parsed.path(),
+        )
+        .await;
+        let mut failure = "插件下载失败".to_owned();
+        for address in candidates {
+            let result = async {
+                let raw = crate::distribution::read(&self.client, &address, limit).await?;
+                if let Some(release) = expected {
+                    if parsed.path().ends_with(".opsp") { package::unpack(&raw, release)?; }
+                    else {
+                        let trusted: Release = serde_json::from_value(package::verify(&raw)?).map_err(|_| "插件发布清单无效")?;
+                        if serde_json::to_value(trusted).ok() != serde_json::to_value(release).ok() { return Err("插件发布清单与目录不一致".into()); }
+                    }
+                } else {
+                    package::verify(&raw)?;
+                }
+                Ok::<_, String>(raw)
+            }
+            .await;
+            match result {
+                Ok(raw) => return Ok(raw),
+                Err(message) => failure = message,
+            }
+        }
+        Err(failure)
     }
     pub async fn refresh(&self) -> Result<(), String> {
         let (origins, channel, generation) = {
@@ -503,6 +549,7 @@ impl DynamicPlugins {
             .download(
                 &format!("{origin}/plugin-market/{}", release.url),
                 package::LIMIT,
+                Some(&release),
             )
             .await
             .map_err(|e| {
@@ -518,6 +565,7 @@ impl DynamicPlugins {
             .download(
                 &format!("{origin}/plugin-market/{release_url}"),
                 4 * 1024 * 1024,
+                Some(&release),
             )
             .await
             .map_err(|e| {

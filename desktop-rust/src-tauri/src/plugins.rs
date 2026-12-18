@@ -3,9 +3,10 @@
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use tauri::Manager;
-pub fn init(app: &tauri::AppHandle, data: PathBuf, _origin: String, _fallback: Vec<String>) {
+pub fn init(app: &tauri::AppHandle, data: PathBuf, _origin: String, fallback: Vec<String>) {
     app.manage(crate::floating::FloatingWindows::default());
     crate::dynamic_plugins::init(app, data);
+    crate::dynamic_plugins::set_origins(app, fallback);
 }
 pub fn set_target_origins(app: &tauri::AppHandle, origins: Vec<String>) {
     crate::dynamic_plugins::set_origins(app, origins);

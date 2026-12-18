@@ -1,11 +1,12 @@
 <script setup lang="ts">
 // 作者：Lethe；创建日期：2026-12-18。
-// 个人订阅控制台弹窗：展示套餐权益、AI 额度进度、兑换码一键激活与签名授权摘要。
+// 个人订阅控制台：展示套餐权益、兑换码激活与签名授权摘要。
 import { computed, ref, watch } from 'vue'
 import Icon from './Icon.vue'
 
 const props = defineProps<{
   open: boolean
+  embedded?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -54,12 +55,6 @@ const entitlementLabels: Record<string, string> = {
   'team.audit': '团队操作审计日志',
   'license.offline': '企业离线 License 授权'
 }
-
-const aiPercent = computed(() => {
-  const s = sub.value
-  if (!s || !s.aiQuotaMonthly || s.aiQuotaMonthly <= 0) return 0
-  return Math.min(100, Math.round(((s.aiUsedThisMonth || 0) / s.aiQuotaMonthly) * 100))
-})
 
 const tokenPreview = computed(() => {
   if (!licenseToken.value) return ''
@@ -140,15 +135,15 @@ watch(() => props.open, (v) => {
 </script>
 
 <template>
-  <Teleport to="body">
-    <div v-if="open" class="console-backdrop" @click.self="emit('close')">
-      <section class="console-dialog" role="dialog" aria-modal="true" aria-label="个人控制台">
+  <Teleport to="body" :disabled="embedded">
+    <div v-if="open" class="console-backdrop" :class="{ embedded }" @click.self="emit('close')">
+      <section class="console-dialog" :role="embedded ? undefined : 'dialog'" :aria-modal="embedded ? undefined : true" aria-label="个人控制台">
         <header class="console-head">
           <div>
             <span class="console-eyebrow">云舵账号与订阅</span>
             <h3>个人控制台</h3>
           </div>
-          <button type="button" class="console-close" aria-label="关闭" @click="emit('close')">×</button>
+          <button v-if="!embedded" type="button" class="console-close" aria-label="关闭" @click="emit('close')">×</button>
         </header>
 
         <div v-if="loading" class="console-loading">正在加载订阅信息…</div>
@@ -161,17 +156,9 @@ watch(() => props.open, (v) => {
             <div class="plan-quotas">
               <div><small>服务器上限</small><strong>{{ formatLimit(sub.maxServers) }}</strong></div>
               <div><small>设备上限</small><strong>{{ formatLimit(sub.maxDevices) }}</strong></div>
-              <div><small>本月 AI 额度</small><strong>{{ sub.aiQuotaMonthly <= 0 ? '不限' : `${sub.aiUsedThisMonth || 0} / ${sub.aiQuotaMonthly}` }}</strong></div>
             </div>
           </div>
 
-          <div v-if="sub.aiQuotaMonthly > 0" class="ai-bar-wrap">
-            <div class="ai-bar-head">
-              <span>本月 AI 额度使用进度</span>
-              <span>{{ aiPercent }}%</span>
-            </div>
-            <div class="ai-bar-track"><div class="ai-bar-fill" :style="{ width: `${aiPercent}%` }"></div></div>
-          </div>
 
           <div class="console-section">
             <h4>已开通权益</h4>
@@ -210,6 +197,8 @@ watch(() => props.open, (v) => {
 </template>
 
 <style scoped>
+.console-backdrop.embedded { position: static; padding: 0; display: block; background: none; backdrop-filter: none; }
+.console-backdrop.embedded .console-dialog { width: 100%; max-height: none; box-sizing: border-box; box-shadow: none; padding: 32px; }
 .console-backdrop {
   position: fixed;
   inset: 0;
@@ -309,27 +298,6 @@ watch(() => props.open, (v) => {
 .plan-quotas strong {
   font-size: 15px;
   color: #ffffff;
-}
-.ai-bar-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.ai-bar-head {
-  display: flex;
-  justify-content: space-between;
-  font-size: 12px;
-  color: #cbd5e1;
-}
-.ai-bar-track {
-  height: 7px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
-  overflow: hidden;
-}
-.ai-bar-fill {
-  height: 100%;
-  background: linear-gradient(90deg, #3b82f6, #10b981);
 }
 .console-section {
   display: flex;

@@ -15,6 +15,9 @@ import (
 var pluginMarketPathPattern = regexp.MustCompile(`^plugins/[a-z][a-z0-9]*(?:[.-][a-z0-9]+)+/versions/[0-9]+\.[0-9]+\.[0-9]+/(?:package\.opsp|release\.json)$`)
 
 func (a *App) pluginMarketHTTP(w http.ResponseWriter, r *http.Request) {
+	if a.serveDistribution(w, r) {
+		return
+	}
 	relative := strings.TrimPrefix(r.URL.Path, "/plugin-market/")
 	allowed := relative == "catalog.json" || relative == "catalog-beta.json" || relative == "catalog-v2.json" || relative == "catalog-v2-beta.json" || pluginMarketPathPattern.MatchString(relative)
 	root := filepath.Join(filepath.Dir(a.webDir), "plugin-market")
@@ -55,6 +58,7 @@ type publicPluginItem struct {
 	PublishedAt  string   `json:"publishedAt,omitempty"`
 	Revoked      bool     `json:"revoked,omitempty"`
 	DownloadURL  string   `json:"downloadUrl,omitempty"`
+	DownloadURLs []string `json:"downloadUrls,omitempty"` // 可用下载线路
 }
 
 // pluginMarketCatalogHTTP 为官网提供实时插件市场目录（包含实时推送的版本号、大小与详情）。
@@ -70,6 +74,15 @@ func (a *App) pluginMarketCatalogHTTP(w http.ResponseWriter, r *http.Request) {
 	root := filepath.Join(filepath.Dir(a.webDir), "plugin-market")
 	var raw []byte
 	for _, name := range candidates {
+		if entry, _, ok := a.distributionEntry("/plugin-market/" + name); ok {
+			raw = entry.Body
+			break
+		}
+	}
+	for _, name := range candidates {
+		if len(raw) > 0 {
+			break
+		}
 		file := filepath.Join(root, name)
 		if !regularDownloadPath(root, file) {
 			continue
@@ -136,11 +149,16 @@ func (a *App) pluginMarketCatalogHTTP(w http.ResponseWriter, r *http.Request) {
 			rawURL = entry.Package.URL
 		}
 		dlURL := ""
+		var downloadURLs []string
 		pkgRel := strings.TrimPrefix(rawURL, "/plugin-market/")
 		pkgRel = strings.TrimPrefix(pkgRel, "/")
 		if pluginMarketPathPattern.MatchString(pkgRel) {
+			if _, urls, ok := a.distributionEntry("/plugin-market/" + pkgRel); ok {
+				dlURL = urls[0]
+				downloadURLs = urls
+			}
 			pkgFile := filepath.Join(root, filepath.FromSlash(pkgRel))
-			if regularDownloadPath(root, pkgFile) {
+			if dlURL == "" && regularDownloadPath(root, pkgFile) {
 				if stat, statErr := os.Stat(pkgFile); statErr == nil && stat.Size() > 0 {
 					size = stat.Size()
 				}
@@ -167,6 +185,7 @@ func (a *App) pluginMarketCatalogHTTP(w http.ResponseWriter, r *http.Request) {
 			PublishedAt:  entry.PublishedAt,
 			Revoked:      entry.Revoked,
 			DownloadURL:  dlURL,
+			DownloadURLs: downloadURLs,
 		})
 	}
 	updatedAt := catalog.UpdatedAt

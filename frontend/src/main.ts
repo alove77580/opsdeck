@@ -4,6 +4,7 @@ import { createApp, defineAsyncComponent, defineComponent, h, onMounted, onUnmou
 import './performanceMode'
 const App = defineAsyncComponent(() => import('./App.vue'))
 const LandingHome = defineAsyncComponent(() => import('./LandingHome.vue'))
+const AccountPage = defineAsyncComponent(() => import('./AccountPage.vue'))
 import { desktopEnvironment } from './desktopDownload.mjs'
 import './style.css'
 import './login.css'
@@ -37,7 +38,7 @@ const WebEntryRoot = defineComponent({
     }
     onMounted(() => window.addEventListener('popstate', sync))
     onUnmounted(() => window.removeEventListener('popstate', sync))
-    return () => (inWeb.value ? h(App) : h(LandingHome, { onEnterWeb: enterWeb }))
+    return () => (inWeb.value ? h(App) : ['/console', '/admin'].includes(location.pathname) ? h(AccountPage) : h(LandingHome, { onEnterWeb: enterWeb }))
   }
 })
 

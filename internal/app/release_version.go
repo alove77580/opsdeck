@@ -13,14 +13,15 @@ import (
 )
 
 type desktopDownload struct {
-	Platform     string `json:"platform"`               // 桌面系统：windows 或 mac
-	Arch         string `json:"arch"`                   // 安装包架构：x64 或 universal
-	Label        string `json:"label"`                  // 页面展示的平台名称
-	Available    bool   `json:"available"`              // 是否存在已正式发布且可读取的安装包
-	Version      string `json:"version,omitempty"`      // 已发布桌面安装包版本
-	URL          string `json:"url,omitempty"`          // 同源、带版本号的安装包下载路径
-	Size         int64  `json:"size,omitempty"`         // 安装包字节数
-	ReleaseNotes string `json:"releaseNotes,omitempty"` // 版本更新说明
+	Platform     string   `json:"platform"`               // 桌面系统：windows 或 mac
+	Arch         string   `json:"arch"`                   // 安装包架构：x64 或 universal
+	Label        string   `json:"label"`                  // 页面展示的平台名称
+	Available    bool     `json:"available"`              // 是否存在已正式发布且可读取的安装包
+	Version      string   `json:"version,omitempty"`      // 已发布桌面安装包版本
+	URL          string   `json:"url,omitempty"`          // 同源、带版本号的安装包下载路径
+	Size         int64    `json:"size,omitempty"`         // 安装包字节数
+	ReleaseNotes string   `json:"releaseNotes,omitempty"` // 版本更新说明
+	DownloadURLs []string `json:"downloadUrls,omitempty"` // 加速线路及 GitHub 直连
 }
 
 // desktopDownloadsHTTP 只从已发布指针生成下载目录，不能把构建暂存包展示为可下载版本。
@@ -31,6 +32,34 @@ func (a *App) desktopDownloadsHTTP(w http.ResponseWriter, r *http.Request) {
 	items := []desktopDownload{{Platform: "windows", Arch: "x64", Label: "Windows 64 位"}, {Platform: "mac", Arch: "universal", Label: "macOS · Intel / Apple 芯片"}}
 	for index := range items {
 		item := &items[index]
+		if entry, _, ok := a.distributionEntry("/desktop-updates/" + item.Platform + "/" + item.Arch + "/release.json"); ok {
+			var release struct {
+				Version      string `json:"version"`
+				ReleaseNotes string `json:"releaseNotes"`
+				Files        []struct {
+					URL  string `json:"url"`
+					Size int64  `json:"size"`
+				} `json:"files"`
+				Downloads []struct {
+					URL  string `json:"url"`
+					Size int64  `json:"size"`
+				} `json:"downloads"`
+			}
+			if verifyDistributionEnvelope(entry.Body, distributionUpdateKey, &release) == nil {
+				for _, file := range append(release.Downloads, release.Files...) {
+					if _, urls, found := a.distributionEntry("/desktop-updates/" + item.Platform + "/" + item.Arch + "/versions/" + release.Version + "/" + file.URL); found && (strings.HasSuffix(file.URL, ".exe") || strings.HasSuffix(file.URL, ".dmg")) {
+						item.Available = true
+						item.Version = release.Version
+						item.ReleaseNotes = release.ReleaseNotes
+						item.Size = file.Size
+						item.URL = urls[0]
+						item.DownloadURLs = urls
+						break
+					}
+				}
+			}
+			continue
+		}
 		root := filepath.Join(filepath.Dir(a.webDir), "desktop-updates", item.Platform, item.Arch)
 		pointer := filepath.Join(root, "release.json")
 		if !regularDownloadPath(filepath.Dir(a.webDir), pointer) {
@@ -141,6 +170,9 @@ func (a *App) releaseVersionHTTP(w http.ResponseWriter, r *http.Request) {
 
 // desktopUpdatesHTTP 与单页应用回退分离；缺失更新文件必须返回真实的 404。
 func (a *App) desktopUpdatesHTTP(w http.ResponseWriter, r *http.Request) {
+	if a.serveDistribution(w, r) {
+		return
+	}
 	relative := strings.TrimPrefix(r.URL.Path, "/desktop-updates/")
 	if relative == "" || strings.ContainsAny(relative, "\\\x00") {
 		http.NotFound(w, r)

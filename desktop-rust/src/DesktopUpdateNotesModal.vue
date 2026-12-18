@@ -314,7 +314,7 @@ onUnmounted(() => {
         <!-- 升级进度与错误提示（发现新版本模式） -->
         <div v-if="data.mode === 'available' && busy" class="update-notes-progress" role="status">
           <span class="progress-shimmer"></span>
-          <small>{{ phase === 'installing' ? '正在启动静默覆盖安装并准备重启…' : '正在下载安装包并校验 Ed25519 签名与 SHA-512 摘要…' }}</small>
+          <small>{{ phase === 'installing' ? (data.installMode === 'manual' ? '正在打开安装包，请手动替换应用…' : '正在启动静默覆盖安装并准备重启…') : '正在下载安装包并校验 Ed25519 签名与 SHA-512 摘要…' }}</small>
         </div>
         <p v-if="error" class="desktop-error update-notes-error" role="alert">{{ error }}</p>
       </div>
@@ -345,7 +345,7 @@ onUnmounted(() => {
               :disabled="busy"
               @click="emit('upgrade')"
             >
-              {{ busy ? (phase === 'installing' ? '正在静默覆盖安装…' : '正在下载并校验…') : (data.ready ? '立即静默覆盖升级' : '立即下载并静默升级') }}
+              {{ busy ? '正在处理…' : data.installMode === 'manual' ? (data.ready ? '打开安装包' : '下载并打开安装包') : (data.ready ? '立即静默覆盖升级' : '立即下载并静默升级') }}
             </button>
           </template>
           <button

@@ -23,7 +23,7 @@ const trayMode = urlParams.get('desktopTray') === '1'
 const native = ref(false), ready = ref(false), connected = ref(false), localMode = ref(false), localAccelerate = ref(false), settings = ref(false), pending = ref(false), businessMounted = ref(true)
 const business = ref<any>(), settingsPage = ref('general'), settingsFocusNonce = ref(0), origin = ref(''), failure = ref(''), feedback = ref(''), warning = ref(''), appVersion = ref('')
 const pendingBusinessAction = ref('')
-const mandatoryUpdate = ref<{ current?: string; version?: string; publishedAt?: string; notes?: string; releaseUrl?: string; releases?: any[]; size?: number; ready?: boolean; message?: string } | null>(null)
+const mandatoryUpdate = ref<{ current?: string; version?: string; publishedAt?: string; notes?: string; releaseUrl?: string; releases?: any[]; size?: number; ready?: boolean; installMode?: string; message?: string } | null>(null)
 const updateNotesModal = ref<DesktopUpdateModalData | null>(null)
 const updateBusy = ref(false)
 const updatePhase = ref<'idle' | 'downloading' | 'installing'>('idle')
@@ -40,6 +40,7 @@ const mandatoryUpdateModalData = computed<DesktopUpdateModalData | null>(() => {
     releases: mandatoryUpdate.value.releases,
     size: mandatoryUpdate.value.size,
     ready: mandatoryUpdate.value.ready,
+    installMode: mandatoryUpdate.value.installMode,
   })
 })
 const pluginLauncherOpen = ref(false)
@@ -318,7 +319,7 @@ function visibility() {
   if (preferences.unloadWhenIdle && !settings.value) idleTimer = setTimeout(() => { if ((document.hidden || nativeSuspended) && !unsafe()) businessMounted.value = false }, preferences.unloadAfterMinutes * 60000)
 }
 async function checkForMandatoryUpdate() {
-  if (!native.value || !connected.value || disposed) return
+  if (!native.value || disposed) return
   const revision = updateRevision
   const channel = preferences.updateChannel
   try {
@@ -335,6 +336,7 @@ async function checkForMandatoryUpdate() {
         releases: Array.isArray(info.releases) ? info.releases : undefined,
         size: info.size || 0,
         ready: !!info.ready,
+        installMode: info.installMode,
         message: info.message || ''
       }
       updateError.value = ''
@@ -356,7 +358,8 @@ async function performMandatoryUpdate() {
     }
     if (mandatoryUpdate.value?.ready) {
       updatePhase.value = 'installing'
-      await desktopAction('update-install', { channel })
+      const result = await desktopAction<any>('update-install', { channel })
+      if (result.manual) { feedback.value = result.message; mandatoryUpdate.value = null; updatePhase.value = 'idle' }
     }
   } catch (error) {
     if (revision !== updateRevision) return
@@ -423,7 +426,7 @@ function handleFlightProgress(event: Event) {
   }).catch(() => { /* 任务栏进度条不支持时静默忽略 */ })
 }
 function handleUnreadSync(event: Event) {
-  if (!native.value || !connected.value || disposed) return
+  if (!native.value || disposed) return
   const detail = (event as CustomEvent<DesktopUnreadSyncDetail>).detail
   if (!detail) return
   let hasUnseenFresh = false

@@ -3,6 +3,16 @@ name: Rust 桌面端安装包
 
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: '构建成功后签名并发布到 GitHub Releases'
+        type: boolean
+        default: false
+      channel:
+        description: '发布通道'
+        type: choice
+        options: [stable, beta]
+        default: stable
   push:
     tags:
       - 'desktop-v*'
@@ -46,3 +56,32 @@ jobs:
           path: ${{ matrix.output }}
           if-no-files-found: error
           retention-days: 7
+
+  publish:
+    name: 签名并公开双平台发布
+    needs: build
+    if: github.event_name == 'push' || inputs.publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: desktop-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: OpsDeck-Rust-*
+          path: .local/github-artifacts
+      - name: 准备并验签完整发布
+        env:
+          OPSDECK_UPDATE_SIGNING_KEY: ${{ secrets.OPSDECK_UPDATE_SIGNING_KEY }}
+          RELEASE_CHANNEL: ${{ inputs.channel || (endsWith(github.ref_name, '-beta') && 'beta' || 'stable') }}
+        run: node scripts/publish-github-release.cjs prepare-desktop .local/github-artifacts .local/github-release "$RELEASE_CHANNEL"
+      - name: 上传草稿后正式公开
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/publish-github-release.cjs publish .local/github-release
