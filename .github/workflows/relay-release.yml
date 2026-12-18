@@ -1,0 +1,65 @@
+# 作者：Lethe；创建日期：2026-12-18。
+# 自动编译并发布 opsdeck-relay Linux amd64/arm64 静态二进制到专属标签 relay-latest（不影响桌面端 latest）。
+name: 官方中继节点二进制构建发布
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'cmd/opsdeck-relay/**'
+      - 'scripts/install-relay.sh'
+      - '.github/workflows/relay-release.yml'
+  tags:
+    - 'relay-v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: relay-release
+  cancel-in-progress: false
+
+jobs:
+  build-and-publish:
+    name: 构建并发布 opsdeck-relay (linux/amd64, arm64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: 运行中继单元测试
+        run: go test -v ./cmd/opsdeck-relay
+
+      - name: 交叉编译 Linux 静态二进制
+        run: |
+          mkdir -p .local/relay-dist
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o .local/relay-dist/opsdeck-relay-linux-amd64 ./cmd/opsdeck-relay
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags='-s -w' -o .local/relay-dist/opsdeck-relay-linux-arm64 ./cmd/opsdeck-relay
+          (cd .local/relay-dist && sha256sum opsdeck-relay-linux-amd64 opsdeck-relay-linux-arm64 > opsdeck-relay-SHA256SUMS.txt)
+          ls -lh .local/relay-dist
+
+      - name: 发布到 relay-latest 滚动 Release（不覆盖桌面端 latest）
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="relay-latest"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              .local/relay-dist/opsdeck-relay-linux-amd64 \
+              .local/relay-dist/opsdeck-relay-linux-arm64 \
+              .local/relay-dist/opsdeck-relay-SHA256SUMS.txt \
+              --clobber
+          else
+            gh release create "$TAG" \
+              .local/relay-dist/opsdeck-relay-linux-amd64 \
+              .local/relay-dist/opsdeck-relay-linux-arm64 \
+              .local/relay-dist/opsdeck-relay-SHA256SUMS.txt \
+              --title "OpsDeck Relay (Linux amd64 / arm64)" \
+              --notes "云舵官方端到端 TLS 透传中继节点静态二进制，供 scripts/install-relay.sh 一键部署使用。" \
+              --latest=false
+          fi

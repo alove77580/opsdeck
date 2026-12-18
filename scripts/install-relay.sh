@@ -47,7 +47,7 @@ mkdir -p "$STATE_DIR"
 
 if [[ ! -x "$BIN_PATH" ]]; then
   echo "正在准备 opsdeck-relay（linux/${GOARCH}）..."
-  DOWNLOAD_URL="https://github.com/alove77580/opsdeck/releases/latest/download/opsdeck-relay-linux-${GOARCH}"
+  DOWNLOAD_URL="https://github.com/alove77580/opsdeck/releases/download/relay-latest/opsdeck-relay-linux-${GOARCH}"
   PROXY_URL="https://gh-proxy.com/${DOWNLOAD_URL}"
   if ! curl -fsSL "$PROXY_URL" -o "${BIN_PATH}.tmp" 2>/dev/null; then
     curl -fsSL "$DOWNLOAD_URL" -o "${BIN_PATH}.tmp"
