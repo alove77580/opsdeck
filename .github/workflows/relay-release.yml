@@ -11,8 +11,6 @@ on:
       - 'cmd/opsdeck-relay/**'
       - 'scripts/install-relay.sh'
       - '.github/workflows/relay-release.yml'
-  tags:
-    - 'relay-v*'
 
 permissions:
   contents: write
