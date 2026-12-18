@@ -1226,27 +1226,28 @@ func (a *App) frontend(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "接口不存在")
 		return
 	}
-	// 公司私有部署仅提供工作台；查询参数随跳转保留，兼容旧收藏和任务链接。
-	if os.Getenv("AUTOSHIP_WORKSPACE_ONLY") == "true" && (r.URL.Path == "/" || r.URL.Path == "/console" || r.URL.Path == "/admin") {
-		target := "/web"
-		if r.URL.RawQuery != "" {
-			target += "?" + r.URL.RawQuery
-		}
-		w.Header().Set("Cache-Control", "no-store")
-		http.Redirect(w, r, target, http.StatusFound)
-		return
-	}
+	workspaceOnly := os.Getenv("AUTOSHIP_WORKSPACE_ONLY") == "true"
 	filename := filepath.Join(a.webDir, filepath.FromSlash(r.URL.Path))
 	rel, err := filepath.Rel(a.webDir, filename)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		fail(w, 400, "文件路径无效")
 		return
 	}
-	if info, e := os.Stat(filename); e == nil && !info.IsDir() {
+	if info, e := os.Stat(filename); e == nil && !info.IsDir() && !(workspaceOnly && rel == "index.html") {
 		if strings.Contains(r.URL.Path, "/assets/") {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		}
 		http.ServeFile(w, r, filename)
+		return
+	}
+	// 私有部署所有页面入口均归入工作台，旧插件页和直接访问 index.html 也不再打开官网。
+	if workspaceOnly && r.URL.Path != "/web" && !strings.HasPrefix(r.URL.Path, "/web/") && r.URL.Path != "/app" && !strings.HasPrefix(r.URL.Path, "/app/") {
+		target := "/web"
+		if r.URL.RawQuery != "" {
+			target += "?" + r.URL.RawQuery
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		http.Redirect(w, r, target, http.StatusFound)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-cache")
