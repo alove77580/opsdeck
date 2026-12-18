@@ -1240,14 +1240,16 @@ func (a *App) frontend(w http.ResponseWriter, r *http.Request) {
 		http.ServeFile(w, r, filename)
 		return
 	}
-	// 私有部署所有页面入口均归入工作台，旧插件页和直接访问 index.html 也不再打开官网。
-	if workspaceOnly && r.URL.Path != "/web" && !strings.HasPrefix(r.URL.Path, "/web/") && r.URL.Path != "/app" && !strings.HasPrefix(r.URL.Path, "/app/") {
-		target := "/web"
-		if r.URL.RawQuery != "" {
-			target += "?" + r.URL.RawQuery
+	// 旧桌面连接握手不跟随重定向，私有部署直接返回带工作台标识的页面并保留原地址。
+	if workspaceOnly {
+		html, err := os.ReadFile(filepath.Join(a.webDir, "index.html"))
+		if err != nil {
+			fail(w, http.StatusServiceUnavailable, "工作台页面暂不可用")
+			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
-		http.Redirect(w, r, target, http.StatusFound)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(strings.Replace(string(html), "<head>", "<head><meta name=\"opsdeck-workspace-only\" content=\"true\">", 1)))
 		return
 	}
 	w.Header().Set("Cache-Control", "no-cache")

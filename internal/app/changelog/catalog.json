@@ -2,6 +2,14 @@
   "schemaVersion": 1,
   "entries": [
     {
+      "id": "fnos-legacy-connection-entry-20261218",
+      "date": "2026-12-18",
+      "category": "修复",
+      "title": "修复旧桌面端连接私有工作台失败",
+      "description": "私有部署首页直接返回工作台，兼容旧桌面端的服务连接检查；旧安装包和插件地址提供无跳转的过渡下载，新客户端继续直连 GitHub 加速源。",
+      "scopes": ["frontend", "backend", "deployment"]
+    },
+    {
       "id": "fnos-private-distribution-migration-20261218",
       "date": "2026-12-18",
       "category": "优化",

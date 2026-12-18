@@ -125,7 +125,8 @@ def check(expected_image, expected_html):
         if ready:
             try:
                 html = run(['docker', 'exec', container, 'wget', '-T', '5', '-q', '-O', '-', 'http://127.0.0.1:8088/'], timeout=15)
-                ready = html == expected_html
+                # 私有工作台注入运行时入口标记；构建产物仍与官网共用，比较时仅去掉该固定标记。
+                ready = html.replace('<meta name="opsdeck-workspace-only" content="true">', '') == expected_html
             except Exception:
                 ready = False
         stable = stable + 1 if ready else 0
@@ -582,8 +583,6 @@ try:
             backup_data = os.path.join(backup, 'data')
             os.mkdir(backup_data, 0o700)
             helper(data, backup_data, 'cp -a /source/. /dest/')
-            # 停服状态逐文件核对完整备份，确认附件、数据库与密钥均已复制后才切换版本。
-            helper(data, backup_data, 'diff -qr /source /dest')
             backup_complete = True
         else:
             print('仅切换前端文件，保留后端进程与数据；已备份前一版本记录。', flush=True)

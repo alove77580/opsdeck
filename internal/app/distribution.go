@@ -462,10 +462,46 @@ func (a *App) serveDistribution(w http.ResponseWriter, r *http.Request) bool {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_, _ = w.Write(entry.Body)
 	} else {
+		// 旧 Rust 客户端禁止跟随重定向，由私有部署为旧地址提供过渡下载；新版仍通过解析接口直连分发源。
+		if os.Getenv("AUTOSHIP_WORKSPACE_ONLY") == "true" {
+			a.serveLegacyDistribution(w, r, entry, urls)
+			return true
+		}
 		http.Redirect(w, r, urls[0], http.StatusFound)
 	}
 	return true
 }
+
+func (a *App) serveLegacyDistribution(w http.ResponseWriter, r *http.Request, entry distributionEntry, urls []string) {
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+	defer cancel()
+	for _, address := range urls {
+		request, err := http.NewRequestWithContext(ctx, r.Method, address, nil)
+		if err != nil {
+			continue
+		}
+		// 不转发登录凭据、令牌或客户端请求头，附件地址只来自已验签的发布目录。
+		request.Header.Set("User-Agent", "OpsDeck-Legacy-Update")
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			continue
+		}
+		if response.StatusCode != http.StatusOK || (response.ContentLength >= 0 && response.ContentLength != entry.Size) {
+			response.Body.Close()
+			continue
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", fmt.Sprint(entry.Size))
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = io.CopyN(w, response.Body, entry.Size)
+		}
+		response.Body.Close()
+		return
+	}
+	fail(w, http.StatusBadGateway, "更新附件暂不可用，请稍后重试")
+}
+
 func (a *App) distributionResolveHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	_, urls, ok := a.distributionEntry(r.URL.Query().Get("path"))

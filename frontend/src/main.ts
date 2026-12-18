@@ -14,6 +14,8 @@ import './glass/glass.css'
 import './glass/glass.js'
 
 function shouldEnterWebApp() {
+  // 私有部署由服务端标记直接进入工作台，保留旧桌面根地址连接及原查询参数。
+  if (document.querySelector('meta[name="opsdeck-workspace-only"]')?.getAttribute('content') === 'true') return true
   if (desktopEnvironment(navigator).desktop) return true
   const path = location.pathname || '/'
   if (path.startsWith('/web') || path.startsWith('/app')) return true
