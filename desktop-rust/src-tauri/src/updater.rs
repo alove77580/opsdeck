@@ -1,8 +1,9 @@
 use crate::sync_util::MutexRecover;
 // 作者：Lethe；创建日期：2026-12-11。
-// 云舵 Rust 桌面端自动更新引擎（Windows）：
+// 云舵 Rust 桌面端自动更新引擎（Windows / macOS）：
 // 复用统一 Ed25519 公钥校验稳定版与抢先版的独立签名清单，
-// 独立校验 SHA-512 摘要后下载安装包并支持一键重启静默升级。
+// 独立校验 SHA-512 摘要后下载安装包，支持双平台一键覆盖升级并重启；
+// macOS 在只读挂载或无应用目录写入权限时自动降级为打开 DMG 手动替换。
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use ring::{
@@ -76,11 +77,109 @@ fn platform_path() -> &'static str {
         "windows/x64"
     }
 }
-fn update_file(manifest: &ReleaseManifest) -> &ReleaseFile {
+
+/// 根据当前可执行文件路径解析 macOS `.app` 应用包根目录。
+/// 拒绝符号链接、App Translocation 随机只读路径及 `/Volumes/` 镜像挂载路径。
+fn resolve_macos_app_bundle(exe_path: &Path) -> Option<PathBuf> {
+    let macos_dir = exe_path.parent()?;
+    if macos_dir.file_name()?.to_str()? != "MacOS" {
+        return None;
+    }
+    let contents_dir = macos_dir.parent()?;
+    if contents_dir.file_name()?.to_str()? != "Contents" {
+        return None;
+    }
+    let app_bundle = contents_dir.parent()?;
+    let app_name = app_bundle.file_name()?.to_str()?;
+    if !app_name.ends_with(".app") || app_name == ".app" {
+        return None;
+    }
+    let normalized = app_bundle.to_string_lossy();
+    if normalized.contains("/AppTranslocation/") || normalized.starts_with("/Volumes/") {
+        return None;
+    }
+    Some(app_bundle.to_path_buf())
+}
+
+/// 通过创建并立即删除探针文件，实测目录是否对当前用户可写。
+fn dir_is_writable(dir: &Path) -> bool {
+    let probe = dir.join(format!(".opsdeck-write-probe-{}", uuid::Uuid::new_v4()));
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(file) => {
+            drop(file);
+            let _ = fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// 检查 macOS 应用包及其所在目录是否具备原地原子替换所需的写入权限。
+#[allow(dead_code)]
+fn can_auto_replace_macos_app(app_bundle: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(app_bundle) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return false;
+    }
+    let Some(parent) = app_bundle.parent() else {
+        return false;
+    };
+    let contents = app_bundle.join("Contents");
+    if !contents.is_dir() {
+        return false;
+    }
+    dir_is_writable(parent) && dir_is_writable(&contents)
+}
+
+/// 返回当前运行中的 macOS `.app` 根目录（仅在确认可原地自动覆盖时返回 `Some`）。
+fn macos_auto_update_target() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let exe = std::env::current_exe().ok()?;
+        let app_bundle = resolve_macos_app_bundle(&exe)?;
+        if can_auto_replace_macos_app(&app_bundle) {
+            return Some(app_bundle);
+        }
+    }
+    None
+}
+
+fn effective_install_mode(manifest: &ReleaseManifest) -> String {
     if cfg!(target_os = "macos") {
-        &manifest.downloads[0]
+        if macos_auto_update_target().is_some() {
+            "auto".into()
+        } else {
+            "manual".into()
+        }
     } else {
-        &manifest.files[0]
+        manifest.install_mode.clone()
+    }
+}
+
+fn update_file(manifest: &ReleaseManifest) -> Result<&ReleaseFile, String> {
+    if cfg!(target_os = "macos") {
+        if macos_auto_update_target().is_some() {
+            manifest
+                .files
+                .first()
+                .ok_or_else(|| "更新清单缺少 Mac 应用压缩包".to_owned())
+        } else {
+            manifest
+                .downloads
+                .first()
+                .ok_or_else(|| "当前应用目录无写入权限，且清单未提供手动安装包".to_owned())
+        }
+    } else {
+        manifest
+            .files
+            .first()
+            .ok_or_else(|| "更新清单缺少安装包描述".to_owned())
     }
 }
 
@@ -158,6 +257,18 @@ fn compare_ver(a: &str, b: &str) -> Result<i32, String> {
 }
 
 pub fn verify_manifest(raw: &[u8]) -> Result<ReleaseManifest, String> {
+    verify_manifest_for_platform(
+        raw,
+        cfg!(target_os = "macos"),
+        macos_auto_update_target().is_some(),
+    )
+}
+
+fn verify_manifest_for_platform(
+    raw: &[u8],
+    is_macos: bool,
+    allow_macos_auto: bool,
+) -> Result<ReleaseManifest, String> {
     let env: Value = serde_json::from_slice(raw).map_err(|_| "更新清单格式无效".to_owned())?;
     let payload_b64 = env
         .get("payload")
@@ -195,25 +306,15 @@ pub fn verify_manifest(raw: &[u8]) -> Result<ReleaseManifest, String> {
         serde_json::from_slice(&payload_bytes).map_err(|_| "更新清单内容无效".to_owned())?;
     if manifest.schema_version != 1
         || !["stable", "beta"].contains(&manifest.channel.as_str())
-        || manifest.platform
-            != if cfg!(target_os = "macos") {
-                "mac"
-            } else {
-                "windows"
-            }
-        || manifest.arch
-            != if cfg!(target_os = "macos") {
-                "universal"
-            } else {
-                "x64"
-            }
+        || manifest.platform != if is_macos { "mac" } else { "windows" }
+        || manifest.arch != if is_macos { "universal" } else { "x64" }
         || manifest.files.len() != 1
     {
         return Err("更新清单平台不匹配".into());
     }
     let _ = compare_ver(&manifest.version, "0.0.0")?;
-    if cfg!(target_os = "macos") {
-        if manifest.install_mode != "manual" || manifest.downloads.len() != 1 {
+    if is_macos {
+        if !["", "manual", "auto"].contains(&manifest.install_mode.as_str()) {
             return Err("Mac 安装描述无效".into());
         }
         let zip = &manifest.files[0];
@@ -223,20 +324,31 @@ pub fn verify_manifest(raw: &[u8]) -> Result<ReleaseManifest, String> {
         {
             return Err("Mac 应用包描述无效".into());
         }
-    }
-    let file = update_file(&manifest);
-    let expected_name_legacy = format!("OpsDeck-{}-win-x64.exe", manifest.version);
-    let expected_name_yunduo = format!("YunDuo-{}-win-x64.exe", manifest.version);
-    let sha_bytes = BASE64
-        .decode(&file.sha512)
-        .map_err(|_| "更新摘要编码无效".to_owned())?;
-    let valid_name = if cfg!(target_os = "macos") {
-        file.url == format!("OpsDeck-{}-mac-universal.dmg", manifest.version)
+        if !manifest.downloads.is_empty() {
+            if manifest.downloads.len() != 1 {
+                return Err("Mac 安装包列表无效".into());
+            }
+            let dmg = &manifest.downloads[0];
+            if dmg.url != format!("OpsDeck-{}-mac-universal.dmg", manifest.version)
+                || dmg.size == 0
+                || BASE64.decode(&dmg.sha512).map_or(true, |b| b.len() != 64)
+            {
+                return Err("更新安装包描述无效".into());
+            }
+        } else if !allow_macos_auto {
+            return Err("Mac 安装描述无效".into());
+        }
     } else {
-        file.url == expected_name_legacy || file.url == expected_name_yunduo
-    };
-    if !valid_name || file.size == 0 || sha_bytes.len() != 64 {
-        return Err("更新安装包描述无效".into());
+        let file = &manifest.files[0];
+        let expected_name_legacy = format!("OpsDeck-{}-win-x64.exe", manifest.version);
+        let expected_name_yunduo = format!("YunDuo-{}-win-x64.exe", manifest.version);
+        let sha_bytes = BASE64
+            .decode(&file.sha512)
+            .map_err(|_| "更新摘要编码无效".to_owned())?;
+        let valid_name = file.url == expected_name_legacy || file.url == expected_name_yunduo;
+        if !valid_name || file.size == 0 || sha_bytes.len() != 64 {
+            return Err("更新安装包描述无效".into());
+        }
     }
     Ok(manifest)
 }
@@ -276,6 +388,9 @@ pub async fn check(
     if has_update {
         crate::desktop::notify_update_available(app, &manifest.version, &current);
     }
+    let install_mode = effective_install_mode(&manifest);
+    let is_manual = install_mode == "manual";
+    let expected_file = update_file(&manifest)?;
     let ready = app
         .try_state::<UpdaterState>()
         .and_then(|s| s.ready_file.recover_lock().clone())
@@ -283,11 +398,12 @@ pub async fn check(
             g == generation
                 && m.channel == channel
                 && m.version == manifest.version
-                && update_file(&m).sha512 == update_file(&manifest).sha512
+                && update_file(&m).ok().map(|f| f.sha512.as_str())
+                    == Some(expected_file.sha512.as_str())
                 && p.is_file()
         })
         .unwrap_or(false);
-    let message = if cfg!(target_os = "macos") && has_update && ready {
+    let message = if is_manual && has_update && ready {
         format!(
             "新版 v{} 已下载并校验，请打开安装包手动安装",
             manifest.version
@@ -299,6 +415,8 @@ pub async fn check(
             "新版 v{} 已下载并校验完成，可立即重启更新",
             manifest.version
         )
+    } else if is_manual {
+        format!("发现新版本 v{}，可点击下载安装包手动替换", manifest.version)
     } else {
         format!("发现新版本 v{}，可点击下载并升级", manifest.version)
     };
@@ -313,8 +431,8 @@ pub async fn check(
         "notes": manifest.release_notes,
         "releaseUrl": manifest.release_url,
         "releases": manifest.releases,
-        "size": update_file(&manifest).size,
-        "installMode": manifest.install_mode,
+        "size": expected_file.size,
+        "installMode": install_mode,
         "message": message
     }))
 }
@@ -358,7 +476,9 @@ pub async fn download(
     }
 
     let _ = data_dir;
-    let file = update_file(&manifest);
+    let install_mode = effective_install_mode(&manifest);
+    let is_manual = install_mode == "manual";
+    let file = update_file(&manifest)?;
     let updates_dir = crate::desktop::updates_dir(app).join(channel);
     fs::create_dir_all(&updates_dir).map_err(|_| "无法创建更新缓存目录".to_owned())?;
     let dest = updates_dir.join(&file.url);
@@ -415,7 +535,7 @@ pub async fn download(
             if p != dest
                 && p.is_file()
                 && p.extension()
-                    .is_some_and(|ext| ext == "exe" || ext == "dmg")
+                    .is_some_and(|ext| ext == "exe" || ext == "dmg" || ext == "zip")
             {
                 let _ = fs::remove_file(p);
             }
@@ -441,8 +561,12 @@ pub async fn download(
         "releaseUrl": manifest.release_url,
         "releases": manifest.releases,
         "size": file.size,
-        "installMode": manifest.install_mode,
-        "message": if cfg!(target_os = "macos") { format!("新版 v{} 已校验完成，请打开安装包并手动替换应用",manifest.version) } else { format!("新版 v{} 已校验完成，点击“立即重启更新”开始安装",manifest.version) }
+        "installMode": install_mode,
+        "message": if is_manual {
+            format!("新版 v{} 已校验完成，请打开安装包并手动替换应用", manifest.version)
+        } else {
+            format!("新版 v{} 已校验完成，点击“立即重启更新”开始安装", manifest.version)
+        }
     }))
 }
 
@@ -460,7 +584,7 @@ pub fn install(app: &tauri::AppHandle, channel: &str) -> Result<Value, String> {
     if ready_generation != generation || manifest.channel != channel {
         return Err("待安装版本不属于当前通道，请重新下载".into());
     }
-    let file = update_file(&manifest);
+    let file = update_file(&manifest)?;
     if !verify_file(&path, file) {
         return Err("安装包二次校验失败，请重新下载".into());
     }
@@ -498,6 +622,14 @@ pub fn install(app: &tauri::AppHandle, channel: &str) -> Result<Value, String> {
     }
     #[cfg(target_os = "macos")]
     {
+        if let Some(target_app) = macos_auto_update_target() {
+            if path.extension().and_then(|e| e.to_str()) == Some("zip") {
+                return install_macos_app_bundle(app, &manifest, &path, &target_app);
+            }
+        }
+        if path.extension().and_then(|e| e.to_str()) == Some("zip") {
+            return Err("当前应用目录暂无写入权限，请重新检查更新并下载安装包手动替换".into());
+        }
         Command::new("open")
             .arg(&path)
             .spawn()
@@ -511,6 +643,200 @@ pub fn install(app: &tauri::AppHandle, channel: &str) -> Result<Value, String> {
         let _ = path;
         Err("当前平台不支持自动静默安装".into())
     }
+}
+
+/// 在解压暂存目录中查找唯一一个顶层 `.app` 应用包（忽略 `__MACOSX` 等系统辅助目录）。
+fn find_single_app_bundle(staging_dir: &Path) -> Result<PathBuf, String> {
+    let entries = fs::read_dir(staging_dir).map_err(|_| "无法读取解压后的更新包目录".to_owned())?;
+    let mut apps = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if name_str == "__MACOSX" {
+            continue;
+        }
+        if name_str.ends_with(".app") && name_str != ".app" {
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.is_dir() && !meta.file_type().is_symlink() {
+                apps.push(path);
+            }
+        }
+    }
+    if apps.len() != 1 {
+        return Err("更新压缩包内未找到唯一的 Mac 应用包".into());
+    }
+    Ok(apps.remove(0))
+}
+
+/// 校验解压后的 macOS `.app` 结构完整，防止损坏包覆盖现有可用程序。
+fn validate_extracted_macos_app(app_bundle: &Path) -> Result<(), String> {
+    for rel in ["Contents/MacOS/yunduo", "Contents/Resources/autoship-engine"] {
+        let target = app_bundle.join(rel);
+        let meta = fs::symlink_metadata(&target)
+            .map_err(|_| format!("新版 Mac 应用包缺少核心文件：{}", rel))?;
+        if !meta.is_file() || meta.file_type().is_symlink() {
+            return Err(format!("新版 Mac 应用包核心文件无效：{}", rel));
+        }
+    }
+    Ok(())
+}
+
+/// 临时目录清理守卫：解压校验或拉起替换脚本失败时自动清理，移交给后台脚本后调用 disarm 解除。
+#[allow(dead_code)]
+struct StagingDirGuard {
+    path: Option<PathBuf>,
+}
+
+#[allow(dead_code)]
+impl StagingDirGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+    fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for StagingDirGuard {
+    fn drop(&mut self) {
+        if let Some(dir) = self.path.take() {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
+/// macOS 后台原子替换脚本：所有路径通过位置参数传入，避免路径含空格或特殊字符引发注入。
+#[cfg(target_os = "macos")]
+const MACOS_REPLACE_SCRIPT: &str = r#"
+trap '' HUP
+pid="$1"
+target="$2"
+staged="$3"
+staging="$4"
+backup="${target}.opsdeck-backup-${pid}"
+
+i=0
+while [ "$i" -lt 200 ]; do
+  if ! kill -0 "$pid" 2>/dev/null; then
+    break
+  fi
+  sleep 0.1
+  i=$((i + 1))
+done
+sleep 0.3
+
+rm -rf "$backup"
+if mv "$target" "$backup"; then
+  if mv "$staged" "$target"; then
+    rm -rf "$backup" "$staging"
+    open -n "$target" >/dev/null 2>&1 || open "$target" >/dev/null 2>&1
+    exit 0
+  else
+    mv "$backup" "$target" >/dev/null 2>&1
+    rm -rf "$staging"
+    open -n "$target" >/dev/null 2>&1 || open "$target" >/dev/null 2>&1
+    exit 1
+  fi
+else
+  rm -rf "$staging"
+  exit 1
+fi
+"#;
+
+#[cfg(target_os = "macos")]
+fn install_macos_app_bundle(
+    app: &tauri::AppHandle,
+    manifest: &ReleaseManifest,
+    zip_path: &Path,
+    target_app: &Path,
+) -> Result<Value, String> {
+    use std::process::Stdio;
+    let parent = target_app
+        .parent()
+        .ok_or_else(|| "无法定位当前 Mac 应用所在目录".to_owned())?;
+    let staging_dir = parent.join(format!(".opsdeck-update-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&staging_dir)
+        .map_err(|_| "无法在应用程序目录创建临时更新目录".to_owned())?;
+    let mut staging_guard = StagingDirGuard::new(staging_dir.clone());
+
+    // 使用 macOS 系统自带 ditto 解压，完整保留权限、符号链接和资源分支。
+    let extract_status = Command::new("/usr/bin/ditto")
+        .args(["-x", "-k"])
+        .arg(zip_path)
+        .arg(&staging_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|_| "无法调用系统解压工具 ditto".to_owned())?;
+    if !extract_status.success() {
+        return Err("解压 Mac 更新压缩包失败，请重试".into());
+    }
+
+    let staged_app = find_single_app_bundle(&staging_dir)?;
+    validate_extracted_macos_app(&staged_app)?;
+
+    // 防御性清理可能存在的隔离属性，避免自动重启后触发不必要的二次拦截。
+    let _ = Command::new("/usr/bin/xattr")
+        .args(["-dr", "com.apple.quarantine"])
+        .arg(&staged_app)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+
+    let current = app.package_info().version.to_string();
+    crate::desktop::record_pending_update_notice(
+        app,
+        &current,
+        &manifest.version,
+        &manifest.published_at,
+        &manifest.release_notes,
+        &manifest.release_url,
+        &manifest.releases,
+    );
+
+    let pid = std::process::id().to_string();
+    Command::new("/bin/sh")
+        .arg("-c")
+        .arg(MACOS_REPLACE_SCRIPT)
+        .arg("opsdeck-macos-updater")
+        .arg(&pid)
+        .arg(target_app)
+        .arg(&staged_app)
+        .arg(&staging_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "无法启动 Mac 自动替换升级进程".to_owned())?;
+
+    // 后台脚本已接管暂存目录的移动与清理，解除本地守卫。
+    staging_guard.disarm();
+
+    crate::desktop::log(
+        app,
+        &format!(
+            "启动 macOS 自动覆盖升级到 v{}（目标：{}）",
+            manifest.version,
+            target_app.display()
+        ),
+    );
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        crate::gateway::shutdown_local_engine(&handle);
+        handle.exit(0);
+    });
+    Ok(json!({
+        "ok": true,
+        "message": "正在关闭当前客户端并自动覆盖升级，完成后将自动启动新版…"
+    }))
 }
 
 // 每条线路独立下载并验签摘要，失败清理暂存后才切换下一线路。
@@ -602,4 +928,82 @@ fn verify_file(path: &Path, expected: &ReleaseFile) -> bool {
         }
     }
     size == expected.size && BASE64.encode(hash.finish().as_ref()) == expected.sha512
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_standard_macos_app_bundle_and_rejects_readonly_mounts() {
+        let normal = Path::new("/Applications/云舵.app/Contents/MacOS/yunduo");
+        assert_eq!(
+            resolve_macos_app_bundle(normal),
+            Some(PathBuf::from("/Applications/云舵.app"))
+        );
+
+        let user_app = Path::new("/Users/alice/Applications/OpsDeck.app/Contents/MacOS/yunduo");
+        assert_eq!(
+            resolve_macos_app_bundle(user_app),
+            Some(PathBuf::from("/Users/alice/Applications/OpsDeck.app"))
+        );
+
+        let dmg_mount = Path::new("/Volumes/OpsDeck/云舵.app/Contents/MacOS/yunduo");
+        assert_eq!(resolve_macos_app_bundle(dmg_mount), None);
+
+        let translocated = Path::new(
+            "/private/var/folders/xx/yy/T/AppTranslocation/12345/d/云舵.app/Contents/MacOS/yunduo",
+        );
+        assert_eq!(resolve_macos_app_bundle(translocated), None);
+
+        let non_bundle = Path::new("/usr/local/bin/yunduo");
+        assert_eq!(resolve_macos_app_bundle(non_bundle), None);
+    }
+
+    #[test]
+    fn finds_and_validates_single_extracted_macos_app_bundle() {
+        let base = std::env::temp_dir().join(format!("opsdeck-updater-test-{}", uuid::Uuid::new_v4()));
+        let app = base.join("云舵.app");
+        let macos = app.join("Contents").join("MacOS");
+        let resources = app.join("Contents").join("Resources");
+        fs::create_dir_all(&macos).unwrap();
+        fs::create_dir_all(&resources).unwrap();
+        fs::create_dir_all(base.join("__MACOSX")).unwrap();
+        fs::write(macos.join("yunduo"), b"stub-bin").unwrap();
+        fs::write(resources.join("autoship-engine"), b"stub-engine").unwrap();
+
+        let found = find_single_app_bundle(&base).expect("应找到唯一 .app 目录");
+        assert_eq!(found, app);
+        validate_extracted_macos_app(&found).expect("完整 .app 结构应校验通过");
+        assert!(can_auto_replace_macos_app(&found));
+
+        // 缺少内嵌引擎时必须拒绝覆盖
+        fs::remove_file(resources.join("autoship-engine")).unwrap();
+        assert!(validate_extracted_macos_app(&found).is_err());
+
+        // 出现多个 .app 时必须拒绝
+        fs::create_dir_all(base.join("Other.app")).unwrap();
+        assert!(find_single_app_bundle(&base).is_err());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn staging_dir_guard_cleans_up_unless_disarmed() {
+        let dir1 = std::env::temp_dir().join(format!("opsdeck-guard-drop-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir1).unwrap();
+        {
+            let _guard = StagingDirGuard::new(dir1.clone());
+        }
+        assert!(!dir1.exists());
+
+        let dir2 = std::env::temp_dir().join(format!("opsdeck-guard-disarm-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir2).unwrap();
+        {
+            let mut guard = StagingDirGuard::new(dir2.clone());
+            guard.disarm();
+        }
+        assert!(dir2.exists());
+        let _ = fs::remove_dir_all(&dir2);
+    }
 }

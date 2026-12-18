@@ -996,7 +996,7 @@ onUnmounted(() => {
               </select>
             </label>
             <label class="settings-row">
-              <span><strong>自动检查更新</strong><small>启动后及每 15 分钟自动检测更新通道，发现新版后提示安装；Windows 覆盖升级，Mac 手动替换应用。</small></span>
+              <span><strong>自动检查更新</strong><small>启动后及每 15 分钟自动检测更新通道，Windows 与 macOS 均支持自动覆盖升级并重启（无写入权限时自动回退为手动安装）。</small></span>
               <input v-model="preferences.autoCheckUpdates" type="checkbox">
             </label>
             <article v-if="updateInfo?.hasUpdate" class="metric-card" style="margin-top:14px">
@@ -1014,7 +1014,7 @@ onUnmounted(() => {
                 <button
                   type="button"
                   class="desktop-secondary"
-                  @click="emit('show-update-notes', { mode: 'available', version: updateInfo.version, publishedAt: updateInfo.publishedAt, notes: updateInfo.notes, releaseUrl: updateInfo.releaseUrl, releases: updateInfo.releases, size: updateInfo.size, ready: updateInfo.ready })"
+                  @click="emit('show-update-notes', { mode: 'available', version: updateInfo.version, publishedAt: updateInfo.publishedAt, notes: updateInfo.notes, releaseUrl: updateInfo.releaseUrl, releases: updateInfo.releases, size: updateInfo.size, ready: updateInfo.ready, installMode: updateInfo.installMode })"
                 >查看更新详情</button>
               </div>
             </article>
@@ -1022,7 +1022,7 @@ onUnmounted(() => {
               <button class="desktop-secondary" :disabled="busy || pending" @click="inspect('update-status')">{{ busy ? '正在检查…' : '检查更新' }}</button>
               <button type="button" class="desktop-secondary" @click="emit('show-update-notes', { mode: 'history' })">查看更新内容</button>
             </div>
-            <p class="settings-origin" style="margin-top:14px">Windows 升级会自动关闭程序并覆盖原目录；Mac 下载校验后打开安装包，退出旧程序并手动替换应用。</p>
+            <p class="settings-origin" style="margin-top:14px">Windows 与 macOS 均支持一键下载校验、自动关闭程序覆盖原应用并重启新版；若 Mac 当前目录无写入权限，将自动回退为打开 DMG 手动替换。</p>
           </section>
 
           <!-- 关于 -->
