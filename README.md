@@ -94,6 +94,8 @@ GitHub Actions 的 **Rust 桌面端安装包**工作流分别在标准 Windows �
 
 默认 Mac 构建使用临时本地签名，未进行 Apple Developer ID 签名或公证。自行正式分发需要配置自己的证书、签名和公证流程；`--signed` 选择 `APPLE_SIGNING_IDENTITY` 指定的系统钥匙串证书。
 
+已有成功构建时，可运行 **发布已构建的 Rust 安装包**工作流并填写原构建编号；它核对本仓库 main 分支的双平台成功结果，复用原提交和产物签名发布，无需重新编译。
+
 旧服务器兼容更新包的生成入口位于 `desktop-rust/scripts/pack-windows-update.cjs`、`scripts/release-tools.cjs` 和 `scripts/Build.ps1`，需要与客户端公钥匹配的更新签名私钥。公开仓库不包含官方私钥。自行发行时必须使用自己的密钥与更新服务，不能直接生成受官方客户端信任的更新包。Rust Mac 当前安装包采用手动安装，未实现应用内静默更新。
 
 ### GitHub 统一分发
