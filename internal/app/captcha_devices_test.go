@@ -211,4 +211,30 @@ func TestAccountDevicesAndServersAPI(t *testing.T) {
 	if srvRec.Code != 200 {
 		t.Fatalf("获取服务器列表失败: %d %s", srvRec.Code, srvRec.Body.String())
 	}
+
+	// 管理后台保存 Cloudflare Turnstile 配置并验证立即生效且 Secret 不回传
+	saveReq := httptest.NewRequest(http.MethodPost, "/api/admin/commercial/captcha", bytes.NewBufferString(`{"provider":"turnstile","turnstileSiteKey":"site-abc","turnstileSecret":"secret-xyz"}`))
+	saveReq.Header.Set("Content-Type", "application/json")
+	saveReq.Header.Set("X-AutoShip-Request", "1")
+	saveReq.AddCookie(&http.Cookie{Name: "autoship_session", Value: webToken})
+	saveRec := httptest.NewRecorder()
+	h.ServeHTTP(saveRec, saveReq)
+	if saveRec.Code != 200 {
+		t.Fatalf("保存人机验证配置失败: %d %s", saveRec.Code, saveRec.Body.String())
+	}
+	if bytes.Contains(saveRec.Body.Bytes(), []byte("secret-xyz")) {
+		t.Fatalf("接口不应回传明文 Turnstile Secret: %s", saveRec.Body.String())
+	}
+
+	pubReq := httptest.NewRequest(http.MethodGet, "/api/cloud/public-info", nil)
+	pubRec := httptest.NewRecorder()
+	h.ServeHTTP(pubRec, pubReq)
+	var pubResp struct {
+		CaptchaProvider  string `json:"captchaProvider"`
+		TurnstileSiteKey string `json:"turnstileSiteKey"`
+	}
+	_ = json.Unmarshal(pubRec.Body.Bytes(), &pubResp)
+	if pubResp.CaptchaProvider != "turnstile" || pubResp.TurnstileSiteKey != "site-abc" {
+		t.Fatalf("公开接口未立即生效管理后台配置: %+v", pubResp)
+	}
 }

@@ -511,6 +511,8 @@ func (a *App) registerCommercial(m *http.ServeMux) {
 	m.HandleFunc("GET /api/admin/commercial/smtp", a.adminCommercialGetSMTPHTTP)
 	m.HandleFunc("POST /api/admin/commercial/smtp", a.adminCommercialSaveSMTPHTTP)
 	m.HandleFunc("POST /api/admin/commercial/smtp/test", a.adminCommercialTestSMTPHTTP)
+	m.HandleFunc("GET /api/admin/commercial/captcha", a.adminCommercialGetCaptchaHTTP)
+	m.HandleFunc("POST /api/admin/commercial/captcha", a.adminCommercialSaveCaptchaHTTP)
 }
 
 func (a *App) requireCommercialAdmin(w http.ResponseWriter, r *http.Request) (User, bool) {
@@ -533,7 +535,7 @@ func (a *App) requireCommercialAdmin(w http.ResponseWriter, r *http.Request) (Us
 func (a *App) cloudPublicInfoHTTP(w http.ResponseWriter, r *http.Request) {
 	_, smtpOK := a.resolveSMTPConfig()
 	cloud := isCloudMode()
-	captchaProvider, turnstileSiteKey, _ := resolveCaptchaProvider()
+	captchaProvider, turnstileSiteKey, _ := a.resolveCaptchaProvider()
 	writeJSON(w, 200, map[string]any{
 		"cloudMode":           cloud,
 		"registrationEnabled": cloud,

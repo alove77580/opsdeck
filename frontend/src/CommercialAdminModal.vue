@@ -12,7 +12,7 @@ const emit = defineEmits<{
   close: []
 }>()
 
-type AdminTab = 'overview' | 'users' | 'redeem' | 'licenses' | 'smtp' | 'distribution'
+type AdminTab = 'overview' | 'users' | 'redeem' | 'licenses' | 'smtp' | 'captcha' | 'distribution'
 const tab = ref<AdminTab>('overview')
 const busy = ref(false)
 const error = ref('')
@@ -28,6 +28,8 @@ const redeemForm = reactive({ plan: 'pro', durationDays: 30, count: 5, note: '' 
 const licenseForm = reactive({ subject: '', plan: 'enterprise', durationDays: 365, maxDevices: 20, offline: true, note: '' })
 const smtpForm = reactive({ host: '', port: 465, username: '', password: '', from: '', fromName: '云舵 OpsDeck', useTLS: true, hasSecret: false })
 const testEmailTo = ref('')
+const captchaForm = reactive({ provider: 'builtin', turnstileSiteKey: '', turnstileSecret: '', hasSecret: false })
+const captchaEffective = ref('builtin')
 const distributionForm = reactive({ enabled: true, repository: 'alove77580/opsdeck', mirrors: 'https://gh-proxy.com/' })
 const distributionStatus = ref<any>(null)
 
@@ -60,6 +62,14 @@ async function loadTab(nextTab = tab.value) {
       const data = await request('/api/admin/commercial/distribution')
       distributionStatus.value = data
       Object.assign(distributionForm, data.config, { mirrors: (data.config?.mirrors || []).join('\n') })
+    } else if (nextTab === 'captcha') {
+      const data = await request('/api/admin/commercial/captcha')
+      const c = data.config || {}
+      captchaForm.provider = c.provider || 'builtin'
+      captchaForm.turnstileSiteKey = c.turnstileSiteKey || ''
+      captchaForm.turnstileSecret = ''
+      captchaForm.hasSecret = Boolean(c.hasSecret)
+      captchaEffective.value = data.effectiveProvider || captchaForm.provider
     } else if (nextTab === 'smtp') {
       const data = await request('/api/admin/commercial/smtp')
       const c = data.config || {}
@@ -197,6 +207,27 @@ async function testSMTP() {
   }
 }
 
+async function saveCaptcha() {
+  busy.value = true
+  error.value = ''
+  feedback.value = ''
+  try {
+    const data = await request('/api/admin/commercial/captcha', 'POST', {
+      provider: captchaForm.provider,
+      turnstileSiteKey: captchaForm.turnstileSiteKey,
+      turnstileSecret: captchaForm.turnstileSecret
+    })
+    captchaForm.turnstileSecret = ''
+    captchaForm.hasSecret = Boolean(data.config?.hasSecret)
+    captchaEffective.value = data.config?.provider || captchaForm.provider
+    feedback.value = '人机验证配置已保存并立即生效'
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    busy.value = false
+  }
+}
+
 async function copyText(text: string, label = '内容') {
   try {
     await navigator.clipboard.writeText(text)
@@ -251,6 +282,7 @@ watch(() => props.open, (v) => {
           <button type="button" :class="{ active: tab === 'redeem' }" @click="switchTab('redeem')">兑换码</button>
           <button type="button" :class="{ active: tab === 'licenses' }" @click="switchTab('licenses')">离线 License</button>
           <button type="button" :class="{ active: tab === 'smtp' }" @click="switchTab('smtp')">SMTP 发信</button>
+          <button type="button" :class="{ active: tab === 'captcha' }" @click="switchTab('captcha')">人机验证</button>
           <button type="button" :class="{ active: tab === 'distribution' }" @click="switchTab('distribution')">发布与下载</button>
         </nav>
 
@@ -390,6 +422,34 @@ watch(() => props.open, (v) => {
             <div><button type="button" class="comm-btn-sm" :disabled="busy" @click="refreshDistribution">{{ busy ? '同步中…' : '立即刷新版本与插件目录' }}</button></div>
             <p class="comm-sub">安装包与插件由客户端直接下载；同步失败时保留上次可用目录。</p>
           </div>
+          <!-- 人机验证配置 -->
+          <div v-else-if="tab === 'captcha'" class="comm-stack">
+            <form class="comm-smtp-grid" @submit.prevent="saveCaptcha">
+              <label style="grid-column:1/-1">
+                <span>登录 / 注册人机验证方式</span>
+                <select v-model="captchaForm.provider">
+                  <option value="builtin">内置 SVG 图形验证码（开箱即用，国内稳定）</option>
+                  <option value="turnstile">Cloudflare Turnstile（公网防刷，无感/一键通过）</option>
+                  <option value="off">关闭人机验证（仅内网受控环境建议）</option>
+                </select>
+              </label>
+              <template v-if="captchaForm.provider === 'turnstile'">
+                <label>
+                  <span>Cloudflare Turnstile Site Key（站点公钥）</span>
+                  <input v-model="captchaForm.turnstileSiteKey" placeholder="例如 0x4AAAAAAA..." required>
+                </label>
+                <label>
+                  <span>Cloudflare Turnstile Secret Key {{ captchaForm.hasSecret ? '（已加密保存，留空不修改）' : '' }}</span>
+                  <input v-model="captchaForm.turnstileSecret" type="password" placeholder="输入 Secret Key 或留空保持不变" :required="!captchaForm.hasSecret">
+                </label>
+              </template>
+              <div style="grid-column:1/-1;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+                <span class="comm-sub">当前生效模式：<strong>{{ captchaEffective === 'turnstile' ? 'Cloudflare Turnstile' : captchaEffective === 'off' ? '已关闭' : '内置图形验证码' }}</strong>（保存后立即对官网与登录页生效，无需重启服务）</span>
+                <button type="submit" class="comm-btn-primary" :disabled="busy">保存人机验证配置</button>
+              </div>
+            </form>
+          </div>
+
           <!-- SMTP 配置 -->
           <div v-else-if="tab === 'smtp'" class="comm-stack">
             <form class="comm-smtp-grid" @submit.prevent="saveSMTP">

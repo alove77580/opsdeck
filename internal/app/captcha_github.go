@@ -20,9 +20,10 @@ import (
 )
 
 const (
-	captchaTTL      = 5 * time.Minute
-	captchaMaxItems = 5000
-	githubCacheTTL  = 20 * time.Minute
+	captchaTTL           = 5 * time.Minute
+	captchaMaxItems      = 5000
+	githubCacheTTL       = 20 * time.Minute
+	captchaSecretPurpose = "autoship-captcha-secret-v1"
 )
 
 // captchaCharset 排除易混淆字符（0/O/1/I/l），提升人眼辨识率。
@@ -66,8 +67,37 @@ func (a *App) publicMeta() *publicMetaState {
 	return a.publicMetaState
 }
 
-// resolveCaptchaProvider 返回当前启用的验证码类型（builtin / turnstile / off）以及 Turnstile 站点公钥。
-func resolveCaptchaProvider() (provider string, siteKey string, secretKey string) {
+// resolveCaptchaProvider 返回当前启用的验证码类型（builtin / turnstile / off）以及 Turnstile 站点公钥与密钥。
+// 优先采用管理后台持久化配置，未配置时回退环境变量。
+func (a *App) resolveCaptchaProvider() (provider string, siteKey string, secretKey string) {
+	if a != nil && a.store != nil {
+		a.store.mu.RLock()
+		cfg := a.store.state.CaptchaConfig
+		a.store.mu.RUnlock()
+		if cfg != nil && strings.TrimSpace(cfg.Provider) != "" {
+			p := strings.ToLower(strings.TrimSpace(cfg.Provider))
+			switch p {
+			case "off", "none", "disabled":
+				return "off", "", ""
+			case "builtin":
+				return "builtin", "", ""
+			case "turnstile":
+				sk := strings.TrimSpace(cfg.TurnstileSiteKey)
+				sec := ""
+				if cfg.TurnstileSecret != "" {
+					if plain, err := a.store.decryptString(captchaSecretPurpose, cfg.TurnstileSecret); err == nil {
+						sec = strings.TrimSpace(plain)
+					}
+				}
+				if sk != "" && sec != "" {
+					return "turnstile", sk, sec
+				}
+				// 密钥不完整时安全降级为内置图形验证码
+				return "builtin", "", ""
+			}
+		}
+	}
+
 	raw := strings.ToLower(strings.TrimSpace(os.Getenv("AUTOSHIP_CAPTCHA_PROVIDER")))
 	siteKey = strings.TrimSpace(os.Getenv("AUTOSHIP_TURNSTILE_SITE_KEY"))
 	secretKey = strings.TrimSpace(os.Getenv("AUTOSHIP_TURNSTILE_SECRET_KEY"))
@@ -83,15 +113,94 @@ func resolveCaptchaProvider() (provider string, siteKey string, secretKey string
 		if siteKey != "" && secretKey != "" {
 			return "turnstile", siteKey, secretKey
 		}
-		// 未完整配置 Turnstile 密钥时自动降级为内置图形验证码，避免认证链路中断。
 		return "builtin", "", ""
 	default:
-		// 若未显式指定但已完整配置 Turnstile，则优先启用 Turnstile；否则启用内置图形验证码。
 		if raw == "" && siteKey != "" && secretKey != "" {
 			return "turnstile", siteKey, secretKey
 		}
 		return "builtin", "", ""
 	}
+}
+
+// adminCommercialGetCaptchaHTTP 读取商业化管理后台的人机验证配置（脱敏返回）。
+func (a *App) adminCommercialGetCaptchaHTTP(w http.ResponseWriter, r *http.Request) {
+	if _, ok := a.requireCommercialAdmin(w, r); !ok {
+		return
+	}
+	a.store.mu.RLock()
+	out := CaptchaConfig{Provider: "builtin"}
+	if a.store.state.CaptchaConfig != nil {
+		out = *a.store.state.CaptchaConfig
+		out.HasSecret = out.TurnstileSecret != ""
+		out.TurnstileSecret = ""
+	}
+	a.store.mu.RUnlock()
+	effectiveProvider, _, _ := a.resolveCaptchaProvider()
+	writeJSON(w, 200, map[string]any{
+		"config":            out,
+		"effectiveProvider": effectiveProvider,
+	})
+}
+
+// adminCommercialSaveCaptchaHTTP 在商业化管理后台保存人机验证方式与 Cloudflare Turnstile 密钥（加密落盘，立即生效）。
+func (a *App) adminCommercialSaveCaptchaHTTP(w http.ResponseWriter, r *http.Request) {
+	if _, ok := a.requireCommercialAdmin(w, r); !ok {
+		return
+	}
+	var in struct {
+		Provider         string `json:"provider"`
+		TurnstileSiteKey string `json:"turnstileSiteKey"`
+		TurnstileSecret  string `json:"turnstileSecret"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	provider := strings.ToLower(strings.TrimSpace(in.Provider))
+	if provider != "builtin" && provider != "turnstile" && provider != "off" {
+		fail(w, 400, "人机验证方式仅支持 builtin（内置图形）、turnstile（Cloudflare）或 off（关闭）")
+		return
+	}
+	siteKey := strings.TrimSpace(in.TurnstileSiteKey)
+	secretPlain := strings.TrimSpace(in.TurnstileSecret)
+
+	a.store.mu.Lock()
+	defer a.store.mu.Unlock()
+	prev := a.store.state.CaptchaConfig
+	secretEnc := ""
+	if prev != nil {
+		secretEnc = prev.TurnstileSecret
+	}
+	if secretPlain != "" {
+		enc, err := a.store.encryptString(captchaSecretPurpose, secretPlain)
+		if err != nil {
+			fail(w, 500, "Turnstile Secret Key 加密失败")
+			return
+		}
+		secretEnc = enc
+	}
+	if provider == "turnstile" && (siteKey == "" || secretEnc == "") {
+		fail(w, 400, "启用 Cloudflare Turnstile 需填写 Site Key 与 Secret Key")
+		return
+	}
+	next := &CaptchaConfig{
+		Provider:         provider,
+		TurnstileSiteKey: siteKey,
+		TurnstileSecret:  secretEnc,
+	}
+	a.store.state.CaptchaConfig = next
+	if err := a.store.saveLocked(); err != nil {
+		a.store.state.CaptchaConfig = prev
+		fail(w, 500, "人机验证配置保存失败")
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"ok": true,
+		"config": CaptchaConfig{
+			Provider:         next.Provider,
+			TurnstileSiteKey: next.TurnstileSiteKey,
+			HasSecret:        next.TurnstileSecret != "",
+		},
+	})
 }
 
 func randIntn(max int) int {
@@ -152,7 +261,7 @@ func renderCaptchaSVG(code string) string {
 // authCaptchaHTTP 签发一次性内置图形验证码。
 func (a *App) authCaptchaHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	provider, siteKey, _ := resolveCaptchaProvider()
+	provider, siteKey, _ := a.resolveCaptchaProvider()
 	if provider == "off" {
 		writeJSON(w, 200, map[string]any{"provider": "off"})
 		return
@@ -198,7 +307,7 @@ func (a *App) authCaptchaHTTP(w http.ResponseWriter, r *http.Request) {
 
 // verifyCaptcha 校验图形验证码或 Cloudflare Turnstile 令牌。
 func (a *App) verifyCaptcha(r *http.Request, captchaID, captchaCode, turnstileToken string) error {
-	provider, _, secretKey := resolveCaptchaProvider()
+	provider, _, secretKey := a.resolveCaptchaProvider()
 	if provider == "off" {
 		return nil
 	}

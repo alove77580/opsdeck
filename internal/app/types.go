@@ -68,6 +68,14 @@ type SMTPConfig struct {
 	UseTLS    bool   `json:"useTLS,omitempty"`    // 是否强制使用隐式 TLS（端口 465 自动开启）
 }
 
+// CaptchaConfig 保存商业管理后台配置的人机验证方式与 Cloudflare Turnstile 密钥（密钥密文存储不返回给前端）。
+type CaptchaConfig struct {
+	Provider         string `json:"provider,omitempty"`         // builtin / turnstile / off
+	TurnstileSiteKey string `json:"turnstileSiteKey,omitempty"` // Cloudflare Turnstile 站点公钥
+	TurnstileSecret  string `json:"turnstileSecret,omitempty"`  // AES-GCM 加密后的 Secret Key，不返回给前端
+	HasSecret        bool   `json:"hasSecret,omitempty"`        // 是否已保存密钥，仅用于接口展示
+}
+
 // UserSubscription 记录云端模式或商业化账号的订阅套餐、额度与权益。
 type UserSubscription struct {
 	UserID          string    `json:"userId"`                    // 对应账号编号
@@ -309,6 +317,7 @@ type State struct {
 	Scripts               []RemoteScript              `json:"scripts"`                    // 只保存远程脚本绑定，不保存脚本正文
 
 	SMTPConfig     *SMTPConfig                 `json:"smtpConfig,omitempty"`     // 商业化邮件发信配置，密码密文保存
+	CaptchaConfig  *CaptchaConfig              `json:"captchaConfig,omitempty"`  // 商业化人机验证配置，Secret Key 密文保存
 	Subscriptions  map[string]UserSubscription `json:"subscriptions,omitempty"`  // 按用户编号保存的订阅套餐与权益
 	RedeemCodes    []RedeemCode                `json:"redeemCodes,omitempty"`    // 商业后台生成的套餐兑换码
 	IssuedLicenses []IssuedLicense             `json:"issuedLicenses,omitempty"` // 管理员签发的企业/离线 License 记录
