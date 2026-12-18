@@ -5,9 +5,10 @@
 ; 3. 静默覆盖升级（/S）完成后自动重新启动新版云舵，且不重复强制创建桌面图标。
 
 !macro NSIS_HOOK_PREINSTALL
-  ; 1. 自动关闭可能正在运行的旧版与当前云舵进程
+  ; 1. 自动关闭可能正在运行的旧版与当前云舵进程及本机引擎
   nsExec::ExecToLog 'taskkill /F /IM "云舵.exe" /T'
   nsExec::ExecToLog 'taskkill /F /IM yunduo.exe /T'
+  nsExec::ExecToLog 'taskkill /F /IM autoship-engine.exe /T'
   nsExec::ExecToLog 'taskkill /F /IM opsdeck-desktop.exe /T'
   nsExec::ExecToLog 'taskkill /F /IM OpsDeck.exe /T'
   Sleep 500
@@ -48,9 +49,12 @@
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
-  ; 静默覆盖升级（/S）完成后自动重新启动新版云舵
-  IfSilent 0 +4
-    ${If} ${FileExists} "$INSTDIR\云舵.exe"
+  ; 静默覆盖升级（/S）完成后自动重新启动新版云舵（实际二进制为 yunduo.exe，同时兼容旧名）
+  ${If} ${Silent}
+    ${If} ${FileExists} "$INSTDIR\yunduo.exe"
+      Exec '"$INSTDIR\yunduo.exe"'
+    ${ElseIf} ${FileExists} "$INSTDIR\云舵.exe"
       Exec '"$INSTDIR\云舵.exe"'
     ${EndIf}
+  ${EndIf}
 !macroend

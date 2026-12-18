@@ -681,17 +681,55 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
                 };
             }
         }
-        if action == "diagnose" {
-            let config = state.config.read().await.clone();
-            if config.service_profile == "official" {
-                let probes = state
+        if action == "relay-status" {
+            let mut snap = state.relay.snapshot(&state.data_dir).await;
+            if snap.probed_at.is_none() {
+                snap = state
                     .relay
                     .discover_and_select(&state.client, OFFICIAL_ENDPOINT, &state.data_dir)
                     .await;
-                let active_relay = state.relay.active_summary().await;
+            }
+            return axum::Json(serde_json::json!({ "relay": snap })).into_response();
+        }
+        if action == "relay-probe" {
+            let snap = state
+                .relay
+                .discover_and_select(&state.client, OFFICIAL_ENDPOINT, &state.data_dir)
+                .await;
+            return axum::Json(serde_json::json!({ "relay": snap })).into_response();
+        }
+        if action == "relay-config" {
+            let raw = value
+                .get("value")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
+            let next_cfg: crate::relay::RelayConfig = match serde_json::from_value(raw) {
+                Ok(cfg) => cfg,
+                Err(_) => return error(StatusCode::BAD_REQUEST, "中继路由配置格式无效"),
+            };
+            if let Err(msg) = state.relay.update_config(&state.data_dir, next_cfg).await {
+                return error(StatusCode::BAD_REQUEST, &msg);
+            }
+            let snap = state
+                .relay
+                .discover_and_select(&state.client, OFFICIAL_ENDPOINT, &state.data_dir)
+                .await;
+            return axum::Json(serde_json::json!({ "relay": snap })).into_response();
+        }
+        if action == "diagnose" {
+            let config = state.config.read().await.clone();
+            if config.service_profile == "official" {
+                let snap = state
+                    .relay
+                    .discover_and_select(&state.client, OFFICIAL_ENDPOINT, &state.data_dir)
+                    .await;
+                let mut results = Vec::new();
+                results.extend(snap.custom_probes.clone());
+                results.extend(snap.official_nodes.clone());
                 return axum::Json(serde_json::json!({
-                    "results": probes,
-                    "activeRelay": active_relay
+                    "results": results,
+                    "relay": snap,
+                    "activeRelay": snap.active_relay
                 }))
                 .into_response();
             }

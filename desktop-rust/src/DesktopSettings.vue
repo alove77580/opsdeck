@@ -74,6 +74,196 @@ const page = ref(props.initialPage || 'general')
 const busy = ref(false)
 const feedback = ref('')
 const diagnostics = ref<any[]>([])
+
+// 官方中继组合与故障切换状态（官网域名仅用于发现节点列表）
+interface CustomRelayItem { id: string; name: string; host: string; port: number; enabled: boolean }
+interface RelayNodeProbe {
+  id: string
+  groupId: string
+  name: string
+  host: string
+  port: number
+  online: boolean
+  milliseconds: number
+  isCustom: boolean
+  selected: boolean
+  version?: string
+}
+interface RelaySnapshotState {
+  strategy: 'auto' | 'order'
+  officialPoolEnabled: boolean
+  groupOrder: string[]
+  customRelays: CustomRelayItem[]
+  officialNodes: RelayNodeProbe[]
+  customProbes: RelayNodeProbe[]
+  activeRelay: { id: string; groupId: string; name: string; host: string; port: number; latencyMs: number; isCustom: boolean } | null
+  probedAt: number | null
+}
+const relayState = ref<RelaySnapshotState>({
+  strategy: 'auto',
+  officialPoolEnabled: true,
+  groupOrder: ['official_pool'],
+  customRelays: [],
+  officialNodes: [],
+  customProbes: [],
+  activeRelay: null,
+  probedAt: null
+})
+const relayBusy = ref(false)
+const relayPoolExpanded = ref(true)
+const addingCustomRelay = ref(false)
+const customRelayDraft = ref({ name: '', host: '', port: 18443 })
+
+const officialOnlineNodes = computed(() => relayState.value.officialNodes.filter(n => n.online))
+const officialBestNode = computed(() => {
+  const list = officialOnlineNodes.value
+  if (!list.length) return null
+  return list.slice().sort((a, b) => a.milliseconds - b.milliseconds)[0]
+})
+const relayGroups = computed(() => {
+  const s = relayState.value
+  const order = s.groupOrder?.length ? s.groupOrder : ['official_pool']
+  return order.map((gid, index) => {
+    if (gid === 'official_pool') {
+      const best = officialBestNode.value
+      const connectedHere = s.activeRelay?.groupId === 'official_pool'
+      return {
+        id: 'official_pool',
+        isOfficial: true,
+        rank: index + 1,
+        name: '官方中继池',
+        enabled: s.officialPoolEnabled,
+        online: officialOnlineNodes.value.length > 0,
+        connected: connectedHere,
+        latencyMs: connectedHere ? s.activeRelay!.latencyMs : best?.milliseconds ?? null,
+        nodeCount: s.officialNodes.length,
+        onlineCount: officialOnlineNodes.value.length,
+        subtitle: '通过官网发现服务自动同步在线中继节点，端到端 TLS 密文透传、不解密不落盘。'
+      }
+    }
+    const item = s.customRelays.find(c => c.id === gid)
+    if (!item) return null
+    const probe = s.customProbes.find(p => p.id === gid)
+    const connectedHere = s.activeRelay?.id === gid
+    return {
+      id: item.id,
+      isOfficial: false,
+      rank: index + 1,
+      name: item.name,
+      enabled: item.enabled,
+      online: Boolean(probe?.online),
+      connected: connectedHere,
+      latencyMs: connectedHere ? s.activeRelay!.latencyMs : (probe?.online ? probe.milliseconds : null),
+      nodeCount: 1,
+      onlineCount: probe?.online ? 1 : 0,
+      subtitle: `${item.host}:${item.port} · 端到端 TLS 透传`
+    }
+  }).filter((g): g is NonNullable<typeof g> => Boolean(g))
+})
+const relayRouteChain = computed(() => {
+  const enabledGroups = relayGroups.value.filter(g => g.enabled)
+  if (relayState.value.strategy === 'auto') {
+    return enabledGroups.slice().sort((a, b) => {
+      if (a.connected !== b.connected) return a.connected ? -1 : 1
+      if (a.online !== b.online) return a.online ? -1 : 1
+      return (a.latencyMs ?? 99999) - (b.latencyMs ?? 99999)
+    })
+  }
+  return enabledGroups
+})
+const enabledGroupCount = computed(() => relayGroups.value.filter(g => g.enabled).length)
+
+async function loadRelayStatus(forceProbe = false) {
+  if (!props.native) {
+    relayState.value = {
+      strategy: 'auto',
+      officialPoolEnabled: true,
+      groupOrder: ['official_pool'],
+      customRelays: [],
+      officialNodes: [
+        { id: 'rly_hk2', groupId: 'official_pool', name: '香港2', host: '154.219.119.227', port: 28443, online: true, milliseconds: 58, isCustom: false, selected: true, version: '1.0.0' }
+      ],
+      customProbes: [],
+      activeRelay: { id: 'rly_hk2', groupId: 'official_pool', name: '香港2', host: '154.219.119.227', port: 28443, latencyMs: 58, isCustom: false },
+      probedAt: Date.now()
+    }
+    return
+  }
+  if (relayBusy.value) return
+  relayBusy.value = true
+  try {
+    const res = await desktopAction(forceProbe ? 'relay-probe' : 'relay-status')
+    if (res?.relay) relayState.value = res.relay
+  } catch (error) {
+    feedback.value = (error as Error).message || '中继测速失败'
+  } finally {
+    relayBusy.value = false
+  }
+}
+
+async function commitRelayConfig(patch: Partial<Pick<RelaySnapshotState, 'strategy' | 'officialPoolEnabled' | 'groupOrder' | 'customRelays'>>) {
+  const next = {
+    strategy: patch.strategy ?? relayState.value.strategy,
+    officialPoolEnabled: patch.officialPoolEnabled ?? relayState.value.officialPoolEnabled,
+    groupOrder: patch.groupOrder ?? relayState.value.groupOrder,
+    customRelays: patch.customRelays ?? relayState.value.customRelays
+  }
+  if (!props.native) {
+    relayState.value = { ...relayState.value, ...next }
+    return
+  }
+  relayBusy.value = true
+  feedback.value = ''
+  try {
+    const res = await desktopAction('relay-config', next)
+    if (res?.relay) relayState.value = res.relay
+    feedback.value = '中继路由策略已更新并完成测速切换'
+  } catch (error) {
+    feedback.value = (error as Error).message || '保存中继配置失败'
+  } finally {
+    relayBusy.value = false
+  }
+}
+
+function moveRelayGroup(index: number, delta: -1 | 1) {
+  const order = relayState.value.groupOrder.slice()
+  const target = index + delta
+  if (target < 0 || target >= order.length) return
+  const [item] = order.splice(index, 1)
+  order.splice(target, 0, item)
+  void commitRelayConfig({ groupOrder: order })
+}
+
+function toggleRelayGroupEnabled(groupId: string, enabled: boolean) {
+  if (groupId === 'official_pool') {
+    void commitRelayConfig({ officialPoolEnabled: enabled })
+    return
+  }
+  const nextCustom = relayState.value.customRelays.map(c => c.id === groupId ? { ...c, enabled } : c)
+  void commitRelayConfig({ customRelays: nextCustom })
+}
+
+function removeCustomRelay(groupId: string) {
+  const nextCustom = relayState.value.customRelays.filter(c => c.id !== groupId)
+  const nextOrder = relayState.value.groupOrder.filter(id => id !== groupId)
+  void commitRelayConfig({ customRelays: nextCustom, groupOrder: nextOrder })
+}
+
+async function submitCustomRelay() {
+  const name = customRelayDraft.value.name.trim()
+  const host = customRelayDraft.value.host.trim()
+  const port = Number(customRelayDraft.value.port) || 18443
+  if (!name || !host) {
+    feedback.value = '请填写自建中继名称与公网地址'
+    return
+  }
+  const id = `custom_${Date.now().toString(36)}`
+  const nextCustom = [...relayState.value.customRelays, { id, name, host, port, enabled: true }]
+  const nextOrder = [id, ...relayState.value.groupOrder.filter(x => x !== id)]
+  addingCustomRelay.value = false
+  customRelayDraft.value = { name: '', host: '', port: 18443 }
+  await commitRelayConfig({ customRelays: nextCustom, groupOrder: nextOrder })
+}
 const updateInfo = ref<{
   current?: string
   hasUpdate?: boolean
@@ -364,6 +554,7 @@ async function inspect(action: string, silent = false) {
       feedback.value = `日志目录已更新，迁移 ${result.migrated || 0} 个日志文件。${result.retained ? '部分旧文件无法移除，已在原目录保留副本。' : ''}`
     } else if (action === 'diagnose') {
       diagnostics.value = result.results || []
+      if (result.relay) relayState.value = result.relay
     } else if (action === 'update-status' || action === 'update-download' || action === 'update-install') {
       updateInfo.value = { ...(updateInfo.value || {}), ...result }
       feedback.value = result.message || '已完成'
@@ -512,7 +703,10 @@ function jumpToSection(id: string, options: { smooth?: boolean; autoCheck?: bool
   if (target === 'performance') syncMetricsPolling()
   else stopMetricsPolling()
   if (target === 'storage') void inspect('storage', true)
-  if (target === 'connection') void inspect('diagnose', true)
+  if (target === 'connection') {
+    if (props.config.service_profile === 'official') void loadRelayStatus(false)
+    else void inspect('diagnose', true)
+  }
   if (target === 'updates' && options.autoCheck && props.native) void inspect('update-status', false)
 }
 
@@ -628,7 +822,8 @@ watch(
 onMounted(() => {
   offMetricsActivity = onBackgroundActivityChange(syncMetricsPolling)
   void inspect('storage', true)
-  void inspect('diagnose', true)
+  if (props.config.service_profile === 'official') void loadRelayStatus(false)
+  else void inspect('diagnose', true)
   void inspect('metrics', true)
   if (page.value !== 'general') {
     requestAnimationFrame(() => jumpToSection(page.value, { smooth: false, autoCheck: page.value === 'updates' }))
@@ -766,7 +961,7 @@ onUnmounted(() => {
               </select>
             </label>
             <p v-if="config.service_profile === 'official'" class="settings-origin">
-              官方云端入口：{{ officialEndpoint || '官方云端端点' }} · 已自动启用本机直连加速（JAR/ZIP 大文件与 SSH 密码不经官方服务器中转）。
+              发现服务：{{ officialEndpoint || '官方发现服务' }}（仅用于拉取在线中继池，不作为业务直连通道）· 已自动启用本机直连加速。
             </p>
             <p v-else class="settings-origin">
               远程工作台始终作为主连接，与团队共享文档、项目协作、审批、通知、AI 对话记忆与统一发布历史；开启本机直连加速不会丢失任何远程数据。
@@ -774,7 +969,7 @@ onUnmounted(() => {
             <p class="settings-origin">
               {{ connected
                 ? (config.service_profile === 'official'
-                    ? '当前状态 · 官方云端 + 本机加速已连接'
+                    ? (relayState.activeRelay ? `当前状态 · 已通过「${relayState.activeRelay.name}」连接（${relayState.activeRelay.latencyMs} ms）` : '当前状态 · 官方云端 + 本机加速已连接')
                     : (localAccelerate ? '当前状态 · 远程工作台已连接（本机直连加速已开启）' : '当前状态 · 远程工作台已连接'))
                 : '当前状态 · 等待连接远程工作台' }}
             </p>
@@ -802,23 +997,134 @@ onUnmounted(() => {
                 </span>
                 <input v-model="config.local_accelerate" type="checkbox" :disabled="pending">
               </label>
+              <div class="settings-diagnostics">
+                <article v-for="item in diagnostics" :key="item.name" :class="{ online: item.online }">
+                  <div class="diag-head">
+                    <strong>{{ item.name }}</strong>
+                    <span class="diag-pill" :class="{ online: item.online }"><i></i>{{ item.online ? '连接正常' : '暂不可用' }}</span>
+                  </div>
+                  <small>响应延迟 {{ item.milliseconds }} ms</small>
+                </article>
+              </div>
             </template>
-            <label v-else class="settings-row">
-              <span>
-                <strong>本机直连加速（官方云端强制开启）</strong>
-                <small>官方云端模式始终启用本机直连，确保大文件与 SSH 凭据 100% 留在本机直连目标服务器。</small>
-              </span>
-              <input type="checkbox" checked disabled>
-            </label>
-            <div class="settings-diagnostics">
-              <article v-for="item in diagnostics" :key="item.name" :class="{ online: item.online }">
-                <div class="diag-head">
-                  <strong>{{ item.name }}</strong>
-                  <span class="diag-pill" :class="{ online: item.online }"><i></i>{{ item.selected ? '当前最优' : (item.online ? '连接正常' : '暂不可用') }}</span>
+            <template v-else>
+              <label class="settings-row">
+                <span>
+                  <strong>本机直连加速（官方云端强制开启）</strong>
+                  <small>官方云端模式始终启用本机直连，确保大文件与 SSH 凭据 100% 留在本机直连目标服务器。</small>
+                </span>
+                <input type="checkbox" checked disabled>
+              </label>
+
+              <!-- 仿照中继组合与故障切换卡片 -->
+              <div class="relay-panel">
+                <div class="relay-panel-head">
+                  <div>
+                    <h4>中继组合与故障切换</h4>
+                    <p>自由组合官方中继池与自建中继，调整顺序即可设定故障切换优先级。</p>
+                  </div>
+                  <button type="button" class="desktop-secondary relay-probe-btn" :disabled="relayBusy" @click="loadRelayStatus(true)">
+                    {{ relayBusy ? '测速中…' : '↻ 全部测速' }}
+                  </button>
                 </div>
-                <small>响应延迟 {{ item.milliseconds }} ms{{ item.isRelay ? ' · 端到端加密中继' : '' }}</small>
-              </article>
-            </div>
+
+                <!-- 路由策略 + 当前生效路由链 -->
+                <div class="relay-strategy-card">
+                  <div class="relay-strategy-top">
+                    <div>
+                      <strong>路由策略</strong>
+                      <small>{{ relayState.strategy === 'order' ? '严格按下方列表顺序连接；高优先级中继不可用时自动故障切换到下一顺位。' : '自动并发测速并在已启用的中继中实时选用延迟最低的节点。' }}</small>
+                    </div>
+                    <div class="relay-segmented" role="radiogroup" aria-label="路由策略">
+                      <button type="button" :class="{ active: relayState.strategy === 'order' }" :disabled="relayBusy" @click="commitRelayConfig({ strategy: 'order' })">按顺序优先</button>
+                      <button type="button" :class="{ active: relayState.strategy === 'auto' }" :disabled="relayBusy" @click="commitRelayConfig({ strategy: 'auto' })">自动择优</button>
+                    </div>
+                  </div>
+                  <div class="relay-chain-bar">
+                    <span class="relay-chain-label">业务通道</span>
+                    <div class="relay-chain-items">
+                      <template v-if="relayRouteChain.length">
+                        <template v-for="(g, idx) in relayRouteChain" :key="g.id">
+                          <span v-if="idx > 0" class="relay-chain-arrow">→</span>
+                          <span class="relay-chain-chip" :class="{ active: g.connected }">
+                            #{{ idx + 1 }} {{ g.name }}
+                            <em v-if="g.latencyMs !== null">{{ g.latencyMs }} ms</em>
+                          </span>
+                        </template>
+                      </template>
+                      <span v-else class="relay-chain-empty">暂无已启用的中继节点</span>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 中继分组列表 -->
+                <div class="relay-group-list">
+                  <div v-for="(group, gIdx) in relayGroups" :key="group.id" class="relay-group-card" :class="{ active: group.connected, disabled: !group.enabled }">
+                    <div class="relay-group-row">
+                      <div class="relay-group-main">
+                        <div class="relay-group-title">
+                          <span class="relay-rank-pill" :class="{ primary: gIdx === 0 }">#{{ group.rank }} {{ gIdx === 0 ? '主选' : '备选' }}</span>
+                          <strong>{{ group.name }}</strong>
+                          <span class="relay-type-pill">{{ group.isOfficial ? '官方池' : '自建' }}</span>
+                          <span class="relay-status-inline" :class="{ connected: group.connected, online: group.online }">
+                            <i></i>
+                            <template v-if="group.connected">已连接<template v-if="group.isOfficial"> · {{ group.onlineCount }} 个可用</template> · {{ group.latencyMs }} ms</template>
+                            <template v-else-if="group.online">待命<template v-if="group.isOfficial"> · {{ group.onlineCount }} 个可用</template><template v-if="group.latencyMs !== null"> · {{ group.latencyMs }} ms</template></template>
+                            <template v-else>{{ group.isOfficial && group.nodeCount === 0 ? '暂未发现节点' : '暂不可用' }}</template>
+                          </span>
+                        </div>
+                        <small class="relay-group-sub">{{ group.subtitle }}</small>
+                      </div>
+                      <div class="relay-group-actions">
+                        <button type="button" class="relay-icon-btn" title="上移优先级" :disabled="relayBusy || gIdx === 0" @click="moveRelayGroup(gIdx, -1)">▲</button>
+                        <button type="button" class="relay-icon-btn" title="下移优先级" :disabled="relayBusy || gIdx === relayGroups.length - 1" @click="moveRelayGroup(gIdx, 1)">▼</button>
+                        <button v-if="group.isOfficial" type="button" class="relay-expand-btn" @click="relayPoolExpanded = !relayPoolExpanded">
+                          {{ group.nodeCount }} 个节点 {{ relayPoolExpanded ? '⌃' : '⌄' }}
+                        </button>
+                        <button v-else type="button" class="relay-icon-btn danger" title="删除自建中继" :disabled="relayBusy" @click="removeCustomRelay(group.id)">×</button>
+                        <input type="checkbox" :checked="group.enabled" :disabled="relayBusy" @change="toggleRelayGroupEnabled(group.id, ($event.target as HTMLInputElement).checked)">
+                      </div>
+                    </div>
+
+                    <!-- 可展开的官方中继区域节点明细 -->
+                    <div v-if="group.isOfficial && relayPoolExpanded" class="relay-nodes-drawer">
+                      <div class="relay-nodes-drawer-head">
+                        <span>已发现的官方区域节点</span>
+                        <button type="button" class="relay-mini-probe" :disabled="relayBusy" @click="loadRelayStatus(true)">{{ relayBusy ? '测速中…' : '↻ 测速' }}</button>
+                      </div>
+                      <div v-if="relayState.officialNodes.length" class="relay-nodes-rows">
+                        <div v-for="node in relayState.officialNodes" :key="node.id" class="relay-node-row" :class="{ selected: node.selected }">
+                          <div class="relay-node-left">
+                            <strong>{{ node.name }}</strong>
+                            <small>{{ node.host }}:{{ node.port }}</small>
+                          </div>
+                          <span class="relay-node-metric" :class="{ selected: node.selected, online: node.online }">
+                            <template v-if="node.selected">● 已连接 · {{ node.milliseconds }} ms</template>
+                            <template v-else-if="node.online">待命 · {{ node.milliseconds }} ms</template>
+                            <template v-else>暂不可用</template>
+                          </span>
+                        </div>
+                      </div>
+                      <p v-else class="relay-nodes-empty">暂未发现可用官方中继，请点击右上角「全部测速」刷新或在管理后台上线中继节点。</p>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 添加自建中继 -->
+                <form v-if="addingCustomRelay" class="relay-custom-form" @submit.prevent="submitCustomRelay">
+                  <input v-model="customRelayDraft.name" placeholder="节点名称（如：自建香港）" required>
+                  <input v-model="customRelayDraft.host" placeholder="公网 IP 或域名" required>
+                  <input v-model.number="customRelayDraft.port" type="number" min="1024" max="65535" placeholder="端口" required style="width:96px">
+                  <button type="submit" class="desktop-primary" style="width:auto" :disabled="relayBusy">保存</button>
+                  <button type="button" class="desktop-secondary" @click="addingCustomRelay = false">取消</button>
+                </form>
+
+                <div class="relay-panel-foot">
+                  <button type="button" class="desktop-secondary" :disabled="relayBusy || relayState.customRelays.length >= 8" @click="addingCustomRelay = !addingCustomRelay">+ 添加自建中继</button>
+                  <span class="relay-foot-stat">已保存 {{ relayGroups.length }} / 9 · 已启用 {{ enabledGroupCount }} / {{ relayGroups.length }}</span>
+                </div>
+              </div>
+            </template>
             <div class="settings-button-row">
               <button class="desktop-primary" :disabled="pending" @click="emit('connect')">{{ pending ? '正在应用…' : '应用连接设置' }}</button>
             </div>
@@ -1089,3 +1395,327 @@ onUnmounted(() => {
     </section>
   </div>
 </template>
+
+<style scoped>
+.relay-panel {
+  margin-top: 14px;
+  padding: 16px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.03);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.relay-panel-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+.relay-panel-head h4 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.relay-panel-head p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  opacity: 0.72;
+}
+.relay-probe-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.relay-strategy-card {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(0, 0, 0, 0.14);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.relay-strategy-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.relay-strategy-top strong {
+  display: block;
+  font-size: 13px;
+}
+.relay-strategy-top small {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  opacity: 0.7;
+}
+.relay-segmented {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  gap: 2px;
+}
+.relay-segmented button {
+  padding: 5px 11px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  opacity: 0.72;
+}
+.relay-segmented button.active {
+  background: rgba(99, 102, 241, 0.28);
+  color: #fff;
+  opacity: 1;
+  font-weight: 600;
+}
+.relay-chain-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.03);
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+.relay-chain-label {
+  opacity: 0.65;
+  font-size: 11.5px;
+}
+.relay-chain-items {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.relay-chain-arrow {
+  opacity: 0.45;
+}
+.relay-chain-chip {
+  padding: 3px 9px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 11.5px;
+}
+.relay-chain-chip.active {
+  background: rgba(34, 197, 94, 0.16);
+  border-color: rgba(34, 197, 94, 0.4);
+  color: #4ade80;
+}
+.relay-chain-chip em {
+  font-style: normal;
+  margin-left: 4px;
+  opacity: 0.85;
+}
+.relay-chain-empty {
+  opacity: 0.6;
+}
+.relay-group-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.relay-group-card {
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.025);
+  overflow: hidden;
+}
+.relay-group-card.active {
+  border-color: rgba(34, 197, 94, 0.36);
+}
+.relay-group-card.disabled {
+  opacity: 0.58;
+}
+.relay-group-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+}
+.relay-group-main {
+  min-width: 0;
+  flex: 1;
+}
+.relay-group-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.relay-rank-pill {
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.08);
+}
+.relay-rank-pill.primary {
+  background: rgba(59, 130, 246, 0.22);
+  color: #93c5fd;
+}
+.relay-type-pill {
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  opacity: 0.8;
+}
+.relay-status-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  opacity: 0.72;
+}
+.relay-status-inline i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #9ca3af;
+}
+.relay-status-inline.online i,
+.relay-status-inline.connected i {
+  background: #22c55e;
+}
+.relay-status-inline.connected {
+  color: #4ade80;
+  opacity: 1;
+}
+.relay-group-sub {
+  display: block;
+  margin-top: 4px;
+  font-size: 11.5px;
+  opacity: 0.65;
+}
+.relay-group-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.relay-icon-btn,
+.relay-expand-btn,
+.relay-mini-probe {
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: inherit;
+  border-radius: 7px;
+  padding: 4px 8px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.relay-icon-btn:disabled {
+  opacity: 0.32;
+  cursor: not-allowed;
+}
+.relay-icon-btn.danger:hover {
+  border-color: rgba(239, 68, 68, 0.5);
+  color: #f87171;
+}
+.relay-nodes-drawer {
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  padding: 10px 14px 12px;
+  background: rgba(0, 0, 0, 0.16);
+}
+.relay-nodes-drawer-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11.5px;
+  opacity: 0.75;
+  margin-bottom: 8px;
+}
+.relay-nodes-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.relay-node-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid transparent;
+}
+.relay-node-row.selected {
+  border-color: rgba(34, 197, 94, 0.35);
+  background: rgba(34, 197, 94, 0.08);
+}
+.relay-node-left {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.relay-node-left strong {
+  font-size: 12.5px;
+}
+.relay-node-left small {
+  font-size: 11px;
+  opacity: 0.58;
+}
+.relay-node-metric {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.65;
+}
+.relay-node-metric.online {
+  color: #f59e0b;
+  opacity: 0.92;
+}
+.relay-node-metric.selected {
+  color: #4ade80;
+  font-weight: 600;
+  opacity: 1;
+}
+.relay-nodes-empty {
+  margin: 4px 0;
+  font-size: 12px;
+  opacity: 0.65;
+}
+.relay-custom-form {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.relay-custom-form input {
+  flex: 1;
+  min-width: 120px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(0, 0, 0, 0.22);
+  color: inherit;
+  font-size: 12.5px;
+}
+.relay-panel-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.relay-foot-stat {
+  font-size: 11.5px;
+  opacity: 0.65;
+}
+</style>
