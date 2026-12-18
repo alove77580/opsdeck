@@ -2497,3 +2497,167 @@ html.perf-mode .assistant-chat {
     animation: none !important;
   }
 }
+
+/* 首次启动服务模式引导 */
+.onboarding-stage {
+  padding: 28px 20px;
+}
+.onboarding-card {
+  width: min(760px, 100%);
+  padding: 32px 30px 28px;
+  border-radius: 24px;
+  background: var(--glass-strong);
+  border: 1px solid var(--glass-rim);
+  box-shadow: var(--shadow-modal);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  text-align: left;
+}
+.onboarding-head {
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+.onboarding-head h1 {
+  margin: 4px 0 0;
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--glass-ink);
+}
+.onboarding-head p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--glass-muted);
+}
+.onboarding-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.onboarding-option {
+  text-align: left;
+  padding: 18px 18px 16px;
+  border-radius: 16px;
+  border: 1px solid var(--glass-line);
+  background: var(--glass-fill);
+  color: var(--glass-ink);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color 160ms ease, box-shadow 160ms ease, transform 160ms ease, background-color 160ms ease;
+}
+.onboarding-option:hover {
+  border-color: var(--glass-rim);
+  transform: translateY(-1px);
+}
+.onboarding-option.selected {
+  border-color: var(--glass-accent);
+  background: var(--desktop-selection);
+  box-shadow: 0 0 0 2px var(--glass-accent-ring);
+}
+.onboarding-option-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.onboarding-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--glass-strong);
+  color: var(--glass-accent);
+}
+.onboarding-badge {
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(16, 185, 129, 0.16);
+  color: #34d399;
+}
+.onboarding-option p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--glass-muted);
+}
+.onboarding-endpoint {
+  font-size: 11.5px;
+  color: var(--glass-accent);
+  opacity: 0.9;
+}
+.onboarding-selfhosted-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 14px;
+  background: var(--glass-fill);
+  border: 1px solid var(--glass-line);
+}
+.onboarding-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12.5px;
+  color: var(--glass-muted);
+}
+.onboarding-field input,
+.onboarding-field select {
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--glass-line);
+  background: var(--glass-strong);
+  color: var(--glass-ink);
+  font-size: 13px;
+}
+.onboarding-row {
+  display: grid;
+  grid-template-columns: 200px 1fr;
+  gap: 14px;
+  align-items: end;
+}
+.onboarding-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  font-size: 12.5px;
+  color: var(--glass-ink);
+  cursor: pointer;
+}
+.onboarding-error {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  color: #fca5a5;
+  font-size: 12.5px;
+}
+.onboarding-actions {
+  display: flex;
+  justify-content: center;
+}
+.onboarding-actions .desktop-primary {
+  min-width: 240px;
+  height: 40px;
+  font-size: 13.5px;
+}
+@media (max-width: 680px) {
+  .onboarding-grid,
+  .onboarding-row {
+    grid-template-columns: 1fr;
+  }
+}

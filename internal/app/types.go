@@ -50,8 +50,66 @@ type User struct {
 	Name         string `json:"name,omitempty"`         // 可选姓名，显示操作人时优先于用户名，不参与登录和权限判断
 	ID           string `json:"id"`                     // 资源唯一编号；服务器、账号、安装包和任务使用随机编号
 	Username     string `json:"username"`               // 登录用户名
+	Email        string `json:"email,omitempty"`        // 绑定邮箱，用于云端注册、找回密码与订阅展示
 	Role         string `json:"role"`                   // 账号角色：admin 管理员、operator 操作员、viewer 只读
+	Disabled     bool   `json:"disabled,omitempty"`     // 是否已禁用；禁用账号拒绝登录且现有会话失效
 	PasswordHash string `json:"passwordHash,omitempty"` // 管理员账号密码的 bcrypt 哈希；不返回给前端
+}
+
+// SMTPConfig 保存商业管理后台配置的邮件发信参数，密码密文存储不返回给前端。
+type SMTPConfig struct {
+	Host      string `json:"host,omitempty"`      // SMTP 服务器主机
+	Port      int    `json:"port,omitempty"`      // SMTP 端口（465 隐式 TLS / 587 STARTTLS）
+	Username  string `json:"username,omitempty"`  // SMTP 登录账号
+	Secret    string `json:"secret,omitempty"`    // AES-GCM 加密后的 SMTP 密码或授权码，不返回给前端
+	HasSecret bool   `json:"hasSecret,omitempty"` // 是否已保存密码，仅用于接口展示
+	From      string `json:"from,omitempty"`      // 发件人邮箱地址
+	FromName  string `json:"fromName,omitempty"`  // 发件人显示名称
+	UseTLS    bool   `json:"useTLS,omitempty"`    // 是否强制使用隐式 TLS（端口 465 自动开启）
+}
+
+// UserSubscription 记录云端模式或商业化账号的订阅套餐、额度与权益。
+type UserSubscription struct {
+	UserID          string    `json:"userId"`                    // 对应账号编号
+	Email           string    `json:"email,omitempty"`           // 绑定邮箱快照
+	Plan            string    `json:"plan"`                      // 套餐等级：free / pro / team / enterprise
+	ExpiresAt       *time.Time `json:"expiresAt,omitempty"`      // 订阅到期时间，免费版或永久授权可为空
+	MaxServers      int       `json:"maxServers"`                // 服务器上限（0 或负数表示不限）
+	MaxDevices      int       `json:"maxDevices"`                // 设备上限（0 或负数表示不限）
+	AIQuotaMonthly  int       `json:"aiQuotaMonthly"`            // 每月 AI 额度（0 或负数表示不限）
+	AIUsedThisMonth int       `json:"aiUsedThisMonth,omitempty"` // 本月已用 AI 次数
+	AIUsageMonth    string    `json:"aiUsageMonth,omitempty"`    // 已统计月份 YYYY-MM
+	Entitlements    []string  `json:"entitlements,omitempty"`    // 已开通权益列表
+	Disabled        bool      `json:"disabled,omitempty"`        // 订阅/账号禁用状态
+	UpdatedAt       time.Time `json:"updatedAt,omitempty"`       // 最近更新时间
+}
+
+// RedeemCode 记录商业管理后台批量生成的套餐兑换码。
+type RedeemCode struct {
+	Code         string     `json:"code"`                   // 兑换码，格式 OPSD-XXXX-XXXX-XXXX
+	Plan         string     `json:"plan"`                   // 目标套餐：pro / team / enterprise
+	DurationDays int        `json:"durationDays"`           // 有效天数
+	Note         string     `json:"note,omitempty"`         // 备注说明
+	CreatedBy    string     `json:"createdBy,omitempty"`    // 创建人用户名
+	CreatedAt    time.Time  `json:"createdAt"`              // 创建时间
+	UsedBy       string     `json:"usedBy,omitempty"`       // 核销用户编号
+	UsedByName   string     `json:"usedByName,omitempty"`   // 核销用户显示名
+	UsedAt       *time.Time `json:"usedAt,omitempty"`       // 核销时间
+	Revoked      bool       `json:"revoked,omitempty"`      // 是否已作废
+}
+
+// IssuedLicense 记录管理员签发的企业或飞牛离线 License 元数据。
+type IssuedLicense struct {
+	ID           string    `json:"id"`                     // License 唯一编号
+	Subject      string    `json:"subject"`                // 授权主体（公司名、团队名或邮箱）
+	Plan         string    `json:"plan"`                   // 套餐等级：pro / team / enterprise
+	Entitlements []string  `json:"entitlements,omitempty"` // 授予权益清单
+	MaxDevices   int       `json:"maxDevices"`             // 最大设备数（0 表示不限）
+	Offline      bool      `json:"offline"`                // 是否为离线 License
+	IssuedAt     time.Time `json:"issuedAt"`               // 签发时间
+	ExpiresAt    time.Time `json:"expiresAt"`              // 到期时间
+	Revoked      bool      `json:"revoked,omitempty"`      // 是否已吊销
+	Note         string    `json:"note,omitempty"`         // 备注
 }
 type Site struct {
 	ContainerID string   `json:"containerId,omitempty"` // 网站配置来源容器的完整编号；旧发现快照没有该字段
@@ -249,6 +307,11 @@ type State struct {
 	AIRecords             []AIRecord                  `json:"aiRecords,omitempty"`        // 持久化 AI 询问、测试、用量和估算费用
 	Notifications         []NotificationChannel       `json:"notifications,omitempty"`    // 管理员配置的通知渠道，认证配置加密保存
 	Scripts               []RemoteScript              `json:"scripts"`                    // 只保存远程脚本绑定，不保存脚本正文
+
+	SMTPConfig     *SMTPConfig                 `json:"smtpConfig,omitempty"`     // 商业化邮件发信配置，密码密文保存
+	Subscriptions  map[string]UserSubscription `json:"subscriptions,omitempty"`  // 按用户编号保存的订阅套餐与权益
+	RedeemCodes    []RedeemCode                `json:"redeemCodes,omitempty"`    // 商业后台生成的套餐兑换码
+	IssuedLicenses []IssuedLicense             `json:"issuedLicenses,omitempty"` // 管理员签发的企业/离线 License 记录
 
 	ArtifactPolicy ArtifactPolicy                         `json:"artifactPolicy"` // 安装包仓库的全局保留策略
 	ServiceMounts  map[string]map[string][]DirectoryMount `json:"serviceMounts"`  // 按服务器和容器名称保存持久目录映射

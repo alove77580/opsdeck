@@ -42,6 +42,10 @@ const DEFAULT_MODE: &str = match option_env!("OPSDECK_DEFAULT_MODE") {
     Some(value) => value,
     None => "auto",
 };
+const OFFICIAL_ENDPOINT: &str = match option_env!("OPSDECK_OFFICIAL_ENDPOINT") {
+    Some(v) if !v.is_empty() => v,
+    _ => "https://opsdeck.opsdeck.dev",
+};
 const LAN_ENDPOINT: &str = match option_env!("OPSDECK_DEFAULT_LAN") {
     Some(value) => value,
     None => "http://10.0.0.10:18092",
@@ -77,12 +81,24 @@ pub fn appearance_sync_script() -> String {
 }
 
 pub fn default_endpoints() -> Vec<String> {
-    vec![LAN_ENDPOINT.into(), WAN_ENDPOINT.into()]
+    vec![
+        OFFICIAL_ENDPOINT.into(),
+        LAN_ENDPOINT.into(),
+        WAN_ENDPOINT.into(),
+    ]
+}
+
+fn default_service_profile() -> String {
+    "official".into()
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Config {
+    #[serde(default = "default_service_profile")]
+    service_profile: String,
+    #[serde(default)]
+    setup_completed: bool,
     mode: String,
     #[serde(default)]
     local_accelerate: bool,
@@ -95,6 +111,8 @@ struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            service_profile: default_service_profile(),
+            setup_completed: false,
             mode: DEFAULT_MODE.into(),
             local_accelerate: false,
             lan: LAN_ENDPOINT.into(),
@@ -105,8 +123,48 @@ impl Default for Config {
     }
 }
 
+/// 解析磁盘上的 connection.json，老版本升级用户（JSON 中无 setup_completed 字段）自动无感迁移为 self_hosted + setup_completed = true。
+fn load_config_from_bytes(bytes: &[u8]) -> Config {
+    let raw_obj = serde_json::from_slice::<serde_json::Value>(bytes).ok();
+    let is_legacy_without_setup = raw_obj
+        .as_ref()
+        .and_then(|v| v.as_object())
+        .is_some_and(|obj| !obj.contains_key("setup_completed"));
+    let mut config: Config = serde_json::from_slice(bytes).unwrap_or_default();
+    if is_legacy_without_setup {
+        config.setup_completed = true;
+        config.service_profile = "self_hosted".into();
+    }
+    normalize_config(&mut config);
+    config
+}
+
+/// 判断当前配置下是否生效本机直连加速：官方云端模式强制开启本机直连加速，严禁大文件与 SSH 经过官方服务器中转。
+fn effective_local_accelerate(config: &Config) -> bool {
+    if config.service_profile == "official" {
+        true
+    } else {
+        config.local_accelerate
+    }
+}
+
+/// 解析当前配置对应的远程连接候选地址：官方模式锁定 OFFICIAL_ENDPOINT，私有模式按 mode 返回内网/外网。
+fn resolve_remote_candidates(config: &Config) -> Vec<String> {
+    if config.service_profile == "official" {
+        return vec![OFFICIAL_ENDPOINT.to_owned()];
+    }
+    match config.mode.as_str() {
+        "lan" => vec![config.lan.clone()],
+        "wan" => vec![config.wan.clone()],
+        _ => vec![config.lan.clone(), config.wan.clone()],
+    }
+}
+
 /// 归一化配置：兼容旧版 `mode == "local"`，平滑转换为 `mode = "auto"` + `local_accelerate = true`。
 fn normalize_config(config: &mut Config) {
+    if !matches!(config.service_profile.as_str(), "official" | "self_hosted") {
+        config.service_profile = default_service_profile();
+    }
     if config.mode == "local" {
         config.mode = "auto".into();
         config.local_accelerate = true;
@@ -297,11 +355,10 @@ pub async fn start(
     let origin = format!("http://127.0.0.1:{port}");
     let secret = uuid::Uuid::new_v4().simple().to_string();
     let config_path = data.join("connection.json");
-    let mut config: Config = std::fs::read(&config_path)
+    let config: Config = std::fs::read(&config_path)
         .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .map(|bytes| load_config_from_bytes(&bytes))
         .unwrap_or_default();
-    normalize_config(&mut config);
     set_current_appearance(&config.theme, &config.glass);
     let (changes, _) = watch::channel(0);
     let state = Arc::new(Shared {
@@ -436,7 +493,7 @@ async fn handle(
     {
         return error(StatusCode::FORBIDDEN, "请求缺少来源校验标识");
     }
-    let mut response = if path.starts_with("/_desktop/") {
+    let mut response = if path.starts_with("/_desktop/") || path.starts_with("/api/_desktop/") {
         desktop(&state, request).await
     } else if path.starts_with("/api/")
         || path == "/healthz"
@@ -482,18 +539,27 @@ async fn handle(
 }
 
 async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
-    let path = request.uri().path().to_owned();
+    let raw_path = request.uri().path().to_owned();
+    let path = raw_path
+        .strip_prefix("/api")
+        .unwrap_or(raw_path.as_str())
+        .to_owned();
     if path == "/_desktop/status" && request.method() == "GET" {
         let target = state.target.read().await;
         let local_ready = state.local_upstream.read().await.is_some();
         let config = state.config.read().await.clone();
+        let effective_accel = effective_local_accelerate(&config);
         let plugin_snapshot = crate::plugins::snapshot(&state.app).await;
         return axum::Json(serde_json::json!({
             "native": true,
             "version": state.app.package_info().version.to_string(),
             "connected": target.is_some(),
             "localMode": false,
-            "localAccelerate": config.local_accelerate && local_ready,
+            "localAccelerate": effective_accel && local_ready,
+            "effectiveLocalAccelerate": effective_accel,
+            "setupCompleted": config.setup_completed,
+            "serviceProfile": config.service_profile,
+            "officialEndpoint": OFFICIAL_ENDPOINT,
             "origin": target.as_ref().map(|item| &item.origin),
             "config": config,
             "desktop": crate::desktop::snapshot(&state.app),
@@ -588,7 +654,12 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
         if action == "diagnose" {
             let config = state.config.read().await.clone();
             let mut results = Vec::new();
-            for (name, origin) in [("内网", config.lan), ("外网", config.wan)] {
+            let targets: Vec<(&str, String)> = if config.service_profile == "official" {
+                vec![("官方云端服务", OFFICIAL_ENDPOINT.to_owned())]
+            } else {
+                vec![("内网", config.lan.clone()), ("外网", config.wan.clone())]
+            };
+            for (name, origin) in targets {
                 let start = std::time::Instant::now();
                 let response = state
                     .client
@@ -684,43 +755,58 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
             Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "桌面操作未完成"),
         };
     }
-    if path == "/_desktop/connect" {
+    if path == "/_desktop/connect" || path == "/_desktop/config" {
         let _guard = state.connecting.lock().await;
         let bytes = match axum::body::to_bytes(request.into_body(), 8192).await {
             Ok(bytes) => bytes,
             Err(_) => return error(StatusCode::BAD_REQUEST, "连接配置过大"),
         };
+        let raw_val = serde_json::from_slice::<serde_json::Value>(&bytes).ok();
         let mut config: Config = match serde_json::from_slice(&bytes) {
             Ok(config) => config,
             Err(_) => return error(StatusCode::BAD_REQUEST, "连接配置格式无效"),
         };
-        if !matches!(config.mode.as_str(), "local" | "auto" | "lan" | "wan") {
+        if path == "/_desktop/config"
+            || raw_val
+                .as_ref()
+                .and_then(|v| v.as_object())
+                .is_some_and(|obj| obj.get("setup_completed").and_then(|v| v.as_bool()) == Some(true))
+        {
+            config.setup_completed = true;
+        }
+        if !config.setup_completed {
+            return error(StatusCode::CONFLICT, "请先选择服务模式并完成首次启动引导");
+        }
+        if !matches!(config.service_profile.as_str(), "official" | "self_hosted") {
+            return error(StatusCode::BAD_REQUEST, "请选择有效的服务模式");
+        }
+        if config.service_profile == "self_hosted"
+            && !matches!(config.mode.as_str(), "local" | "auto" | "lan" | "wan")
+        {
             return error(StatusCode::BAD_REQUEST, "请选择连接方式");
         }
         normalize_config(&mut config);
-        // 保存前校验全部非空地址，探测不携带任何登录凭据。
-        for value in [&config.lan, &config.wan] {
-            if !value.trim().is_empty() {
-                if let Err(message) = checked_origin(value) {
-                    return error(StatusCode::BAD_REQUEST, message);
+        // 私有自托管模式保存前校验全部非空地址，探测不携带任何登录凭据。
+        if config.service_profile == "self_hosted" {
+            for value in [&config.lan, &config.wan] {
+                if !value.trim().is_empty() {
+                    if let Err(message) = checked_origin(value) {
+                        return error(StatusCode::BAD_REQUEST, message);
+                    }
                 }
             }
         }
         // 远程工作台始终作为主目标，所有协作、文档、权限、审批、AI 与历史账本留在远程。
-        let candidates = match config.mode.as_str() {
-            "lan" => vec![&config.lan],
-            "wan" => vec![&config.wan],
-            _ => vec![&config.lan, &config.wan],
-        };
+        let candidates = resolve_remote_candidates(&config);
         let mut selected = None;
-        for value in candidates {
+        for value in &candidates {
             let Ok(origin) = checked_origin(value) else {
                 continue;
             };
             let health = state
                 .client
                 .get(format!("{origin}/healthz"))
-                .timeout(Duration::from_millis(1800))
+                .timeout(Duration::from_millis(3000))
                 .send()
                 .await;
             if let Ok(response) = health {
@@ -730,7 +816,7 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
                             let page = state
                                 .client
                                 .get(format!("{origin}/"))
-                                .timeout(Duration::from_millis(1800))
+                                .timeout(Duration::from_millis(3000))
                                 .send()
                                 .await;
                             if let Ok(page) = page {
@@ -752,13 +838,16 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
             }
         }
         let Some(origin) = selected else {
-            return error(
-                StatusCode::BAD_GATEWAY,
-                "内外网均未连接成功，请检查网络、VPN 或服务器状态",
-            );
+            let msg = if config.service_profile == "official" {
+                "暂时无法连接官方云端服务，请检查网络后重试，或切换为私有自托管部署"
+            } else {
+                "内外网均未连接成功，请检查网络、VPN 或服务器状态"
+            };
+            return error(StatusCode::BAD_GATEWAY, msg);
         };
-        // 按需启动/复用或停止本机 Sidecar 加速引擎。
-        let next_local_upstream = if config.local_accelerate {
+        // 按需启动/复用或停止本机 Sidecar 加速引擎；官方云端模式强制启用本机直连加速。
+        let effective_accel = effective_local_accelerate(&config);
+        let next_local_upstream = if effective_accel {
             let mut engine_guard = state.local_engine.lock().await;
             let need_start = match engine_guard.as_mut() {
                 Some(engine) => !engine.is_alive(),
@@ -831,7 +920,11 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
         let mut response = axum::Json(serde_json::json!({
             "origin": origin,
             "localMode": false,
-            "localAccelerate": local_accelerate_active
+            "localAccelerate": local_accelerate_active,
+            "effectiveLocalAccelerate": effective_accel,
+            "setupCompleted": true,
+            "serviceProfile": state.config.read().await.service_profile,
+            "officialEndpoint": OFFICIAL_ENDPOINT
         }))
         .into_response();
         // 仅当远程工作台地址发生变化时清除旧业务会话；开关本机直连加速保持远程登录态。
@@ -1146,7 +1239,8 @@ async fn proxy(
         .unwrap_or_else(|| "/".to_owned());
 
     let local_upstream = state.local_upstream.read().await.clone();
-    let local_accelerate = state.config.read().await.local_accelerate && local_upstream.is_some();
+    let local_accelerate =
+        effective_local_accelerate(&*state.config.read().await) && local_upstream.is_some();
     let mut route = decide_route(&method_str, &path, local_accelerate);
 
     if route == RouteTarget::LocalTaskPrefer {
@@ -1559,35 +1653,53 @@ mod csp_tests {
     }
 
     #[test]
-    fn default_config_uses_remote_auto_and_migrates_legacy_local_mode() {
+    fn default_config_requires_setup_and_official_forces_local_accelerate() {
         let cfg = Config::default();
+        assert_eq!(cfg.service_profile, "official");
+        assert!(!cfg.setup_completed, "新安装默认应等待首次启动引导");
         assert_eq!(cfg.mode, DEFAULT_MODE);
-        assert!(!cfg.local_accelerate, "默认应关闭本机直连加速");
-        if option_env!("OPSDECK_DEFAULT_MODE").is_none() {
-            assert_eq!(cfg.mode, "auto");
-        }
-        let encoded = serde_json::to_string(&cfg).expect("配置应可序列化");
-        let decoded: Config = serde_json::from_str(&encoded).expect("配置应可反序列化");
-        assert_eq!(decoded.mode, cfg.mode);
-        assert_eq!(decoded.local_accelerate, cfg.local_accelerate);
+        assert!(!cfg.local_accelerate);
+        assert!(
+            effective_local_accelerate(&cfg),
+            "官方云端模式必须强制开启本机直连加速"
+        );
+        assert_eq!(
+            resolve_remote_candidates(&cfg),
+            vec![OFFICIAL_ENDPOINT.to_owned()],
+            "官方云端模式必须锁定官方远程地址"
+        );
 
-        // 兼容老版本无 local_accelerate 字段的远程配置
-        let mut legacy_remote: Config = serde_json::from_str(
-            r#"{"mode":"auto","lan":"http://10.0.0.10:18092","wan":"http://203.0.113.10:8888","theme":"dark","glass":"full"}"#,
-        )
-        .expect("老远程配置应可兼容解析");
-        normalize_config(&mut legacy_remote);
+        let encoded = serde_json::to_string(&cfg).expect("配置应可序列化");
+        let decoded = load_config_from_bytes(encoded.as_bytes());
+        assert_eq!(decoded.service_profile, "official");
+        assert!(!decoded.setup_completed);
+
+        // 老版本无 setup_completed 字段的远程配置：无感迁移为 self_hosted + setup_completed = true
+        let legacy_remote = load_config_from_bytes(
+            br#"{"mode":"auto","lan":"http://10.0.0.10:18092","wan":"http://203.0.113.10:8888","theme":"dark","glass":"full"}"#,
+        );
+        assert!(legacy_remote.setup_completed, "老版本用户不应弹首次引导");
+        assert_eq!(legacy_remote.service_profile, "self_hosted");
         assert_eq!(legacy_remote.mode, "auto");
         assert!(!legacy_remote.local_accelerate);
+        assert!(!effective_local_accelerate(&legacy_remote));
+        assert_eq!(
+            resolve_remote_candidates(&legacy_remote),
+            vec![
+                "http://10.0.0.10:18092".to_owned(),
+                "http://203.0.113.10:8888".to_owned()
+            ]
+        );
 
-        // 兼容旧版 mode == "local" 配置：自动归一化为 mode = "auto" 且 local_accelerate = true
-        let mut legacy_local: Config = serde_json::from_str(
-            r#"{"mode":"local","lan":"http://10.0.0.10:18092","wan":"http://203.0.113.10:8888","theme":"dark","glass":"full"}"#,
-        )
-        .expect("旧版 local 配置应可兼容解析");
-        normalize_config(&mut legacy_local);
+        // 老版本 mode == "local" 配置：无感迁移为 self_hosted + auto + local_accelerate = true
+        let legacy_local = load_config_from_bytes(
+            br#"{"mode":"local","lan":"http://10.0.0.10:18092","wan":"http://203.0.113.10:8888","theme":"dark","glass":"full"}"#,
+        );
+        assert!(legacy_local.setup_completed);
+        assert_eq!(legacy_local.service_profile, "self_hosted");
         assert_eq!(legacy_local.mode, "auto");
         assert!(legacy_local.local_accelerate);
+        assert!(effective_local_accelerate(&legacy_local));
     }
 
     #[test]

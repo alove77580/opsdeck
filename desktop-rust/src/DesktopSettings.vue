@@ -8,9 +8,10 @@ import { isBackgroundInactive, onBackgroundActivityChange } from './backgroundAc
 
 const props = defineProps<{
   preferences: DesktopPreferences
-  config: { theme: string; glass: string; mode: string; local_accelerate: boolean }
+  config: { service_profile: string; setup_completed?: boolean; theme: string; glass: string; mode: string; local_accelerate: boolean; lan: string; wan: string }
   native: boolean
   origin: string
+  officialEndpoint?: string
   connected: boolean
   localMode?: boolean
   localAccelerate?: boolean
@@ -726,31 +727,63 @@ onUnmounted(() => {
           <!-- 连接 -->
           <section class="settings-continuous-section" data-settings-section="connection">
             <div class="settings-section-heading first">
-              <h3>远程工作台与本机加速</h3>
+              <h3>服务模式与连接</h3>
               <button class="desktop-secondary" :disabled="busy" @click="inspect('diagnose')">诊断远程通道</button>
             </div>
-            <p class="settings-origin">
+            <label class="settings-row">
+              <span>
+                <strong>服务模式</strong>
+                <small>随时在官方云端服务与私有自托管部署间切换，应用后自动重连。</small>
+              </span>
+              <select v-model="config.service_profile" :disabled="pending">
+                <option value="official">官方云端服务（推荐）</option>
+                <option value="self_hosted">私有 / 自托管部署</option>
+              </select>
+            </label>
+            <p v-if="config.service_profile === 'official'" class="settings-origin">
+              官方云端入口：{{ officialEndpoint || '官方云端端点' }} · 已自动启用本机直连加速（JAR/ZIP 大文件与 SSH 密码不经官方服务器中转）。
+            </p>
+            <p v-else class="settings-origin">
               远程工作台始终作为主连接，与团队共享文档、项目协作、审批、通知、AI 对话记忆与统一发布历史；开启本机直连加速不会丢失任何远程数据。
             </p>
             <p class="settings-origin">
               {{ connected
-                ? (localAccelerate ? '当前状态 · 远程工作台已连接（本机直连加速已开启）' : '当前状态 · 远程工作台已连接')
+                ? (config.service_profile === 'official'
+                    ? '当前状态 · 官方云端 + 本机加速已连接'
+                    : (localAccelerate ? '当前状态 · 远程工作台已连接（本机直连加速已开启）' : '当前状态 · 远程工作台已连接'))
                 : '当前状态 · 等待连接远程工作台' }}
             </p>
-            <label class="settings-row">
-              <span><strong>连接方式</strong><small>默认自动优先内网通道，内网不可达时自动切换外网；切换远程地址会刷新工作区。</small></span>
-              <select v-model="config.mode" :disabled="pending">
-                <option value="auto">自动（内网优先）</option>
-                <option value="lan">仅内网</option>
-                <option value="wan">仅外网</option>
-              </select>
-            </label>
-            <label class="settings-row">
+            <template v-if="config.service_profile !== 'official'">
+              <label class="settings-row">
+                <span><strong>内网地址</strong><small>局域网或 VPN 直连地址。</small></span>
+                <input v-model="config.lan" type="url" placeholder="http://192.168.1.10:8088" :disabled="pending">
+              </label>
+              <label class="settings-row">
+                <span><strong>外网地址</strong><small>公网域名或端口映射地址。</small></span>
+                <input v-model="config.wan" type="url" placeholder="https://ops.example.com" :disabled="pending">
+              </label>
+              <label class="settings-row">
+                <span><strong>连接方式</strong><small>默认自动优先内网通道，内网不可达时自动切换外网；切换远程地址会刷新工作区。</small></span>
+                <select v-model="config.mode" :disabled="pending">
+                  <option value="auto">自动（内网优先）</option>
+                  <option value="lan">仅内网</option>
+                  <option value="wan">仅外网</option>
+                </select>
+              </label>
+              <label class="settings-row">
+                <span>
+                  <strong>本机直连加速</strong>
+                  <small>文档、协作、历史记录保留在远程工作台，仅将大文件直读发布、SSH、日志与环境探测切换为本机直连。</small>
+                </span>
+                <input v-model="config.local_accelerate" type="checkbox" :disabled="pending">
+              </label>
+            </template>
+            <label v-else class="settings-row">
               <span>
-                <strong>本机直连加速</strong>
-                <small>文档、协作、历史记录保留在远程工作台，仅将大文件直读发布、SSH、日志与环境探测切换为本机直连。</small>
+                <strong>本机直连加速（官方云端强制开启）</strong>
+                <small>官方云端模式始终启用本机直连，确保大文件与 SSH 凭据 100% 留在本机直连目标服务器。</small>
               </span>
-              <input v-model="config.local_accelerate" type="checkbox" :disabled="pending">
+              <input type="checkbox" checked disabled>
             </label>
             <div class="settings-diagnostics">
               <article v-for="item in diagnostics" :key="item.name" :class="{ online: item.online }">

@@ -64,6 +64,8 @@ type App struct {
 	externalSender       func(ctx context.Context, channel NotificationChannel, title, body string, data map[string]any) error
 	remoteSyncState      map[string]remoteSyncBackoff                                                                  // 远端离线定时任务同步退避状态，由 a.mu 保护
 	remoteScheduleRunner func(ctx context.Context, s Server, action string, req map[string]any) (remoteScheduleResult, error) // 远端调度脚本调用钩子，默认走 SSH，测试可替换
+	commercial           *commercialState                                                                              // 云端模式邮箱验证码、限流与签名密钥缓存
+	emailSender          func(cfg resolvedSMTP, to, subject, body string) error                                        // 邮件发送钩子，默认走真实 SMTP，测试可替换
 }
 
 func New(dir, webDir string) (*App, error) {
@@ -76,7 +78,7 @@ func New(dir, webDir string) (*App, error) {
 		return nil, err
 	}
 	a := &App{backupBusy: map[string]bool{}, store: s, sessions: map[string]session{}, attempts: map[string]attempt{}, trustedProxies: proxies, webDir: webDir, secure: os.Getenv("AUTOSHIP_SECURE_COOKIE") == "true", localToken: os.Getenv("AUTOSHIP_LOCAL_TOKEN"),
-		now: func() time.Time { return time.Now().UTC() }, schedulerWake: make(chan struct{}, 1)}
+		now: func() time.Time { return time.Now().UTC() }, schedulerWake: make(chan struct{}, 1), commercial: newCommercialState(), emailSender: sendSMTPEmail}
 	a.externalSender = a.sendNotification
 	// 协作数据库迁移、预置角色与旧账号导入必须在接收请求前完成；任一失败拒绝启动，不能降级成全部放行。
 	if a.collab, err = openCollabDB(dir); err != nil {
@@ -198,6 +200,9 @@ func (a *App) user(r *http.Request) (User, bool) {
 	ok = false
 	for _, account := range a.store.state.Users {
 		if account.ID == s.User.ID {
+			if account.Disabled {
+				break
+			}
 			// 密码重置后旧会话立即失效，即使撤销会话时写盘失败、重启后恢复了旧记录。
 			if s.PasswordMark != "" && passwordMark(account.PasswordHash) != s.PasswordMark {
 				break
@@ -227,6 +232,7 @@ func (a *App) newHandler() http.Handler {
 	a.RegisterChangelog(m)
 	a.registerDatabase(m)
 	a.registerCollaboration(m)
+	a.registerCommercial(m)
 	rt("GET /api/my-notifications", "", a.listMyNotifications)
 	rt("POST /api/my-notifications", "", a.updateMyNotifications)
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
@@ -259,7 +265,16 @@ func (a *App) newHandler() http.Handler {
 			failErr(w, err)
 			return
 		}
-		payload := map[string]any{"id": u.ID, "username": u.Username, "name": u.Name, "permissionVersion": a.permissionVersion(r, u.ID, z)}
+		payload := map[string]any{
+			"id":                u.ID,
+			"username":          u.Username,
+			"name":              u.Name,
+			"email":             u.Email,
+			"role":              u.Role,
+			"isSuper":           z.Super || u.Role == "admin",
+			"cloudMode":         isCloudMode(),
+			"permissionVersion": a.permissionVersion(r, u.ID, z),
+		}
 		if a.hasValidLocalToken(r) {
 			payload["localMode"] = true
 		}
@@ -369,8 +384,9 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	}
 	a.store.mu.Lock()
 	var u User
+	loginKey := strings.TrimSpace(in.Username)
 	for _, x := range a.store.state.Users {
-		if x.Username == in.Username {
+		if x.Username == loginKey || (x.Email != "" && strings.EqualFold(x.Email, loginKey)) {
 			u = x
 			break
 		}
@@ -380,6 +396,10 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	useRemembered := in.UseRemembered && in.Password == "" && rememberedOK && remembered.User.ID == u.ID && remembered.PasswordMark == passwordMark(u.PasswordHash)
 	if u.ID == "" || (!useRemembered && (in.UseRemembered || bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(in.Password)) != nil)) {
 		fail(w, 401, "用户名或密码错误")
+		return
+	}
+	if u.Disabled {
+		fail(w, 403, "账号已被禁用，请联系管理员")
 		return
 	}
 	if a.accountState(r.Context(), u.ID) != "active" {
@@ -789,6 +809,10 @@ func uploadSizeLimit() int64 {
 
 func (a *App) upload(w http.ResponseWriter, r *http.Request) {
 	if _, ok := a.require(w, r, ""); !ok {
+		return
+	}
+	if isCloudMode() && !a.isLocalMode() {
+		fail(w, 403, "官方云端服务不中转大文件，请在云舵桌面端使用本机直连发布")
 		return
 	}
 	limit := uploadSizeLimit()

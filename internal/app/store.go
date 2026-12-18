@@ -265,6 +265,29 @@ func (s *Store) decrypt(v string) (Credentials, error) {
 	err = json.Unmarshal(data, &c)
 	return c, err
 }
+
+// encryptString 使用主密钥 AES-GCM 加密敏感字符串（例如 SMTP 密码），AAD 绑定用途防止跨字段替换。
+func (s *Store) encryptString(purpose, plain string) (string, error) {
+	nonce := make([]byte, s.aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(s.aead.Seal(nonce, nonce, []byte(plain), []byte(purpose))), nil
+}
+
+// decryptString 解密 encryptString 生成的密文。
+func (s *Store) decryptString(purpose, cipherText string) (string, error) {
+	raw, err := base64.StdEncoding.DecodeString(cipherText)
+	if err != nil || len(raw) < s.aead.NonceSize() {
+		return "", errors.New("加密配置数据无效")
+	}
+	n := s.aead.NonceSize()
+	plain, err := s.aead.Open(nil, raw[:n], raw[n:], []byte(purpose))
+	if err != nil {
+		return "", errors.New("加密配置解密失败")
+	}
+	return string(plain), nil
+}
 func (s *Store) server(id string) (Server, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

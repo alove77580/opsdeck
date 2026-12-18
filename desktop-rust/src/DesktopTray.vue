@@ -25,9 +25,12 @@ const pluginUpdatesCount = computed(() =>
 const versionText = computed(() => state.value?.desktop?.version || '0.1.0')
 const connected = computed(() => Boolean(state.value?.connected))
 const routeMode = computed(() => state.value?.config?.mode || 'auto')
-const localAccelerate = computed(() => Boolean(state.value?.localAccelerate ?? state.value?.config?.local_accelerate))
+const serviceProfile = computed(() => state.value?.serviceProfile || state.value?.config?.service_profile || 'self_hosted')
+const isOfficialProfile = computed(() => serviceProfile.value === 'official')
+const localAccelerate = computed(() => Boolean(state.value?.localAccelerate ?? state.value?.effectiveLocalAccelerate ?? state.value?.config?.local_accelerate))
 const routeLabel = computed(() => {
   if (!connected.value) return '等待连接服务'
+  if (isOfficialProfile.value) return '官方云端 + 本机加速'
   const base = state.value?.origin && state.value?.origin === state.value?.config?.lan ? '远程 · 内网' : '远程 · 外网'
   return localAccelerate.value ? `${base} + 本机加速` : base
 })
@@ -226,13 +229,13 @@ onUnmounted(() => {
         <i class="account-switch" :class="{ on: state?.desktop?.preferences?.quietEnabled }"></i>
       </button>
 
-      <button class="tray-quiet-row" :disabled="pending" @click="run('local-accelerate')">
+      <button class="tray-quiet-row" :disabled="pending || isOfficialProfile" :title="isOfficialProfile ? '官方云端模式自动锁定开启本机直连加速' : '切换本机直连加速'" @click="run('local-accelerate')">
         <span class="tray-item-icon" data-tone="emerald"><Icon name="activity" :size="14" /></span>
-        <span class="tray-item-label">本机直连加速</span>
+        <span class="tray-item-label">{{ isOfficialProfile ? '本机直连加速（官方锁定）' : '本机直连加速' }}</span>
         <i class="account-switch" :class="{ on: localAccelerate }"></i>
       </button>
 
-      <div class="tray-route-block">
+      <div v-if="!isOfficialProfile" class="tray-route-block">
         <span class="tray-route-caption">连接方式</span>
         <div class="desktop-tray-routes" role="group" aria-label="连接方式">
           <button

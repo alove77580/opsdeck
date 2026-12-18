@@ -5,6 +5,9 @@
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import Icon from './Icon.vue'
 import LandingPipelineStage from './LandingPipelineStage.vue'
+import CloudAuthModal from './CloudAuthModal.vue'
+import AccountConsoleModal from './AccountConsoleModal.vue'
+import CommercialAdminModal from './CommercialAdminModal.vue'
 import { desktopEnvironment } from './desktopDownload.mjs'
 import { loadDesktopDownloads, type DesktopDownloadItem as DownloadItem } from './desktopDownloads'
 import { themeWaveTransition } from './uiEffects'
@@ -54,6 +57,65 @@ const pluginsError = ref('')
 const pluginChannel = ref<'stable' | 'beta'>('stable')
 const pluginQuery = ref('')
 const activePlugin = ref<PublicPluginItem | null>(null)
+
+// 云端账号与商业化状态
+const cloudInfo = ref<{ cloudMode: boolean; registrationEnabled: boolean; smtpConfigured: boolean }>({
+  cloudMode: false,
+  registrationEnabled: false,
+  smtpConfigured: false
+})
+const currentUser = ref<{ id: string; username: string; name?: string; email?: string; isSuper?: boolean; role?: string } | null>(null)
+const currentPlan = ref('free')
+const authModalOpen = ref(false)
+const authModalMode = ref<'login' | 'register' | 'reset'>('login')
+const consoleModalOpen = ref(false)
+const adminModalOpen = ref(false)
+
+const planBadgeText = computed(() => {
+  const map: Record<string, string> = { free: 'Free', pro: 'Pro', team: 'Team', enterprise: 'Enterprise' }
+  return map[currentPlan.value] || currentPlan.value.toUpperCase()
+})
+
+function openAuthModal(mode: 'login' | 'register' | 'reset') {
+  authModalMode.value = mode
+  authModalOpen.value = true
+}
+
+async function loadCloudAndAccount() {
+  try {
+    const res = await fetch('/api/cloud/public-info', { cache: 'no-store' })
+    if (res.ok) {
+      const data = await res.json()
+      cloudInfo.value = {
+        cloudMode: Boolean(data.cloudMode),
+        registrationEnabled: Boolean(data.registrationEnabled),
+        smtpConfigured: Boolean(data.smtpConfigured)
+      }
+    }
+  } catch { /* 静默忽略公开信息加载失败 */ }
+  try {
+    const meRes = await fetch('/api/me', { cache: 'no-store' })
+    if (!meRes.ok) {
+      currentUser.value = null
+      currentPlan.value = 'free'
+      return
+    }
+    currentUser.value = await meRes.json()
+    const subRes = await fetch('/api/account/subscription', { cache: 'no-store' })
+    if (subRes.ok) {
+      const subData = await subRes.json()
+      currentPlan.value = subData?.subscription?.plan || 'free'
+    }
+  } catch {
+    currentUser.value = null
+  }
+}
+
+async function handleAuthSuccess(payload: { mode: 'login' | 'register' | 'reset' }) {
+  if (payload.mode === 'login' || payload.mode === 'register') {
+    await loadCloudAndAccount()
+  }
+}
 
 const preferredPlatform = computed<'windows' | 'mac'>(() => (env.platform === 'mac' ? 'mac' : 'windows'))
 const primaryDownload = computed(() =>
@@ -197,6 +259,7 @@ onMounted(() => {
   window.addEventListener('hashchange', syncTabFromHash)
   void loadDownloads()
   void loadPlugins()
+  void loadCloudAndAccount()
 })
 
 onUnmounted(() => {
@@ -242,10 +305,29 @@ onUnmounted(() => {
         >
           <Icon :name="theme === 'dark' ? 'sun' : 'moon'" :size="15" />
         </button>
-        <a href="/web" class="yd-nav-cta" @click.prevent="emit('enterWeb')">
-          <span>进入网页版</span>
-          <Icon name="arrow" :size="13" />
-        </a>
+        <template v-if="currentUser">
+          <button type="button" class="yd-nav-user" @click="consoleModalOpen = true">
+            <span>{{ currentUser.name || currentUser.username }}</span>
+            <em class="yd-plan-tag" :data-plan="currentPlan">{{ planBadgeText }}</em>
+          </button>
+          <button type="button" class="yd-nav-tab" @click="consoleModalOpen = true">个人控制台</button>
+          <button v-if="currentUser.isSuper || currentUser.role === 'admin'" type="button" class="yd-nav-tab yd-nav-admin" @click="adminModalOpen = true">商业后台</button>
+          <a href="/web" class="yd-nav-cta" @click.prevent="emit('enterWeb')">
+            <span>进入工作台</span>
+            <Icon name="arrow" :size="13" />
+          </a>
+        </template>
+        <template v-else>
+          <button type="button" class="yd-nav-tab" @click="openAuthModal('login')">登录</button>
+          <button v-if="cloudInfo.registrationEnabled" type="button" class="yd-nav-cta" @click="openAuthModal('register')">
+            <span>免费注册</span>
+            <Icon name="arrow" :size="13" />
+          </button>
+          <a v-else href="/web" class="yd-nav-cta" @click.prevent="emit('enterWeb')">
+            <span>进入网页版</span>
+            <Icon name="arrow" :size="13" />
+          </a>
+        </template>
       </nav>
     </header>
 
@@ -542,6 +624,24 @@ onUnmounted(() => {
         </footer>
       </section>
     </div>
+
+    <CloudAuthModal
+      :open="authModalOpen"
+      :initial-mode="authModalMode"
+      :registration-enabled="cloudInfo.registrationEnabled"
+      :smtp-configured="cloudInfo.smtpConfigured"
+      @close="authModalOpen = false"
+      @success="handleAuthSuccess"
+    />
+    <AccountConsoleModal
+      :open="consoleModalOpen"
+      @close="consoleModalOpen = false"
+      @updated="plan => currentPlan = plan"
+    />
+    <CommercialAdminModal
+      :open="adminModalOpen"
+      @close="adminModalOpen = false"
+    />
   </div>
 </template>
 
@@ -1352,6 +1452,33 @@ onUnmounted(() => {
 .yd-modal-hint {
   font-size: 12.5px;
   color: var(--muted);
+}
+.yd-nav-user {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.yd-plan-tag {
+  font-style: normal;
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(59, 130, 246, 0.22);
+  color: #93c5fd;
+}
+.yd-plan-tag[data-plan="pro"] { background: rgba(16, 185, 129, 0.22); color: #6ee7b7; }
+.yd-plan-tag[data-plan="team"] { background: rgba(139, 92, 246, 0.24); color: #c4b5fd; }
+.yd-plan-tag[data-plan="enterprise"] { background: rgba(245, 158, 11, 0.24); color: #fcd34d; }
+.yd-nav-admin {
+  color: #fbbf24 !important;
 }
 
 @media (max-width: 900px) {

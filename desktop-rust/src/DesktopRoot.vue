@@ -130,9 +130,12 @@ function handleDocumentPointerDown(event: PointerEvent) {
   }
 }
 watch(business, value => { if (value && pendingBusinessAction.value) { const action = pendingBusinessAction.value; pendingBusinessAction.value = ''; void runAction(action) } })
-const config = reactive({ mode: 'auto', local_accelerate: false, lan: '', wan: '', theme: 'dark', glass: 'full' })
+const config = reactive({ service_profile: 'official', setup_completed: false, mode: 'auto', local_accelerate: false, lan: '', wan: '', theme: 'dark', glass: 'full' })
+const setupCompleted = ref(true)
+const officialEndpoint = ref('')
 const preferences = reactive({ ...defaultDesktopPreferences })
 const connectionLabel = computed(() => {
+  if (config.service_profile === 'official') return '官方云端 + 本机加速'
   const base = origin.value === config.lan ? '远程 · 内网' : '远程 · 外网'
   return localAccelerate.value ? `${base} + 本机加速` : base
 })
@@ -176,18 +179,32 @@ async function toggleTheme(event?: MouseEvent) {
 }
 function scheduleRetry() {
   clearTimeout(retryTimer)
-  if (!disposed && native.value && !connected.value) retryTimer = setTimeout(() => { if (settings.value) scheduleRetry(); else void connect() }, 15000)
+  if (!disposed && native.value && !connected.value && setupCompleted.value) retryTimer = setTimeout(() => { if (settings.value) scheduleRetry(); else void connect() }, 15000)
+}
+async function completeSetup() {
+  config.setup_completed = true
+  setupCompleted.value = true
+  await connect(false)
+  if (!connected.value && failure.value) {
+    setupCompleted.value = false
+  }
 }
 async function connect(manual = false) {
   if (!native.value || pending.value || disposed) return
+  if (!config.setup_completed && !manual) return
   const prevOrigin = origin.value
   const prevAccelerate = localAccelerate.value
   if (manual && connected.value && !await desktopConfirm('应用连接设置可能会刷新工作区或重连终端，确定继续？')) return
   if (manual && unsafe()) { failure.value = '请先完成当前操作或保存编辑内容，再调整连接设置。'; return }
   clearTimeout(retryTimer); const wasConnected = connected.value; pending.value = true; failure.value = ''
   try {
-    const result = await desktop<{ origin: string; localMode?: boolean; localAccelerate?: boolean }>('connect', { ...config })
+    const payload = { ...config, setup_completed: true }
+    const result = await desktop<{ origin: string; localMode?: boolean; localAccelerate?: boolean; setupCompleted?: boolean; serviceProfile?: string; officialEndpoint?: string }>('connect', payload)
     if (disposed) return
+    config.setup_completed = true
+    setupCompleted.value = true
+    if (result.serviceProfile) config.service_profile = result.serviceProfile
+    if (result.officialEndpoint) officialEndpoint.value = result.officialEndpoint
     origin.value = result.origin
     const nextAccel = Boolean(result.localAccelerate)
     syncLocalAccelerateFlag(nextAccel)
@@ -465,7 +482,7 @@ onMounted(async () => {
   try {
     const value = await desktop<any>('status')
     if (disposed) return
-    native.value = value.native; connected.value = value.connected; Object.assign(config, value.config); syncLocalAccelerateFlag(Boolean(value.localAccelerate)); origin.value = value.origin || ''; appVersion.value = value.version || value.desktop?.version || ''; Object.assign(preferences, value.desktop?.preferences); savedUpdateChannel = preferences.updateChannel; warning.value = value.desktop?.warning || ''
+    native.value = value.native; connected.value = value.connected; Object.assign(config, value.config); setupCompleted.value = value.setupCompleted !== false; officialEndpoint.value = value.officialEndpoint || ''; syncLocalAccelerateFlag(Boolean(value.localAccelerate)); origin.value = value.origin || ''; appVersion.value = value.version || value.desktop?.version || ''; Object.assign(preferences, value.desktop?.preferences); savedUpdateChannel = preferences.updateChannel; warning.value = value.desktop?.warning || ''
     if (value.desktop?.justUpdated?.version) {
       const updated = value.desktop.justUpdated
       notify.aurora('静默更新完成', {
@@ -501,7 +518,7 @@ onMounted(async () => {
     }
   }
   ready.value = true; appearance(); visibility()
-  if (native.value && !connected.value) void connect()
+  if (native.value && !connected.value && setupCompleted.value) void connect()
   if (native.value) {
     void refreshQuickPlugins()
     void pollNotifications(); noticeTimer = setInterval(() => { void pollNotifications() }, 15000)
@@ -517,10 +534,78 @@ onUnmounted(() => { disposed = true; disposeSpotlight?.(); clearTimeout(retryTim
     <div class="liquid-landscape" aria-hidden="true"><div class="landscape-orb orb-one"></div><div class="landscape-orb orb-two"></div><div class="landscape-orb orb-three"></div><div class="landscape-ridge"></div></div>
     <header class="desktop-titlebar"><div class="desktop-title" @pointerdown="event => { if (event.button === 0 && native) void windowAction('drag') }" @dblclick="windowAction('maximize')"><span class="desktop-app-mark"><Icon name="compass" :size="19" /></span><strong>云舵</strong><button type="button" class="desktop-version-pill" title="查看版本更新内容" @pointerdown.stop @dblclick.stop @click.stop="openUpdateNotes({ mode: 'history' })">v{{ appVersion || '0.2.27' }}</button></div><div class="desktop-title-actions"><button v-if="mandatoryUpdate" type="button" class="desktop-update-pill" @click="performMandatoryUpdate()"><span class="update-pill-dot"></span><span>新版本 v{{ mandatoryUpdate.version }} · 立即更新</span></button><div v-if="native" ref="pluginDockRef" class="desktop-plugin-dock" aria-label="快捷插件"><button type="button" class="plugin-dock-launcher" :class="{ active: pluginLauncherOpen }" :aria-expanded="pluginLauncherOpen" title="已安装插件快捷入口" @click="togglePluginLauncher()"><Icon name="grid" :size="14" /><span>插件</span><em v-if="enabledQuickPlugins.length" class="plugin-dock-count">{{ enabledQuickPlugins.length }}</em><Icon name="chevron-down" :size="12" /></button><div v-if="pluginLauncherOpen" class="plugin-launcher-popover" role="menu" aria-label="已安装插件列表"><div class="plugin-launcher-head"><strong>已安装插件</strong><button type="button" class="plugin-launcher-link" @click="pluginLauncherOpen = false; openSettings('plugins')">管理 / 市场</button></div><div v-if="quickPlugins.length" class="plugin-launcher-list"><div v-for="item in quickPlugins" :key="item.id" class="plugin-launcher-row" :class="{ disabled: !item.enabled }"><button type="button" class="plugin-launcher-main" role="menuitem" :title="item.enabled ? `打开 ${item.name}` : `启用并打开 ${item.name}`" @click="launchQuickPlugin(item)"><span class="plugin-launcher-icon"><Icon :name="item.icon" :size="15" /></span><span class="plugin-launcher-meta"><strong>{{ item.name }}</strong><small>{{ !item.enabled ? '已停用 · 点击启用并打开' : item.running ? (item.background ? '后台常驻中' : '运行中') : `v${item.version || '—'}` }}</small></span><span v-if="item.updateAvailable" class="plugin-launcher-badge">可更新</span></button><button v-if="item.enabled && item.settingsWindow" type="button" class="plugin-launcher-setting" :title="`${item.name}设置`" :aria-label="`${item.name}设置`" @click.stop="launchQuickPlugin(item, item.settingsWindow)"><Icon name="settings" :size="14" /></button></div></div><div v-else class="plugin-launcher-empty"><p>尚未安装任何插件</p><button type="button" class="desktop-primary plugin-launcher-empty-btn" @click="pluginLauncherOpen = false; openSettings('plugins')">前往插件市场安装</button></div></div></div><span v-if="native" class="desktop-connection" :class="{ online: connected, local: connected && localAccelerate }" :title="connected ? (localAccelerate ? '当前已连接远程工作台并开启本机直连加速（协作与历史留在远程）' : '当前为远程团队工作台模式') : '正在连接服务'"><i></i>{{ connected ? connectionLabel : pending ? '正在检测连接…' : '等待连接' }}</span><button class="title-icon desktop-settings-trigger" :aria-label="resolvedTheme === 'dark' ? '切换到浅色液态玻璃' : '切换到深色液态玻璃'" :title="resolvedTheme === 'dark' ? '切换到浅色液态玻璃' : '切换到深色液态玻璃'" @click="toggleTheme($event)"><Icon :name="resolvedTheme === 'dark' ? 'sun' : 'moon'" :size="18" /></button><button class="title-icon desktop-settings-trigger" aria-label="设置" title="设置" @click="openSettings()"><Icon name="settings" :size="20" /></button><template v-if="native"><span class="title-divider"></span><button class="title-icon" aria-label="最小化" @click="windowAction('minimize')">−</button><button class="title-icon" aria-label="最大化或还原" @click="windowAction('maximize')">□</button><button class="title-icon title-close" aria-label="关闭客户端" @click="windowAction('close')">×</button></template></div></header>
     <div v-if="ready && connected && businessMounted" class="rust-business"><BusinessApp ref="business" /></div>
-    <main v-else class="connection-state" :aria-busy="!ready || pending"><div class="connection-state-mark" :class="{ checking: !ready || pending }"><Icon :name="failure ? 'globe' : 'compass'" :size="32" /></div><h1>{{ connected ? '工作区已收起' : failure ? '暂时无法连接远程服务' : '正在连接远程服务…' }}</h1><template v-if="connected"><p>后台消息仍在同步，打开工作区后继续使用。</p><button class="desktop-secondary" @click="businessMounted = true">打开工作区</button></template><template v-else><p v-if="failure" role="alert">{{ failure }}</p><p v-else>正在自动检测远程工作台内外网通道</p><template v-if="failure"><div class="settings-button-row"><button class="desktop-primary" :disabled="pending" @click="connect()">重试连接</button><button class="desktop-secondary" :disabled="pending" @click="openSettings('connection')">连接设置</button></div><small>也可在右上角设置中检查内外网地址与本机直连加速配置</small></template></template></main>
+    <main v-else-if="ready && native && !setupCompleted" class="connection-state onboarding-stage">
+      <div class="onboarding-card">
+        <div class="onboarding-head">
+          <div class="connection-state-mark"><Icon name="compass" :size="30" /></div>
+          <h1>欢迎使用云舵 OpsDeck · 选择服务模式</h1>
+          <p>你可以随时在右上角「设置 → 连接」中切换官方云端服务与私有自托管部署。</p>
+        </div>
+        <div class="onboarding-grid">
+          <button
+            type="button"
+            class="onboarding-option"
+            :class="{ selected: config.service_profile === 'official' }"
+            @click="config.service_profile = 'official'; failure = ''"
+          >
+            <div class="onboarding-option-top">
+              <span class="onboarding-icon"><Icon name="sparkles" :size="18" /></span>
+              <strong>官方云端服务</strong>
+              <span class="onboarding-badge">推荐</span>
+            </div>
+            <p>无需自建后端，开箱即用。自动启用本机极速直连，JAR/ZIP 大文件与 SSH 密码绝不经过官方服务器。</p>
+            <small class="onboarding-endpoint">服务入口：{{ officialEndpoint || '官方云端端点' }}</small>
+          </button>
+          <button
+            type="button"
+            class="onboarding-option"
+            :class="{ selected: config.service_profile === 'self_hosted' }"
+            @click="config.service_profile = 'self_hosted'; failure = ''"
+          >
+            <div class="onboarding-option-top">
+              <span class="onboarding-icon"><Icon name="server" :size="18" /></span>
+              <strong>私有 / 自托管部署</strong>
+            </div>
+            <p>适合公司内网或团队自建后端，支持内网/外网自动切换，并可按需开启本机直连加速。</p>
+            <small class="onboarding-endpoint">自定义内网与外网服务地址</small>
+          </button>
+        </div>
+        <div v-if="config.service_profile === 'self_hosted'" class="onboarding-selfhosted-form">
+          <label class="onboarding-field">
+            <span>内网地址</span>
+            <input v-model="config.lan" type="url" placeholder="例如 http://192.168.1.10:8088" :disabled="pending">
+          </label>
+          <label class="onboarding-field">
+            <span>外网地址</span>
+            <input v-model="config.wan" type="url" placeholder="例如 https://ops.example.com" :disabled="pending">
+          </label>
+          <div class="onboarding-row">
+            <label class="onboarding-field">
+              <span>连接通道</span>
+              <select v-model="config.mode" :disabled="pending">
+                <option value="auto">自动（内网优先）</option>
+                <option value="lan">仅内网</option>
+                <option value="wan">仅外网</option>
+              </select>
+            </label>
+            <label class="onboarding-check">
+              <input v-model="config.local_accelerate" type="checkbox" :disabled="pending">
+              <span>开启本机直连加速（大文件/SSH 走本机直连）</span>
+            </label>
+          </div>
+        </div>
+        <p v-if="failure" class="onboarding-error" role="alert">{{ failure }}</p>
+        <div class="onboarding-actions">
+          <button type="button" class="desktop-primary" :disabled="pending" @click="completeSetup()">
+            {{ pending ? '正在连接服务…' : (config.service_profile === 'official' ? '连接官方云端并开始使用' : '连接私有服务并开始使用') }}
+          </button>
+        </div>
+      </div>
+    </main>
+    <main v-else class="connection-state" :aria-busy="!ready || pending"><div class="connection-state-mark" :class="{ checking: !ready || pending }"><Icon :name="failure ? 'globe' : 'compass'" :size="32" /></div><h1>{{ connected ? '工作区已收起' : failure ? '暂时无法连接远程服务' : '正在连接远程服务…' }}</h1><template v-if="connected"><p>后台消息仍在同步，打开工作区后继续使用。</p><button class="desktop-secondary" @click="businessMounted = true">打开工作区</button></template><template v-else><p v-if="failure" role="alert">{{ failure }}</p><p v-else>{{ config.service_profile === 'official' ? '正在连接官方云端服务并启动本机加速引擎' : '正在自动检测远程工作台内外网通道' }}</p><template v-if="failure"><div class="settings-button-row"><button class="desktop-primary" :disabled="pending" @click="connect()">重试连接</button><button class="desktop-secondary" :disabled="pending" @click="openSettings('connection')">连接设置</button></div><small>也可在右上角设置中切换官方云端服务或检查私有地址</small></template></template></main>
     <AuraNoticeHost offset-top="calc(var(--desktop-height, 42px) + 14px)" />
     <EdgeAuraFlash />
-    <DesktopSettings v-if="settings" :preferences="preferences" :config="config" :native="native" :origin="origin" :connected="connected" :local-mode="localMode" :local-accelerate="localAccelerate" :pending="pending" :failure="failure" :message="feedback" :warning="warning" :version="appVersion" :initial-page="settingsPage" :focus-nonce="settingsFocusNonce" @close="closeSettings" @save="saveSettings" @connect="connect(true)" @action="action => runAction(action)" @show-update-notes="openUpdateNotes" />
+    <DesktopSettings v-if="settings" :preferences="preferences" :config="config" :native="native" :origin="origin" :official-endpoint="officialEndpoint" :connected="connected" :local-mode="localMode" :local-accelerate="localAccelerate" :pending="pending" :failure="failure" :message="feedback" :warning="warning" :version="appVersion" :initial-page="settingsPage" :focus-nonce="settingsFocusNonce" @close="closeSettings" @save="saveSettings" @connect="connect(true)" @action="action => runAction(action)" @show-update-notes="openUpdateNotes" />
     <DesktopUpdateNotesModal
       v-if="mandatoryUpdateModalData"
       :data="mandatoryUpdateModalData"
