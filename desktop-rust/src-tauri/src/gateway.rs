@@ -348,8 +348,20 @@ struct Shared {
     pending_report_tasks: tokio::sync::Mutex<HashSet<String>>,
     changes: watch::Sender<u64>,
     client: reqwest::Client,
+    relay: crate::relay::RelayPool,
     connecting: tokio::sync::Mutex<()>,
     session: RwLock<Option<(u64, String)>>,
+}
+
+impl Shared {
+    async fn http_client_for(&self, origin: &str) -> (reqwest::Client, bool) {
+        if origin.trim_end_matches('/') == OFFICIAL_ENDPOINT.trim_end_matches('/') {
+            if let Some(relay_client) = self.relay.active_client().await {
+                return (relay_client, true);
+            }
+        }
+        (self.client.clone(), false)
+    }
 }
 
 pub struct Gateway {
@@ -391,6 +403,7 @@ pub async fn start(
             .connect_timeout(Duration::from_secs(8))
             .redirect(reqwest::redirect::Policy::none())
             .build()?,
+        relay: crate::relay::RelayPool::new(),
         connecting: tokio::sync::Mutex::new(()),
         session: RwLock::new(None),
     });
@@ -561,6 +574,11 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
         let config = state.config.read().await.clone();
         let effective_accel = effective_local_accelerate(&config);
         let plugin_snapshot = crate::plugins::snapshot(&state.app).await;
+        let active_relay = if config.service_profile == "official" {
+            state.relay.active_summary().await
+        } else {
+            None
+        };
         return axum::Json(serde_json::json!({
             "native": true,
             "version": state.app.package_info().version.to_string(),
@@ -571,6 +589,7 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
             "setupCompleted": config.setup_completed,
             "serviceProfile": config.service_profile,
             "officialEndpoint": OFFICIAL_ENDPOINT,
+            "activeRelay": active_relay,
             "origin": target.as_ref().map(|item| &item.origin),
             "config": config,
             "desktop": crate::desktop::snapshot(&state.app),
@@ -664,12 +683,21 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
         }
         if action == "diagnose" {
             let config = state.config.read().await.clone();
+            if config.service_profile == "official" {
+                let probes = state
+                    .relay
+                    .discover_and_select(&state.client, OFFICIAL_ENDPOINT, &state.data_dir)
+                    .await;
+                let active_relay = state.relay.active_summary().await;
+                return axum::Json(serde_json::json!({
+                    "results": probes,
+                    "activeRelay": active_relay
+                }))
+                .into_response();
+            }
             let mut results = Vec::new();
-            let targets: Vec<(&str, String)> = if config.service_profile == "official" {
-                vec![("官方云端服务", OFFICIAL_ENDPOINT.to_owned())]
-            } else {
-                vec![("内网", config.lan.clone()), ("外网", config.wan.clone())]
-            };
+            let targets: Vec<(&str, String)> =
+                vec![("内网", config.lan.clone()), ("外网", config.wan.clone())];
             for (name, origin) in targets {
                 let start = std::time::Instant::now();
                 let response = state
@@ -810,14 +838,22 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
             }
         }
         // 远程工作台始终作为主目标，所有协作、文档、权限、审批、AI 与历史账本留在远程。
+        if config.service_profile == "official" {
+            let _ = state
+                .relay
+                .discover_and_select(&state.client, OFFICIAL_ENDPOINT, &state.data_dir)
+                .await;
+        } else {
+            state.relay.clear_active().await;
+        }
         let candidates = resolve_remote_candidates(&config);
         let mut selected = None;
         for value in &candidates {
             let Ok(origin) = checked_origin(value) else {
                 continue;
             };
-            let health = state
-                .client
+            let (probe_client, _) = state.http_client_for(&origin).await;
+            let health = probe_client
                 .get(format!("{origin}/healthz"))
                 .timeout(Duration::from_millis(3000))
                 .send()
@@ -826,8 +862,7 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
                 if response.status().is_success() {
                     if let Ok(value) = response.json::<serde_json::Value>().await {
                         if value.get("status").and_then(|value| value.as_str()) == Some("ok") {
-                            let page = state
-                                .client
+                            let page = probe_client
                                 .get(format!("{origin}/"))
                                 .timeout(Duration::from_millis(3000))
                                 .send()
@@ -930,6 +965,11 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
         if origin_changed || previous.is_none() {
             state.changes.send_replace(generation);
         }
+        let active_relay = if state.config.read().await.service_profile == "official" {
+            state.relay.active_summary().await
+        } else {
+            None
+        };
         let mut response = axum::Json(serde_json::json!({
             "origin": origin,
             "localMode": false,
@@ -937,7 +977,8 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
             "effectiveLocalAccelerate": effective_accel,
             "setupCompleted": true,
             "serviceProfile": state.config.read().await.service_profile,
-            "officialEndpoint": OFFICIAL_ENDPOINT
+            "officialEndpoint": OFFICIAL_ENDPOINT,
+            "activeRelay": active_relay
         }))
         .into_response();
         // 仅当远程工作台地址发生变化时清除旧业务会话；开关本机直连加速保持远程登录态。
@@ -1398,18 +1439,35 @@ async fn proxy_inner(
                 upstream.headers_mut().insert(name, value.clone());
             }
         }
-        let remote = match tokio::time::timeout(
-            Duration::from_secs(10),
-            tokio_tungstenite::connect_async(upstream),
-        )
+        let relay_addr = if !use_local
+            && upstream_target.origin.trim_end_matches('/')
+                == OFFICIAL_ENDPOINT.trim_end_matches('/')
+        {
+            state.relay.active_addr().await
+        } else {
+            None
+        };
+        let remote = match tokio::time::timeout(Duration::from_secs(10), async {
+            if let Some(addr) = relay_addr {
+                let tcp = tokio::net::TcpStream::connect(addr)
+                    .await
+                    .map_err(|e| tokio_tungstenite::tungstenite::Error::Io(e))?;
+                tokio_tungstenite::client_async_tls_with_config(upstream, tcp, None, None).await
+            } else {
+                tokio_tungstenite::connect_async(upstream).await
+            }
+        })
         .await
         {
             Ok(Ok((remote, _))) => remote,
             _ => {
+                if relay_addr.is_some() {
+                    state.relay.clear_active().await;
+                }
                 return error(
                     StatusCode::BAD_GATEWAY,
                     "终端连接失败，请检查登录状态和服务连接",
-                )
+                );
             }
         };
         let mut changes = state.changes.subscribe();
@@ -1446,8 +1504,8 @@ async fn proxy_inner(
         Some(bytes) => reqwest::Body::from(bytes),
         None => reqwest::Body::wrap_stream(body.into_data_stream()),
     };
-    let response = state
-        .client
+    let (http_client, via_relay) = state.http_client_for(&upstream_target.origin).await;
+    let response = http_client
         .request(parts.method, address)
         .headers(headers)
         .body(req_body)
@@ -1458,7 +1516,13 @@ async fn proxy_inner(
     }
     let response = match response {
         Ok(response) => response,
-        Err(_) => return error(StatusCode::BAD_GATEWAY, "服务连接中断，请检查网络后重试"),
+        Err(_) => {
+            if via_relay {
+                // 中继异常时立即清除失效节点，下次请求自动回退官方直连并可重新择优。
+                state.relay.clear_active().await;
+            }
+            return error(StatusCode::BAD_GATEWAY, "服务连接中断，请检查网络后重试");
+        }
     };
     if !use_local {
         let mut guard = state.session.write().await;

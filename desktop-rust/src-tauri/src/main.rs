@@ -8,6 +8,7 @@ mod floating;
 mod floating_geometry;
 mod gateway;
 mod local_engine;
+mod relay;
 mod plugin_host;
 mod plugin_package;
 mod plugins;

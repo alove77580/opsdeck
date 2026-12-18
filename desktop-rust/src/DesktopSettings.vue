@@ -790,9 +790,9 @@ onUnmounted(() => {
               <article v-for="item in diagnostics" :key="item.name" :class="{ online: item.online }">
                 <div class="diag-head">
                   <strong>{{ item.name }}</strong>
-                  <span class="diag-pill" :class="{ online: item.online }"><i></i>{{ item.online ? '连接正常' : '暂不可用' }}</span>
+                  <span class="diag-pill" :class="{ online: item.online }"><i></i>{{ item.selected ? '当前最优' : (item.online ? '连接正常' : '暂不可用') }}</span>
                 </div>
-                <small>响应延迟 {{ item.milliseconds }} ms</small>
+                <small>响应延迟 {{ item.milliseconds }} ms{{ item.isRelay ? ' · 端到端加密中继' : '' }}</small>
               </article>
             </div>
             <div class="settings-button-row">

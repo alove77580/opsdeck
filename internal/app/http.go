@@ -39,6 +39,7 @@ type attempt struct {
 }
 type App struct {
 	distribution *distributionState            // GitHub 发布目录与加速线路缓存
+	relay        *relayState                   // 官方多中继池注册与发现状态
 	routeTableMu sync.Mutex                    // 保护本实例接口能力映射
 	routeTable   []routePermission             // 本实例接口能力映射
 	aiCancels    map[string]context.CancelFunc // 智能体停止入口，由应用互斥锁保护
@@ -256,6 +257,12 @@ func (a *App) newHandler() http.Handler {
 	m.HandleFunc("GET /api/admin/commercial/distribution", a.adminDistributionHTTP)
 	m.HandleFunc("POST /api/admin/commercial/distribution", a.adminDistributionHTTP)
 	m.HandleFunc("POST /api/admin/commercial/distribution/refresh", a.adminDistributionRefreshHTTP)
+	m.HandleFunc("GET /api/relay/nodes", a.relayNodesPublicHTTP)
+	m.HandleFunc("POST /api/relay/heartbeat", a.relayHeartbeatHTTP)
+	m.HandleFunc("GET /api/admin/commercial/relays", a.adminRelaysHTTP)
+	m.HandleFunc("POST /api/admin/commercial/relays", a.adminRelaysHTTP)
+	m.HandleFunc("PATCH /api/admin/commercial/relays/{id}", a.adminRelayItemHTTP)
+	m.HandleFunc("DELETE /api/admin/commercial/relays/{id}", a.adminRelayItemHTTP)
 	m.HandleFunc("GET /desktop-updates/", a.desktopUpdatesHTTP)
 	m.HandleFunc("GET /plugin-market/", a.pluginMarketHTTP)
 	m.HandleFunc("GET /api/plugin-market", a.pluginMarketInfoHTTP)

@@ -12,7 +12,7 @@ const emit = defineEmits<{
   close: []
 }>()
 
-type AdminTab = 'overview' | 'users' | 'redeem' | 'licenses' | 'smtp' | 'captcha' | 'distribution'
+type AdminTab = 'overview' | 'users' | 'redeem' | 'licenses' | 'smtp' | 'captcha' | 'distribution' | 'relays'
 const tab = ref<AdminTab>('overview')
 const busy = ref(false)
 const error = ref('')
@@ -32,6 +32,9 @@ const captchaForm = reactive({ provider: 'builtin', turnstileSiteKey: '', turnst
 const captchaEffective = ref('builtin')
 const distributionForm = reactive({ enabled: true, repository: 'alove77580/opsdeck', mirrors: 'https://gh-proxy.com/' })
 const distributionStatus = ref<any>(null)
+const relayNodes = ref<any[]>([])
+const relayInstallCommand = ref('')
+const relayForm = reactive({ name: '', host: '', port: 18443, monthlyQuotaGb: 0, resetDay: 1, note: '' })
 
 async function request(path: string, method = 'GET', body?: any) {
   const res = await fetch(path, {
@@ -62,6 +65,9 @@ async function loadTab(nextTab = tab.value) {
       const data = await request('/api/admin/commercial/distribution')
       distributionStatus.value = data
       Object.assign(distributionForm, data.config, { mirrors: (data.config?.mirrors || []).join('\n') })
+    } else if (nextTab === 'relays') {
+      const data = await request('/api/admin/commercial/relays')
+      relayNodes.value = data.nodes || []
     } else if (nextTab === 'captcha') {
       const data = await request('/api/admin/commercial/captcha')
       const c = data.config || {}
@@ -254,6 +260,77 @@ async function refreshDistribution() {
   finally { busy.value = false }
 }
 
+function formatRelayBytes(bytes = 0) {
+  if (!bytes || bytes <= 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let value = bytes
+  let idx = 0
+  while (value >= 1024 && idx < units.length - 1) {
+    value /= 1024
+    idx += 1
+  }
+  return `${value >= 100 ? value.toFixed(0) : value.toFixed(1)} ${units[idx]}`
+}
+
+function relayStatusLabel(status: string) {
+  if (status === 'online') return '在线转发中'
+  if (status === 'draining') return '90% 自动排空'
+  if (status === 'pending') return '等待首次心跳'
+  if (status === 'disabled') return '已停用'
+  return '离线'
+}
+
+async function createRelayNode() {
+  busy.value = true; error.value = ''; feedback.value = ''
+  try {
+    const data = await request('/api/admin/commercial/relays', 'POST', {
+      name: relayForm.name.trim(),
+      host: relayForm.host.trim(),
+      port: Number(relayForm.port) || 18443,
+      monthlyQuotaGb: Number(relayForm.monthlyQuotaGb) || 0,
+      resetDay: Number(relayForm.resetDay) || 1,
+      note: relayForm.note.trim()
+    })
+    relayInstallCommand.value = data.installCommand || ''
+    relayForm.name = ''
+    relayForm.host = ''
+    relayForm.note = ''
+    await loadTab('relays')
+    feedback.value = '中继节点已登记，请复制下方一键安装命令到服务器执行'
+  } catch (e) { error.value = (e as Error).message }
+  finally { busy.value = false }
+}
+
+async function toggleRelayNode(node: any) {
+  busy.value = true; error.value = ''; feedback.value = ''
+  try {
+    await request(`/api/admin/commercial/relays/${encodeURIComponent(node.id)}`, 'PATCH', { enabled: !node.enabled })
+    await loadTab('relays')
+    feedback.value = node.enabled ? '中继节点已停用' : '中继节点已启用'
+  } catch (e) { error.value = (e as Error).message }
+  finally { busy.value = false }
+}
+
+async function rotateRelayToken(node: any) {
+  busy.value = true; error.value = ''; feedback.value = ''
+  try {
+    const data = await request(`/api/admin/commercial/relays/${encodeURIComponent(node.id)}`, 'PATCH', { rotateToken: true })
+    relayInstallCommand.value = data.installCommand || ''
+    feedback.value = `已重置节点「${node.name}」的认证令牌，请重新在服务器应用下方命令`
+  } catch (e) { error.value = (e as Error).message }
+  finally { busy.value = false }
+}
+
+async function deleteRelayNode(node: any) {
+  busy.value = true; error.value = ''; feedback.value = ''
+  try {
+    await request(`/api/admin/commercial/relays/${encodeURIComponent(node.id)}`, 'DELETE')
+    await loadTab('relays')
+    feedback.value = `已删除中继节点「${node.name}」`
+  } catch (e) { error.value = (e as Error).message }
+  finally { busy.value = false }
+}
+
 watch(() => props.open, (v) => {
   if (v) {
     tab.value = 'overview'
@@ -284,6 +361,7 @@ watch(() => props.open, (v) => {
           <button type="button" :class="{ active: tab === 'smtp' }" @click="switchTab('smtp')">SMTP 发信</button>
           <button type="button" :class="{ active: tab === 'captcha' }" @click="switchTab('captcha')">人机验证</button>
           <button type="button" :class="{ active: tab === 'distribution' }" @click="switchTab('distribution')">发布与下载</button>
+          <button type="button" :class="{ active: tab === 'relays' }" @click="switchTab('relays')">官方中继池</button>
         </nav>
 
         <p v-if="error" class="comm-error" role="alert">{{ error }}</p>
@@ -466,6 +544,79 @@ watch(() => props.open, (v) => {
               <input v-model="testEmailTo" type="email" placeholder="输入测试收件邮箱" style="flex: 1" required>
               <button type="submit" class="comm-btn-sm">发送测试邮件</button>
             </form>
+          </div>
+
+          <!-- 官方中继池 -->
+          <div v-else-if="tab === 'relays'" class="comm-stack">
+            <p class="comm-sub">
+              官方多中继池仅做端到端 TLS 密文透传（严格锁定官方域名 SNI，不解密、不落盘）；官网可安心开启 EdgeOne 缓存发现接口（30 秒），客户端自动并发测速并直连延迟最低的在线中继。
+            </p>
+            <form class="comm-smtp-grid" @submit.prevent="createRelayNode">
+              <label><span>地区与线路名称</span><input v-model="relayForm.name" placeholder="例如：香港 · CMI / 上海 · 电信 / 东京 · IIJ" required></label>
+              <label><span>监听端口（避开 80/443）</span><input v-model.number="relayForm.port" type="number" min="1024" max="65535" required></label>
+              <label><span>公网 IP / 地址（可选，留空心跳自动识别）</span><input v-model="relayForm.host" placeholder="留空则由节点首次心跳自动上报"></label>
+              <label><span>每月流量上限 GB（0 为不限，达 90% 自动排空）</span><input v-model.number="relayForm.monthlyQuotaGb" type="number" min="0" max="1000000"></label>
+              <label><span>每月流量重置日（1-28）</span><input v-model.number="relayForm.resetDay" type="number" min="1" max="28" required></label>
+              <label><span>节点备注（仅管理员可见）</span><input v-model="relayForm.note" placeholder="例如：1C1G · 200GB/月 · 预计服役至 2027-06"></label>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+                <button type="button" class="comm-btn-sm" @click="relayForm.monthlyQuotaGb = 0">不限流量</button>
+                <button type="button" class="comm-btn-sm" @click="relayForm.monthlyQuotaGb = 100">100 GB</button>
+                <button type="button" class="comm-btn-sm" @click="relayForm.monthlyQuotaGb = 200">200 GB</button>
+                <button type="button" class="comm-btn-sm" @click="relayForm.monthlyQuotaGb = 500">500 GB</button>
+                <button type="button" class="comm-btn-sm" @click="relayForm.monthlyQuotaGb = 1024">1 TB</button>
+              </div>
+              <div style="display:flex;justify-content:flex-end;gap:8px">
+                <button type="button" class="comm-btn-sm" :disabled="busy" @click="loadTab('relays')">刷新状态</button>
+                <button type="submit" class="comm-btn-primary" :disabled="busy">生成一键安装命令</button>
+              </div>
+            </form>
+
+            <div v-if="relayInstallCommand" class="comm-token-box">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">
+                <strong>一键安装命令（仅展示一次，含节点认证令牌，请在目标 Linux 服务器以 root 执行）</strong>
+                <button type="button" class="comm-btn-sm" @click="copyText(relayInstallCommand, '中继一键安装命令')">复制命令</button>
+              </div>
+              <code style="word-break:break-all;font-size:12px">{{ relayInstallCommand }}</code>
+            </div>
+
+            <div class="comm-table-wrap">
+              <table class="comm-table">
+                <thead>
+                  <tr>
+                    <th>节点名称 / 备注</th>
+                    <th>接入地址</th>
+                    <th>状态</th>
+                    <th>本月流量</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="node in relayNodes" :key="node.id">
+                    <td>
+                      <strong>{{ node.name }}</strong>
+                      <div class="comm-sub">{{ node.id }}<span v-if="node.note"> · {{ node.note }}</span></div>
+                    </td>
+                    <td>
+                      <div>{{ node.host ? `${node.host}:${node.port}` : `待上报:${node.port}` }}</div>
+                      <div class="comm-sub">活跃连接 {{ node.activeConns || 0 }}<span v-if="node.version"> · v{{ node.version }}</span></div>
+                    </td>
+                    <td>{{ relayStatusLabel(node.status) }}</td>
+                    <td>
+                      <div>{{ formatRelayBytes(node.usedBytes) }} / {{ node.monthlyQuotaGb > 0 ? `${node.monthlyQuotaGb} GB` : '不限' }}</div>
+                      <div class="comm-sub">每月 {{ node.resetDay || 1 }} 日重置</div>
+                    </td>
+                    <td style="display:flex;gap:6px;flex-wrap:wrap">
+                      <button type="button" class="comm-btn-sm" :disabled="busy" @click="toggleRelayNode(node)">{{ node.enabled ? '停用' : '启用' }}</button>
+                      <button type="button" class="comm-btn-sm" :disabled="busy" @click="rotateRelayToken(node)">重置命令</button>
+                      <button type="button" class="comm-btn-sm" :disabled="busy" @click="deleteRelayNode(node)">删除</button>
+                    </td>
+                  </tr>
+                  <tr v-if="!relayNodes.length">
+                    <td colspan="5" class="comm-sub" style="text-align:center;padding:18px">暂未登记中继节点，新增节点并在服务器执行一键安装命令后即自动上线。</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </div>
         </main>
       </section>
