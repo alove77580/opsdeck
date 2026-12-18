@@ -3,8 +3,7 @@ import { createApp, defineAsyncComponent, defineComponent, h, onMounted, onUnmou
 // 性能模式需在首屏渲染前生效，避免先播放一轮动画。
 import './performanceMode'
 const App = defineAsyncComponent(() => import('./App.vue'))
-const LandingHome = defineAsyncComponent(() => import('./LandingHome.vue'))
-const AccountPage = defineAsyncComponent(() => import('./AccountPage.vue'))
+const OfficialShell = defineAsyncComponent(() => import('./OfficialShell.vue'))
 import { desktopEnvironment } from './desktopDownload.mjs'
 import './style.css'
 import './login.css'
@@ -40,7 +39,7 @@ const WebEntryRoot = defineComponent({
     }
     onMounted(() => window.addEventListener('popstate', sync))
     onUnmounted(() => window.removeEventListener('popstate', sync))
-    return () => (inWeb.value ? h(App) : ['/console', '/admin'].includes(location.pathname) ? h(AccountPage) : h(LandingHome, { onEnterWeb: enterWeb }))
+    return () => (inWeb.value ? h(App) : h(OfficialShell, { onEnterWeb: enterWeb }))
   }
 })
 

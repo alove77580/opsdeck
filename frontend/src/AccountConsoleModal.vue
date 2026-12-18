@@ -28,6 +28,9 @@ const emit = defineEmits<{
   close: []
   updated: [plan: string]
   avatarUpdated: [avatar: string]
+  openAdmin: []
+  openWeb: []
+  openHome: []
   logout: []
 }>()
 
@@ -401,19 +404,11 @@ watch(() => props.open, (v) => {
           <div class="sidebar-divider"></div>
 
           <div class="sidebar-footer-links">
-            <a href="/web">
+            <a href="/web" @click.prevent="emit('openWeb')">
               <Icon name="globe" :size="15" />
               <span>{{ t.linkWorkbench }}</span>
             </a>
-            <a href="/#downloads">
-              <Icon name="download" :size="15" />
-              <span>{{ t.linkDownload }}</span>
-            </a>
-            <a href="/">
-              <Icon name="home" :size="15" />
-              <span>{{ t.linkHome }}</span>
-            </a>
-            <a v-if="canAdmin" href="/admin" class="sidebar-admin-link">
+            <a v-if="canAdmin" href="/admin" class="sidebar-admin-link" @click.prevent="emit('openAdmin')">
               <Icon name="shield" :size="15" />
               <span>{{ t.linkAdmin }}</span>
             </a>
@@ -610,9 +605,9 @@ watch(() => props.open, (v) => {
   align-items: start;
   padding: 24px;
   border-radius: 22px;
-  background: #0d1221;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  color: #e8ecf8;
+  background: var(--bg-soft, #0d1221);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  color: var(--text, #e8ecf8);
   position: relative;
 }
 .console-shell.embedded {
@@ -629,11 +624,14 @@ watch(() => props.open, (v) => {
 .console-sidebar {
   padding: 14px;
   border-radius: 18px;
-  background: rgba(255, 255, 255, 0.035);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: var(--card, rgba(255, 255, 255, 0.035));
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  backdrop-filter: blur(16px);
   display: flex;
   flex-direction: column;
   gap: 10px;
+  position: sticky;
+  top: 96px;
 }
 .sidebar-profile {
   display: flex;
@@ -641,7 +639,8 @@ watch(() => props.open, (v) => {
   gap: 11px;
   padding: 10px 10px 12px;
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.035);
+  background: var(--card, rgba(255, 255, 255, 0.035));
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.06));
   margin-bottom: 4px;
 }
 .sidebar-avatar-btn {
@@ -685,14 +684,14 @@ watch(() => props.open, (v) => {
 }
 .sidebar-profile-meta strong {
   font-size: 14px;
-  color: #f4f7ff;
+  color: var(--text, #f4f7ff);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .sidebar-profile-meta small {
   font-size: 11.5px;
-  color: #8f9bb6;
+  color: var(--muted, #8f9bb6);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -715,7 +714,7 @@ watch(() => props.open, (v) => {
   border: 0;
   border-radius: 11px;
   background: transparent;
-  color: #9ba7c2;
+  color: var(--muted, #9ba7c2);
   font-size: 13.5px;
   text-decoration: none;
   cursor: pointer;
@@ -725,12 +724,12 @@ watch(() => props.open, (v) => {
 .sidebar-nav button:hover,
 .sidebar-footer-links a:hover,
 .sidebar-footer-links button:hover {
-  background: rgba(255, 255, 255, 0.055);
-  color: #f3f6ff;
+  background: var(--card-hover, rgba(255, 255, 255, 0.055));
+  color: var(--text, #f3f6ff);
 }
 .sidebar-nav button.active {
-  background: rgba(255, 255, 255, 0.09);
-  color: #ffffff;
+  background: color-mix(in srgb, var(--accent, #3b82f6) 16%, transparent);
+  color: var(--text, #ffffff);
   font-weight: 600;
 }
 .sidebar-count {
@@ -744,12 +743,12 @@ watch(() => props.open, (v) => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: rgba(255, 255, 255, 0.08);
-  color: #cbd5eb;
+  background: var(--card-hover, rgba(255, 255, 255, 0.08));
+  color: var(--muted, #cbd5eb);
 }
 .sidebar-divider {
   height: 1px;
-  background: rgba(255, 255, 255, 0.07);
+  background: var(--border, rgba(255, 255, 255, 0.07));
   margin: 4px 4px;
 }
 .sidebar-admin-link {
@@ -802,13 +801,13 @@ watch(() => props.open, (v) => {
   margin: 0 0 6px;
   font-size: 24px;
   font-weight: 700;
-  color: #f4f7ff;
+  color: var(--text, #f4f7ff);
   letter-spacing: -0.02em;
 }
 .panel-head p {
   margin: 0;
   font-size: 13.5px;
-  color: #8f9bb6;
+  color: var(--muted, #8f9bb6);
   line-height: 1.6;
 }
 .quota-pill {
@@ -816,17 +815,17 @@ watch(() => props.open, (v) => {
   border-radius: 999px;
   font-size: 12px;
   font-weight: 600;
-  color: #c7d4f2;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.09);
+  color: var(--text, #c7d4f2);
+  background: var(--card, rgba(255, 255, 255, 0.05));
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.09));
   white-space: nowrap;
 }
 
 /* 图 2 风格单一大圆角分组列表 */
 .grouped-list {
   border-radius: 16px;
-  background: rgba(255, 255, 255, 0.038);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: var(--card, rgba(255, 255, 255, 0.038));
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
   overflow: hidden;
 }
 .grouped-row {
@@ -835,7 +834,7 @@ watch(() => props.open, (v) => {
   justify-content: space-between;
   gap: 16px;
   padding: 15px 18px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.065);
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.065));
 }
 .grouped-row:last-child {
   border-bottom: 0;

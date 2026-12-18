@@ -1,15 +1,29 @@
 <script setup lang="ts">
 // 作者：Lethe；创建日期：2026-12-18。
-// 商业化管理后台弹窗（仅超级管理员可用）：概览、用户与套餐管理、兑换码、企业离线 License 与 SMTP 配置。
-import { reactive, ref, watch } from 'vue'
+// 商业化管理后台（仅超级管理员可用）：采用与个人控制台一致的左侧悬浮导航卡片 + 右侧分组列表双栏布局，
+// 完整涵盖运营概览、用户与套餐、兑换码、离线 License、发布分发、官方中继池、人机验证与 SMTP 发信。
+import { computed, reactive, ref, watch } from 'vue'
+import Icon from './Icon.vue'
+import PlanAvatar from './PlanAvatar.vue'
+
+interface AdminUser {
+  id?: string
+  username: string
+  name?: string
+  email?: string
+  avatar?: string
+  plan?: string
+}
 
 const props = defineProps<{
   open: boolean
   embedded?: boolean
+  user?: AdminUser | null
 }>()
 
 const emit = defineEmits<{
   close: []
+  openConsole: []
 }>()
 
 type AdminTab = 'overview' | 'users' | 'redeem' | 'licenses' | 'smtp' | 'captcha' | 'distribution' | 'relays'
@@ -35,6 +49,11 @@ const distributionStatus = ref<any>(null)
 const relayNodes = ref<any[]>([])
 const relayInstallCommand = ref('')
 const relayForm = reactive({ name: '', host: '', port: 18443, monthlyQuotaGb: 0, resetDay: 1, note: '' })
+
+const displayName = computed(() => props.user?.name || props.user?.username || '超级管理员')
+const displayEmail = computed(() => props.user?.email || props.user?.username || '商业化运营中心')
+
+const onlineRelaysCount = computed(() => relayNodes.value.filter(n => n.status === 'online').length)
 
 async function request(path: string, method = 'GET', body?: any) {
   const res = await fetch(path, {
@@ -251,6 +270,7 @@ async function saveDistribution() {
   } catch (e) { error.value = (e as Error).message }
   finally { busy.value = false }
 }
+
 async function refreshDistribution() {
   busy.value = true; error.value = ''; feedback.value = ''
   try {
@@ -343,293 +363,462 @@ watch(() => props.open, (v) => {
 
 <template>
   <Teleport to="body" :disabled="embedded">
-    <div v-if="open" class="comm-backdrop" :class="{ embedded }" @click.self="emit('close')">
-      <section class="comm-dialog" :role="embedded ? undefined : 'dialog'" :aria-modal="embedded ? undefined : true" aria-label="商业化管理后台">
-        <header class="comm-head">
-          <div>
-            <span class="comm-eyebrow">超级管理员专属</span>
-            <h3>云舵商业化管理后台</h3>
-          </div>
-          <button v-if="!embedded" type="button" class="comm-close" aria-label="关闭" @click="emit('close')">×</button>
-        </header>
-
-        <nav class="comm-tabs">
-          <button type="button" :class="{ active: tab === 'overview' }" @click="switchTab('overview')">概览</button>
-          <button type="button" :class="{ active: tab === 'users' }" @click="switchTab('users')">用户与套餐</button>
-          <button type="button" :class="{ active: tab === 'redeem' }" @click="switchTab('redeem')">兑换码</button>
-          <button type="button" :class="{ active: tab === 'licenses' }" @click="switchTab('licenses')">离线 License</button>
-          <button type="button" :class="{ active: tab === 'smtp' }" @click="switchTab('smtp')">SMTP 发信</button>
-          <button type="button" :class="{ active: tab === 'captcha' }" @click="switchTab('captcha')">人机验证</button>
-          <button type="button" :class="{ active: tab === 'distribution' }" @click="switchTab('distribution')">发布与下载</button>
-          <button type="button" :class="{ active: tab === 'relays' }" @click="switchTab('relays')">官方中继池</button>
-        </nav>
-
-        <p v-if="error" class="comm-error" role="alert">{{ error }}</p>
-        <p v-if="feedback" class="comm-ok">{{ feedback }}</p>
-
-        <main class="comm-body">
-          <!-- 概览 -->
-          <div v-if="tab === 'overview' && overview" class="comm-kpi-grid">
-            <article class="comm-kpi"><span>总用户数</span><strong>{{ overview.totalUsers }}</strong><small>启用 {{ overview.enabledUsers }} / 禁用 {{ overview.disabledUsers }}</small></article>
-            <article class="comm-kpi"><span>付费订阅用户</span><strong>{{ overview.paidUsers }}</strong><small>Pro / Team / Enterprise</small></article>
-            <article class="comm-kpi"><span>有效兑换码</span><strong>{{ overview.validCodes }}</strong><small>已核销 {{ overview.usedCodes }}</small></article>
-            <article class="comm-kpi"><span>已签发 License</span><strong>{{ overview.issuedLicenses }}</strong><small>有效 {{ overview.activeLicenses }}</small></article>
-            <article class="comm-kpi"><span>云端 SaaS 模式</span><strong>{{ overview.cloudMode ? '已开启' : '自托管模式' }}</strong><small>AUTOSHIP_CLOUD_MODE</small></article>
-            <article class="comm-kpi"><span>SMTP 邮件发信</span><strong>{{ overview.smtpConfigured ? '已配置' : '未配置' }}</strong><small>注册与找回密码发信</small></article>
-          </div>
-
-          <!-- 用户与套餐 -->
-          <div v-else-if="tab === 'users'" class="comm-table-wrap">
-            <table class="comm-table">
-              <thead>
-                <tr>
-                  <th>账号 / 邮箱</th>
-                  <th>套餐</th>
-                  <th>到期日 (YYYY-MM-DD)</th>
-                  <th>禁用</th>
-                  <th>操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="u in users" :key="u.id">
-                  <td>
-                    <strong>{{ u.username }}</strong>
-                    <div class="comm-sub">{{ u.email || '未绑定邮箱' }}</div>
-                  </td>
-                  <td>
-                    <select v-model="u.plan">
-                      <option value="free">free</option>
-                      <option value="pro">pro</option>
-                      <option value="team">team</option>
-                      <option value="enterprise">enterprise</option>
-                    </select>
-                  </td>
-                  <td>
-                    <input
-                      :value="u._expiresInput !== undefined ? u._expiresInput : (u.expiresAt ? String(u.expiresAt).slice(0, 10) : '')"
-                      placeholder="留空不限"
-                      @input="u._expiresInput = ($event.target as HTMLInputElement).value"
-                    >
-                  </td>
-                  <td><input v-model="u.disabled" type="checkbox"></td>
-                  <td><button type="button" class="comm-btn-sm" @click="saveUserRow(u)">保存</button></td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-
-          <!-- 兑换码 -->
-          <div v-else-if="tab === 'redeem'" class="comm-stack">
-            <form class="comm-inline-form" @submit.prevent="createRedeemCodes">
-              <select v-model="redeemForm.plan">
-                <option value="pro">Pro 专业版</option>
-                <option value="team">Team 团队版</option>
-                <option value="enterprise">Enterprise 企业版</option>
-              </select>
-              <input v-model.number="redeemForm.durationDays" type="number" min="1" max="3650" placeholder="天数" style="width: 84px">
-              <input v-model.number="redeemForm.count" type="number" min="1" max="100" placeholder="数量" style="width: 74px">
-              <input v-model="redeemForm.note" type="text" placeholder="备注（如：首月活动）" style="flex: 1">
-              <button type="submit" class="comm-btn-primary">批量生成</button>
-            </form>
-            <div class="comm-table-wrap">
-              <table class="comm-table">
-                <thead><tr><th>兑换码</th><th>套餐 / 天数</th><th>状态</th><th>备注</th><th>操作</th></tr></thead>
-                <tbody>
-                  <tr v-for="rc in redeemCodes" :key="rc.code">
-                    <td><code>{{ rc.code }}</code></td>
-                    <td>{{ rc.plan }} · {{ rc.durationDays }} 天</td>
-                    <td>{{ rc.revoked ? '已作废' : rc.usedBy ? `已核销 (${rc.usedByName || rc.usedBy})` : '可用' }}</td>
-                    <td>{{ rc.note || '—' }}</td>
-                    <td class="comm-actions">
-                      <button type="button" class="comm-btn-sm" @click="copyText(rc.code, '兑换码')">复制</button>
-                      <button v-if="!rc.revoked && !rc.usedBy" type="button" class="comm-btn-danger" @click="revokeRedeem(rc.code)">作废</button>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
+    <div v-if="open" class="adm-backdrop" :class="{ embedded }" @click.self="emit('close')">
+      <section class="adm-shell" :class="{ embedded }" :role="embedded ? undefined : 'dialog'" :aria-modal="embedded ? undefined : true" aria-label="商业管理后台">
+        <!-- 左侧悬浮导航卡片（与个人控制台同源美学） -->
+        <aside class="adm-sidebar">
+          <div class="adm-profile">
+            <PlanAvatar
+              :avatar="user?.avatar"
+              :name="displayName"
+              :plan="user?.plan || 'enterprise'"
+              :size="38"
+            />
+            <div class="adm-profile-meta">
+              <div class="adm-profile-top">
+                <strong>商业管理后台</strong>
+                <span class="adm-super-pill">超管</span>
+              </div>
+              <small>{{ displayEmail }}</small>
             </div>
           </div>
 
-          <!-- 离线 License -->
-          <div v-else-if="tab === 'licenses'" class="comm-stack">
-            <form class="comm-inline-form" @submit.prevent="issueLicense">
-              <input v-model="licenseForm.subject" type="text" placeholder="授权主体（公司/团队名）" style="flex: 1" required>
-              <select v-model="licenseForm.plan">
-                <option value="pro">Pro</option>
-                <option value="team">Team</option>
-                <option value="enterprise">Enterprise</option>
-              </select>
-              <input v-model.number="licenseForm.durationDays" type="number" min="1" max="3650" placeholder="天数" style="width: 84px">
-              <input v-model.number="licenseForm.maxDevices" type="number" min="0" placeholder="设备数" style="width: 84px">
-              <label class="comm-check"><input v-model="licenseForm.offline" type="checkbox"><span>离线</span></label>
-              <button type="submit" class="comm-btn-primary">签发 License</button>
-            </form>
-            <div v-if="issuedToken" class="comm-token-card">
-              <div class="comm-token-head">
-                <strong>最新签发签名令牌（请妥善交付）</strong>
-                <button type="button" class="comm-btn-sm" @click="copyText(issuedToken, 'License 令牌')">一键复制</button>
+          <nav class="adm-nav" aria-label="商业管理导航">
+            <span class="adm-nav-group">运营总览</span>
+            <button type="button" :class="{ active: tab === 'overview' }" @click="switchTab('overview')">
+              <Icon name="grid" :size="15" />
+              <span>数据概览</span>
+            </button>
+
+            <span class="adm-nav-group">商业与授权</span>
+            <button type="button" :class="{ active: tab === 'users' }" @click="switchTab('users')">
+              <Icon name="user" :size="15" />
+              <span>用户与套餐</span>
+              <em v-if="overview?.totalUsers != null" class="adm-count">{{ overview.totalUsers }}</em>
+            </button>
+            <button type="button" :class="{ active: tab === 'redeem' }" @click="switchTab('redeem')">
+              <Icon name="sparkles" :size="15" />
+              <span>兑换码管理</span>
+              <em v-if="overview?.validCodes != null" class="adm-count">{{ overview.validCodes }}</em>
+            </button>
+            <button type="button" :class="{ active: tab === 'licenses' }" @click="switchTab('licenses')">
+              <Icon name="key" :size="15" />
+              <span>离线 License</span>
+              <em v-if="overview?.activeLicenses != null" class="adm-count">{{ overview.activeLicenses }}</em>
+            </button>
+
+            <span class="adm-nav-group">平台基础设施</span>
+            <button type="button" :class="{ active: tab === 'distribution' }" @click="switchTab('distribution')">
+              <Icon name="download" :size="15" />
+              <span>发布与下载</span>
+            </button>
+            <button type="button" :class="{ active: tab === 'relays' }" @click="switchTab('relays')">
+              <Icon name="globe" :size="15" />
+              <span>官方中继池</span>
+              <em v-if="relayNodes.length" class="adm-count">{{ onlineRelaysCount }}/{{ relayNodes.length }}</em>
+            </button>
+            <button type="button" :class="{ active: tab === 'captcha' }" @click="switchTab('captcha')">
+              <Icon name="shield" :size="15" />
+              <span>人机验证</span>
+            </button>
+            <button type="button" :class="{ active: tab === 'smtp' }" @click="switchTab('smtp')">
+              <Icon name="mail" :size="15" />
+              <span>SMTP 发信</span>
+            </button>
+          </nav>
+
+          <div v-if="embedded" class="adm-divider"></div>
+          <div v-if="embedded" class="adm-sidebar-foot">
+            <button type="button" @click="emit('openConsole')">
+              <Icon name="user" :size="15" />
+              <span>返回个人控制台</span>
+            </button>
+          </div>
+        </aside>
+
+        <!-- 右侧内容面板 -->
+        <div class="adm-main">
+          <button v-if="!embedded" type="button" class="adm-close" aria-label="关闭" @click="emit('close')">×</button>
+
+          <p v-if="error" class="adm-alert adm-alert-error" role="alert">{{ error }}</p>
+          <p v-if="feedback" class="adm-alert adm-alert-ok">{{ feedback }}</p>
+
+          <!-- 1. 数据概览 -->
+          <div v-if="tab === 'overview'" class="adm-panel">
+            <header class="adm-panel-head">
+              <div>
+                <h2>运营概览</h2>
+                <p>实时掌握账号增长、订阅转化、兑换码库存与平台基础服务状态。</p>
+              </div>
+              <button type="button" class="adm-btn-ghost" :disabled="busy" @click="loadTab('overview')">
+                <Icon name="refresh" :size="14" />
+                <span>{{ busy ? '刷新中…' : '刷新' }}</span>
+              </button>
+            </header>
+
+            <div v-if="overview" class="adm-kpi-grid">
+              <button type="button" class="adm-kpi-card" @click="switchTab('users')">
+                <div class="adm-kpi-top"><span>总用户数</span><Icon name="user" :size="15" /></div>
+                <strong>{{ overview.totalUsers }}</strong>
+                <small>启用 {{ overview.enabledUsers }} · 禁用 {{ overview.disabledUsers }}</small>
+              </button>
+              <button type="button" class="adm-kpi-card" @click="switchTab('users')">
+                <div class="adm-kpi-top"><span>付费订阅用户</span><Icon name="sparkles" :size="15" /></div>
+                <strong>{{ overview.paidUsers }}</strong>
+                <small>Pro / Team / Enterprise</small>
+              </button>
+              <button type="button" class="adm-kpi-card" @click="switchTab('redeem')">
+                <div class="adm-kpi-top"><span>有效兑换码</span><Icon name="credit-card" :size="15" /></div>
+                <strong>{{ overview.validCodes }}</strong>
+                <small>已核销 {{ overview.usedCodes }}</small>
+              </button>
+              <button type="button" class="adm-kpi-card" @click="switchTab('licenses')">
+                <div class="adm-kpi-top"><span>已签发 License</span><Icon name="key" :size="15" /></div>
+                <strong>{{ overview.issuedLicenses }}</strong>
+                <small>当前有效 {{ overview.activeLicenses }}</small>
+              </button>
+              <div class="adm-kpi-card static">
+                <div class="adm-kpi-top"><span>云端 SaaS 模式</span><Icon name="globe" :size="15" /></div>
+                <strong>{{ overview.cloudMode ? '已开启' : '自托管' }}</strong>
+                <small>AUTOSHIP_CLOUD_MODE</small>
+              </div>
+              <button type="button" class="adm-kpi-card" @click="switchTab('smtp')">
+                <div class="adm-kpi-top"><span>SMTP 邮件发信</span><Icon name="mail" :size="15" /></div>
+                <strong>{{ overview.smtpConfigured ? '已配置' : '未配置' }}</strong>
+                <small>注册验证与找回密码</small>
+              </button>
+            </div>
+            <div v-else class="adm-empty">{{ busy ? '正在加载运营概览…' : '暂无概览数据' }}</div>
+          </div>
+
+          <!-- 2. 用户与套餐 -->
+          <div v-else-if="tab === 'users'" class="adm-panel">
+            <header class="adm-panel-head">
+              <div>
+                <h2>用户与套餐管理</h2>
+                <p>快速调整账号套餐等级、订阅到期日与封禁状态。</p>
+              </div>
+              <span class="adm-quota-pill">共 {{ users.length }} 位用户</span>
+            </header>
+
+            <div v-if="users.length" class="adm-grouped-list">
+              <div v-for="u in users" :key="u.id" class="adm-grouped-row user-row">
+                <div class="adm-row-identity">
+                  <PlanAvatar :name="u.name || u.username" :plan="u.plan || 'free'" :size="32" />
+                  <div class="adm-row-meta">
+                    <div class="adm-row-title">
+                      <strong>{{ u.username }}</strong>
+                      <span v-if="u.disabled" class="adm-tag danger">已禁用</span>
+                    </div>
+                    <small>{{ u.email || '未绑定邮箱' }}</small>
+                  </div>
+                </div>
+                <div class="adm-user-controls">
+                  <select v-model="u.plan" aria-label="套餐">
+                    <option value="free">Free</option>
+                    <option value="pro">Pro</option>
+                    <option value="team">Team</option>
+                    <option value="enterprise">Enterprise</option>
+                  </select>
+                  <input
+                    :value="u._expiresInput !== undefined ? u._expiresInput : (u.expiresAt ? String(u.expiresAt).slice(0, 10) : '')"
+                    placeholder="到期日 YYYY-MM-DD"
+                    @input="u._expiresInput = ($event.target as HTMLInputElement).value"
+                  >
+                  <label class="adm-check">
+                    <input v-model="u.disabled" type="checkbox">
+                    <span>禁用</span>
+                  </label>
+                  <button type="button" class="adm-btn-primary sm" @click="saveUserRow(u)">保存</button>
+                </div>
+              </div>
+            </div>
+            <div v-else class="adm-empty">{{ busy ? '正在加载用户列表…' : '暂无用户记录' }}</div>
+          </div>
+
+          <!-- 3. 兑换码管理 -->
+          <div v-else-if="tab === 'redeem'" class="adm-panel">
+            <header class="adm-panel-head">
+              <div>
+                <h2>兑换码管理</h2>
+                <p>批量生成套餐激活码，支持一键复制或作废未核销的兑换码。</p>
+              </div>
+              <span class="adm-quota-pill">共 {{ redeemCodes.length }} 条</span>
+            </header>
+
+            <div class="adm-card">
+              <form class="adm-inline-form" @submit.prevent="createRedeemCodes">
+                <select v-model="redeemForm.plan">
+                  <option value="pro">Pro 专业版</option>
+                  <option value="team">Team 团队版</option>
+                  <option value="enterprise">Enterprise 企业版</option>
+                </select>
+                <input v-model.number="redeemForm.durationDays" type="number" min="1" max="3650" placeholder="天数" style="width: 86px">
+                <input v-model.number="redeemForm.count" type="number" min="1" max="100" placeholder="数量" style="width: 78px">
+                <input v-model="redeemForm.note" type="text" placeholder="备注（如：首月活动）" style="flex: 1; min-width: 140px">
+                <button type="submit" class="adm-btn-primary">批量生成</button>
+              </form>
+            </div>
+
+            <div v-if="redeemCodes.length" class="adm-grouped-list">
+              <div v-for="rc in redeemCodes" :key="rc.code" class="adm-grouped-row">
+                <div class="adm-row-meta">
+                  <div class="adm-row-title">
+                    <code class="adm-code">{{ rc.code }}</code>
+                    <span class="adm-tag" :class="rc.revoked ? 'danger' : rc.usedBy ? 'muted' : 'ok'">
+                      {{ rc.revoked ? '已作废' : rc.usedBy ? `已核销 (${rc.usedByName || rc.usedBy})` : '可用' }}
+                    </span>
+                  </div>
+                  <small>{{ rc.plan.toUpperCase() }} · {{ rc.durationDays }} 天<template v-if="rc.note"> · {{ rc.note }}</template></small>
+                </div>
+                <div class="adm-row-actions">
+                  <button type="button" class="adm-btn-ghost sm" @click="copyText(rc.code, '兑换码')">复制</button>
+                  <button v-if="!rc.revoked && !rc.usedBy" type="button" class="adm-btn-danger sm" @click="revokeRedeem(rc.code)">作废</button>
+                </div>
+              </div>
+            </div>
+            <div v-else class="adm-empty">{{ busy ? '正在加载兑换码…' : '暂无兑换码记录' }}</div>
+          </div>
+
+          <!-- 4. 离线 License -->
+          <div v-else-if="tab === 'licenses'" class="adm-panel">
+            <header class="adm-panel-head">
+              <div>
+                <h2>企业离线 License</h2>
+                <p>面向内网或断网企业客户签发 Ed25519 签名授权令牌，并可随时吊销。</p>
+              </div>
+              <span class="adm-quota-pill">共 {{ licenses.length }} 份</span>
+            </header>
+
+            <div class="adm-card">
+              <form class="adm-inline-form" @submit.prevent="issueLicense">
+                <input v-model="licenseForm.subject" type="text" placeholder="授权主体（公司/团队名）" style="flex: 1; min-width: 160px" required>
+                <select v-model="licenseForm.plan">
+                  <option value="pro">Pro</option>
+                  <option value="team">Team</option>
+                  <option value="enterprise">Enterprise</option>
+                </select>
+                <input v-model.number="licenseForm.durationDays" type="number" min="1" max="3650" placeholder="天数" style="width: 86px">
+                <input v-model.number="licenseForm.maxDevices" type="number" min="0" placeholder="设备数" style="width: 86px">
+                <label class="adm-check"><input v-model="licenseForm.offline" type="checkbox"><span>离线</span></label>
+                <button type="submit" class="adm-btn-primary">签发 License</button>
+              </form>
+            </div>
+
+            <div v-if="issuedToken" class="adm-token-card">
+              <div class="adm-token-head">
+                <strong>最新签发签名令牌（请妥善交付客户）</strong>
+                <button type="button" class="adm-btn-ghost sm" @click="copyText(issuedToken, 'License 令牌')">一键复制</button>
               </div>
               <code>{{ issuedToken }}</code>
             </div>
-            <div class="comm-table-wrap">
-              <table class="comm-table">
-                <thead><tr><th>编号</th><th>主体</th><th>套餐 / 设备</th><th>到期</th><th>状态</th><th>操作</th></tr></thead>
-                <tbody>
-                  <tr v-for="lic in licenses" :key="lic.id">
-                    <td><code>{{ lic.id }}</code></td>
-                    <td>{{ lic.subject }}</td>
-                    <td>{{ lic.plan }} · {{ lic.maxDevices <= 0 ? '不限' : lic.maxDevices }} 台 {{ lic.offline ? '· 离线' : '' }}</td>
-                    <td>{{ String(lic.expiresAt || '').slice(0, 10) }}</td>
-                    <td>{{ lic.revoked ? '已吊销' : '有效' }}</td>
-                    <td><button v-if="!lic.revoked" type="button" class="comm-btn-danger" @click="revokeLicense(lic.id)">吊销</button></td>
-                  </tr>
-                </tbody>
-              </table>
+
+            <div v-if="licenses.length" class="adm-grouped-list">
+              <div v-for="lic in licenses" :key="lic.id" class="adm-grouped-row">
+                <div class="adm-row-meta">
+                  <div class="adm-row-title">
+                    <strong>{{ lic.subject }}</strong>
+                    <code class="adm-code sm">{{ lic.id }}</code>
+                    <span class="adm-tag" :class="lic.revoked ? 'danger' : 'ok'">{{ lic.revoked ? '已吊销' : '有效' }}</span>
+                  </div>
+                  <small>
+                    {{ String(lic.plan || '').toUpperCase() }} · {{ lic.maxDevices <= 0 ? '不限' : lic.maxDevices }} 台{{ lic.offline ? ' · 离线授权' : '' }} · 到期 {{ String(lic.expiresAt || '').slice(0, 10) }}
+                  </small>
+                </div>
+                <div class="adm-row-actions">
+                  <button v-if="!lic.revoked" type="button" class="adm-btn-danger sm" @click="revokeLicense(lic.id)">吊销</button>
+                </div>
+              </div>
+            </div>
+            <div v-else class="adm-empty">{{ busy ? '正在加载 License 记录…' : '暂无已签发的 License' }}</div>
+          </div>
+
+          <!-- 5. 发布与下载 -->
+          <div v-else-if="tab === 'distribution'" class="adm-panel">
+            <header class="adm-panel-head">
+              <div>
+                <h2>发布与下载分发</h2>
+                <p>配置桌面安装包与独立插件的 GitHub 仓库及国内镜像加速线路。</p>
+              </div>
+              <button type="button" class="adm-btn-ghost" :disabled="busy" @click="refreshDistribution">
+                <Icon name="refresh" :size="14" />
+                <span>{{ busy ? '同步中…' : '立即刷新目录' }}</span>
+              </button>
+            </header>
+
+            <div class="adm-card">
+              <form class="adm-form-grid" @submit.prevent="saveDistribution">
+                <label class="adm-check span-2">
+                  <input v-model="distributionForm.enabled" type="checkbox">
+                  <span>启用 GitHub 统一分发</span>
+                </label>
+                <label class="span-2">
+                  <span>发布仓库</span>
+                  <input v-model="distributionForm.repository" placeholder="owner/repository" required>
+                </label>
+                <label class="span-2">
+                  <span>加速线路（每行一个 HTTPS 前缀，依次尝试，最后自动回退 GitHub）</span>
+                  <textarea v-model="distributionForm.mirrors" rows="4" placeholder="https://gh-proxy.com/" />
+                </label>
+                <div class="adm-form-foot span-2">
+                  <small class="adm-hint">
+                    最近同步：{{ distributionStatus?.updatedAt && !distributionStatus.updatedAt.startsWith('0001') ? new Date(distributionStatus.updatedAt).toLocaleString('zh-CN') : '尚未同步' }} · {{ distributionStatus?.entries || 0 }} 个发布文件
+                  </small>
+                  <button type="submit" class="adm-btn-primary" :disabled="busy">保存发布源</button>
+                </div>
+              </form>
+              <p v-if="distributionStatus?.lastError" class="adm-alert adm-alert-error" style="margin-top: 12px">{{ distributionStatus.lastError }}</p>
             </div>
           </div>
 
-          <div v-else-if="tab === 'distribution'" class="comm-stack">
-            <form class="comm-smtp-grid" @submit.prevent="saveDistribution">
-              <label class="comm-check"><input v-model="distributionForm.enabled" type="checkbox"><span>启用 GitHub 统一分发</span></label>
-              <label><span>发布仓库</span><input v-model="distributionForm.repository" placeholder="owner/repository" required></label>
-              <label style="grid-column:1/-1"><span>加速线路（每行一个 HTTPS 前缀，依次尝试，最后自动回退 GitHub）</span><textarea v-model="distributionForm.mirrors" rows="4" placeholder="https://gh-proxy.com/" /></label>
-              <div><button type="submit" class="comm-btn-primary" :disabled="busy">保存发布源</button></div>
-            </form>
-            <p class="comm-sub">最近成功同步：{{ distributionStatus?.updatedAt && !distributionStatus.updatedAt.startsWith('0001') ? new Date(distributionStatus.updatedAt).toLocaleString('zh-CN') : '尚未同步' }} · {{ distributionStatus?.entries || 0 }} 个发布文件</p>
-            <p v-if="distributionStatus?.lastError" class="comm-error">{{ distributionStatus.lastError }}</p>
-            <div><button type="button" class="comm-btn-sm" :disabled="busy" @click="refreshDistribution">{{ busy ? '同步中…' : '立即刷新版本与插件目录' }}</button></div>
-            <p class="comm-sub">安装包与插件由客户端直接下载；同步失败时保留上次可用目录。</p>
-          </div>
-          <!-- 人机验证配置 -->
-          <div v-else-if="tab === 'captcha'" class="comm-stack">
-            <form class="comm-smtp-grid" @submit.prevent="saveCaptcha">
-              <label style="grid-column:1/-1">
-                <span>登录 / 注册人机验证方式</span>
-                <select v-model="captchaForm.provider">
-                  <option value="builtin">内置 SVG 图形验证码（开箱即用，国内稳定）</option>
-                  <option value="turnstile">Cloudflare Turnstile（公网防刷，无感/一键通过）</option>
-                  <option value="off">关闭人机验证（仅内网受控环境建议）</option>
-                </select>
-              </label>
-              <template v-if="captchaForm.provider === 'turnstile'">
-                <label>
-                  <span>Cloudflare Turnstile Site Key（站点公钥）</span>
-                  <input v-model="captchaForm.turnstileSiteKey" placeholder="例如 0x4AAAAAAA..." required>
-                </label>
-                <label>
-                  <span>Cloudflare Turnstile Secret Key {{ captchaForm.hasSecret ? '（已加密保存，留空不修改）' : '' }}</span>
-                  <input v-model="captchaForm.turnstileSecret" type="password" placeholder="输入 Secret Key 或留空保持不变" :required="!captchaForm.hasSecret">
-                </label>
-              </template>
-              <div style="grid-column:1/-1;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
-                <span class="comm-sub">当前生效模式：<strong>{{ captchaEffective === 'turnstile' ? 'Cloudflare Turnstile' : captchaEffective === 'off' ? '已关闭' : '内置图形验证码' }}</strong>（保存后立即对官网与登录页生效，无需重启服务）</span>
-                <button type="submit" class="comm-btn-primary" :disabled="busy">保存人机验证配置</button>
+          <!-- 6. 官方中继池 -->
+          <div v-else-if="tab === 'relays'" class="adm-panel">
+            <header class="adm-panel-head">
+              <div>
+                <h2>官方中继池</h2>
+                <p>端到端 TLS 密文透传（锁定官方域名 SNI，不解密不落盘），客户端自动测速优选低延迟节点。</p>
               </div>
-            </form>
-          </div>
+              <button type="button" class="adm-btn-ghost" :disabled="busy" @click="loadTab('relays')">
+                <Icon name="refresh" :size="14" />
+                <span>刷新状态</span>
+              </button>
+            </header>
 
-          <!-- SMTP 配置 -->
-          <div v-else-if="tab === 'smtp'" class="comm-stack">
-            <form class="comm-smtp-grid" @submit.prevent="saveSMTP">
-              <label><span>SMTP 主机</span><input v-model="smtpForm.host" placeholder="例如 smtp.qq.com / smtp.exmail.qq.com" required></label>
-              <label><span>端口（465 TLS / 587 STARTTLS）</span><input v-model.number="smtpForm.port" type="number" min="1" max="65535" required></label>
-              <label><span>SMTP 用户名</span><input v-model="smtpForm.username" placeholder="通常与发件人邮箱一致"></label>
-              <label><span>SMTP 密码 / 授权码 {{ smtpForm.hasSecret ? '（已加密保存，留空不修改）' : '' }}</span><input v-model="smtpForm.password" type="password" placeholder="输入新密码或留空保持不变"></label>
-              <label><span>发件人邮箱</span><input v-model="smtpForm.from" type="email" placeholder="noreply@example.com" required></label>
-              <label><span>发件人名称</span><input v-model="smtpForm.fromName" placeholder="云舵 OpsDeck"></label>
-              <label class="comm-check"><input v-model="smtpForm.useTLS" type="checkbox"><span>启用隐式 TLS（端口 465 自动启用）</span></label>
-              <div style="display:flex;justify-content:flex-end"><button type="submit" class="comm-btn-primary">加密保存 SMTP</button></div>
-            </form>
-            <form class="comm-inline-form" @submit.prevent="testSMTP">
-              <input v-model="testEmailTo" type="email" placeholder="输入测试收件邮箱" style="flex: 1" required>
-              <button type="submit" class="comm-btn-sm">发送测试邮件</button>
-            </form>
-          </div>
+            <div class="adm-card">
+              <form class="adm-form-grid" @submit.prevent="createRelayNode">
+                <label><span>地区与线路名称</span><input v-model="relayForm.name" placeholder="例如：香港 · CMI / 上海 · 电信" required></label>
+                <label><span>监听端口（避开 80/443）</span><input v-model.number="relayForm.port" type="number" min="1024" max="65535" required></label>
+                <label><span>公网 IP / 地址（留空自动识别）</span><input v-model="relayForm.host" placeholder="留空则由节点首次心跳自动上报"></label>
+                <label><span>月流量上限 GB（0 不限，90% 自动排空）</span><input v-model.number="relayForm.monthlyQuotaGb" type="number" min="0" max="1000000"></label>
+                <label><span>每月流量重置日（1-28）</span><input v-model.number="relayForm.resetDay" type="number" min="1" max="28" required></label>
+                <label><span>节点备注（仅管理员可见）</span><input v-model="relayForm.note" placeholder="例如：1C1G · 200GB/月"></label>
+                <div class="adm-form-foot span-2">
+                  <div class="adm-quick-chips">
+                    <button type="button" class="adm-chip-btn" @click="relayForm.monthlyQuotaGb = 0">不限流量</button>
+                    <button type="button" class="adm-chip-btn" @click="relayForm.monthlyQuotaGb = 100">100 GB</button>
+                    <button type="button" class="adm-chip-btn" @click="relayForm.monthlyQuotaGb = 200">200 GB</button>
+                    <button type="button" class="adm-chip-btn" @click="relayForm.monthlyQuotaGb = 500">500 GB</button>
+                    <button type="button" class="adm-chip-btn" @click="relayForm.monthlyQuotaGb = 1024">1 TB</button>
+                  </div>
+                  <button type="submit" class="adm-btn-primary" :disabled="busy">生成一键安装命令</button>
+                </div>
+              </form>
+            </div>
 
-          <!-- 官方中继池 -->
-          <div v-else-if="tab === 'relays'" class="comm-stack">
-            <p class="comm-sub">
-              官方多中继池仅做端到端 TLS 密文透传（严格锁定官方域名 SNI，不解密、不落盘）；官网可安心开启 EdgeOne 缓存发现接口（30 秒），客户端自动并发测速并直连延迟最低的在线中继。
-            </p>
-            <form class="comm-smtp-grid" @submit.prevent="createRelayNode">
-              <label><span>地区与线路名称</span><input v-model="relayForm.name" placeholder="例如：香港 · CMI / 上海 · 电信 / 东京 · IIJ" required></label>
-              <label><span>监听端口（避开 80/443）</span><input v-model.number="relayForm.port" type="number" min="1024" max="65535" required></label>
-              <label><span>公网 IP / 地址（可选，留空心跳自动识别）</span><input v-model="relayForm.host" placeholder="留空则由节点首次心跳自动上报"></label>
-              <label><span>每月流量上限 GB（0 为不限，达 90% 自动排空）</span><input v-model.number="relayForm.monthlyQuotaGb" type="number" min="0" max="1000000"></label>
-              <label><span>每月流量重置日（1-28）</span><input v-model.number="relayForm.resetDay" type="number" min="1" max="28" required></label>
-              <label><span>节点备注（仅管理员可见）</span><input v-model="relayForm.note" placeholder="例如：1C1G · 200GB/月 · 预计服役至 2027-06"></label>
-              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-                <button type="button" class="comm-btn-sm" @click="relayForm.monthlyQuotaGb = 0">不限流量</button>
-                <button type="button" class="comm-btn-sm" @click="relayForm.monthlyQuotaGb = 100">100 GB</button>
-                <button type="button" class="comm-btn-sm" @click="relayForm.monthlyQuotaGb = 200">200 GB</button>
-                <button type="button" class="comm-btn-sm" @click="relayForm.monthlyQuotaGb = 500">500 GB</button>
-                <button type="button" class="comm-btn-sm" @click="relayForm.monthlyQuotaGb = 1024">1 TB</button>
-              </div>
-              <div style="display:flex;justify-content:flex-end;gap:8px">
-                <button type="button" class="comm-btn-sm" :disabled="busy" @click="loadTab('relays')">刷新状态</button>
-                <button type="submit" class="comm-btn-primary" :disabled="busy">生成一键安装命令</button>
-              </div>
-            </form>
-
-            <div v-if="relayInstallCommand" class="comm-token-box">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">
+            <div v-if="relayInstallCommand" class="adm-token-card">
+              <div class="adm-token-head">
                 <strong>一键安装命令（仅展示一次，含节点认证令牌，请在目标 Linux 服务器以 root 执行）</strong>
-                <button type="button" class="comm-btn-sm" @click="copyText(relayInstallCommand, '中继一键安装命令')">复制命令</button>
+                <button type="button" class="adm-btn-ghost sm" @click="copyText(relayInstallCommand, '中继一键安装命令')">复制命令</button>
               </div>
-              <code style="word-break:break-all;font-size:12px">{{ relayInstallCommand }}</code>
+              <code>{{ relayInstallCommand }}</code>
             </div>
 
-            <div class="comm-table-wrap">
-              <table class="comm-table">
-                <thead>
-                  <tr>
-                    <th>节点名称 / 备注</th>
-                    <th>接入地址</th>
-                    <th>状态</th>
-                    <th>本月流量</th>
-                    <th>操作</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="node in relayNodes" :key="node.id">
-                    <td>
-                      <strong>{{ node.name }}</strong>
-                      <div class="comm-sub">{{ node.id }}<span v-if="node.note"> · {{ node.note }}</span></div>
-                    </td>
-                    <td>
-                      <div>{{ node.host ? `${node.host}:${node.port}` : `待上报:${node.port}` }}</div>
-                      <div class="comm-sub">活跃连接 {{ node.activeConns || 0 }}<span v-if="node.version"> · v{{ node.version }}</span></div>
-                    </td>
-                    <td>{{ relayStatusLabel(node.status) }}</td>
-                    <td>
-                      <div>{{ formatRelayBytes(node.usedBytes) }} / {{ node.monthlyQuotaGb > 0 ? `${node.monthlyQuotaGb} GB` : '不限' }}</div>
-                      <div class="comm-sub">每月 {{ node.resetDay || 1 }} 日重置</div>
-                    </td>
-                    <td style="display:flex;gap:6px;flex-wrap:wrap">
-                      <button type="button" class="comm-btn-sm" :disabled="busy" @click="toggleRelayNode(node)">{{ node.enabled ? '停用' : '启用' }}</button>
-                      <button type="button" class="comm-btn-sm" :disabled="busy" @click="rotateRelayToken(node)">重置命令</button>
-                      <button type="button" class="comm-btn-sm" :disabled="busy" @click="deleteRelayNode(node)">删除</button>
-                    </td>
-                  </tr>
-                  <tr v-if="!relayNodes.length">
-                    <td colspan="5" class="comm-sub" style="text-align:center;padding:18px">暂未登记中继节点，新增节点并在服务器执行一键安装命令后即自动上线。</td>
-                  </tr>
-                </tbody>
-              </table>
+            <div v-if="relayNodes.length" class="adm-grouped-list">
+              <div v-for="node in relayNodes" :key="node.id" class="adm-grouped-row">
+                <div class="adm-row-meta">
+                  <div class="adm-row-title">
+                    <strong>{{ node.name }}</strong>
+                    <span class="adm-tag" :class="node.status === 'online' ? 'ok' : node.status === 'draining' ? 'warn' : 'muted'">
+                      {{ relayStatusLabel(node.status) }}
+                    </span>
+                  </div>
+                  <small>
+                    {{ node.host ? `${node.host}:${node.port}` : `待上报:${node.port}` }} · 连接 {{ node.activeConns || 0 }}
+                    · 本月 {{ formatRelayBytes(node.usedBytes) }} / {{ node.monthlyQuotaGb > 0 ? `${node.monthlyQuotaGb} GB` : '不限' }}
+                    （每月 {{ node.resetDay || 1 }} 日重置）
+                    <template v-if="node.note"> · {{ node.note }}</template>
+                  </small>
+                </div>
+                <div class="adm-row-actions">
+                  <button type="button" class="adm-btn-ghost sm" :disabled="busy" @click="toggleRelayNode(node)">{{ node.enabled ? '停用' : '启用' }}</button>
+                  <button type="button" class="adm-btn-ghost sm" :disabled="busy" @click="rotateRelayToken(node)">重置命令</button>
+                  <button type="button" class="adm-btn-danger sm" :disabled="busy" @click="deleteRelayNode(node)">删除</button>
+                </div>
+              </div>
+            </div>
+            <div v-else class="adm-empty">暂未登记中继节点，新增节点并在服务器执行一键安装命令后即自动上线。</div>
+          </div>
+
+          <!-- 7. 人机验证 -->
+          <div v-else-if="tab === 'captcha'" class="adm-panel">
+            <header class="adm-panel-head">
+              <div>
+                <h2>人机验证策略</h2>
+                <p>配置官网登录/注册的防刷验证方式；桌面客户端在 Turnstile 模式下自动兼容内置图形验证码。</p>
+              </div>
+              <span class="adm-quota-pill">
+                生效中：{{ captchaEffective === 'turnstile' ? 'Turnstile' : captchaEffective === 'off' ? '已关闭' : '内置图形' }}
+              </span>
+            </header>
+
+            <div class="adm-card">
+              <form class="adm-form-grid" @submit.prevent="saveCaptcha">
+                <label class="span-2">
+                  <span>登录 / 注册人机验证方式</span>
+                  <select v-model="captchaForm.provider">
+                    <option value="builtin">内置 SVG 图形验证码（开箱即用，国内稳定）</option>
+                    <option value="turnstile">Cloudflare Turnstile（公网防刷，无感/一键通过）</option>
+                    <option value="off">关闭人机验证（仅内网受控环境建议）</option>
+                  </select>
+                </label>
+                <template v-if="captchaForm.provider === 'turnstile'">
+                  <label>
+                    <span>Cloudflare Turnstile Site Key（站点公钥）</span>
+                    <input v-model="captchaForm.turnstileSiteKey" placeholder="例如 0x4AAAAAAA..." required>
+                  </label>
+                  <label>
+                    <span>Cloudflare Turnstile Secret Key {{ captchaForm.hasSecret ? '（已加密保存，留空不修改）' : '' }}</span>
+                    <input v-model="captchaForm.turnstileSecret" type="password" placeholder="输入 Secret Key 或留空保持不变" :required="!captchaForm.hasSecret">
+                  </label>
+                </template>
+                <div class="adm-form-foot span-2">
+                  <small class="adm-hint">保存后立即对官网与登录页生效，无需重启服务。</small>
+                  <button type="submit" class="adm-btn-primary" :disabled="busy">保存人机验证配置</button>
+                </div>
+              </form>
             </div>
           </div>
-        </main>
+
+          <!-- 8. SMTP 发信 -->
+          <div v-else-if="tab === 'smtp'" class="adm-panel">
+            <header class="adm-panel-head">
+              <div>
+                <h2>SMTP 邮件发信</h2>
+                <p>用于云端注册邮箱验证码与密码找回邮件，发信授权码加密存储不回传。</p>
+              </div>
+              <span class="adm-quota-pill">{{ smtpForm.hasSecret ? '已保存凭据' : '待配置' }}</span>
+            </header>
+
+            <div class="adm-card">
+              <form class="adm-form-grid" @submit.prevent="saveSMTP">
+                <label><span>SMTP 主机</span><input v-model="smtpForm.host" placeholder="例如 smtp.qq.com / smtp.exmail.qq.com" required></label>
+                <label><span>端口（465 TLS / 587 STARTTLS）</span><input v-model.number="smtpForm.port" type="number" min="1" max="65535" required></label>
+                <label><span>SMTP 用户名</span><input v-model="smtpForm.username" placeholder="通常与发件人邮箱一致"></label>
+                <label><span>SMTP 密码 / 授权码 {{ smtpForm.hasSecret ? '（已加密保存，留空不修改）' : '' }}</span><input v-model="smtpForm.password" type="password" placeholder="输入新密码或留空保持不变"></label>
+                <label><span>发件人邮箱</span><input v-model="smtpForm.from" type="email" placeholder="noreply@example.com" required></label>
+                <label><span>发件人名称</span><input v-model="smtpForm.fromName" placeholder="云舵 OpsDeck"></label>
+                <div class="adm-form-foot span-2">
+                  <label class="adm-check"><input v-model="smtpForm.useTLS" type="checkbox"><span>启用隐式 TLS（端口 465 自动启用）</span></label>
+                  <button type="submit" class="adm-btn-primary">加密保存 SMTP</button>
+                </div>
+              </form>
+            </div>
+
+            <div class="adm-card">
+              <form class="adm-inline-form" @submit.prevent="testSMTP">
+                <input v-model="testEmailTo" type="email" placeholder="输入测试收件邮箱，验证发信连通性" style="flex: 1" required>
+                <button type="submit" class="adm-btn-ghost">发送测试邮件</button>
+              </form>
+            </div>
+          </div>
+        </div>
       </section>
     </div>
   </Teleport>
 </template>
 
 <style scoped>
-.comm-backdrop.embedded { position: static; display: block; padding: 0; background: none; backdrop-filter: none; }
-.comm-backdrop.embedded .comm-dialog { width: 100%; max-height: none; box-sizing: border-box; box-shadow: none; padding: 32px; }
-.comm-smtp-grid textarea { padding: 12px; border: 1px solid #ffffff24; border-radius: 10px; background: #ffffff08; color: #e5e7eb; resize: vertical; font: inherit; }
-
-.comm-backdrop {
+.adm-backdrop {
   position: fixed;
   inset: 0;
   z-index: 2150;
@@ -640,83 +829,523 @@ watch(() => props.open, (v) => {
   background: rgba(8, 12, 22, 0.72);
   backdrop-filter: blur(10px);
 }
-.comm-dialog {
-  width: min(920px, 100%);
+.adm-backdrop.embedded {
+  position: static;
+  padding: 0;
+  display: block;
+  background: none;
+  backdrop-filter: none;
+}
+
+.adm-shell {
+  width: min(1060px, 100%);
   max-height: 90vh;
-  border-radius: 20px;
-  padding: 22px 24px;
-  background: #111827;
-  color: #f3f4f6;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.56);
+  overflow: auto;
+  display: grid;
+  grid-template-columns: 248px minmax(0, 1fr);
+  gap: 32px;
+  align-items: start;
+  padding: 24px;
+  border-radius: 22px;
+  background: var(--bg-soft, #0d1221);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.09));
+  color: var(--text, #e8ecf8);
+  position: relative;
+}
+.adm-shell.embedded {
+  width: 100%;
+  max-height: none;
+  overflow: visible;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+/* 左侧悬浮导航卡片（与个人控制台同款） */
+.adm-sidebar {
+  padding: 14px;
+  border-radius: 18px;
+  background: var(--card, rgba(255, 255, 255, 0.035));
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  backdrop-filter: blur(16px);
   display: flex;
   flex-direction: column;
+  gap: 10px;
+  position: sticky;
+  top: 96px;
+}
+.adm-profile {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 10px;
+  border-radius: 12px;
+  background: var(--card, rgba(255, 255, 255, 0.04));
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.06));
+}
+.adm-profile-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.adm-profile-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.adm-profile-meta strong {
+  font-size: 13.5px;
+  color: var(--text, #f4f7ff);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.adm-super-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(245, 158, 11, 0.18);
+  color: #f59e0b;
+  flex-shrink: 0;
+}
+.adm-profile-meta small {
+  font-size: 11.5px;
+  color: var(--muted, #8f9bb6);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.adm-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.adm-nav-group {
+  padding: 8px 10px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  color: var(--muted, #8f9bb6);
+  opacity: 0.8;
+}
+.adm-nav button,
+.adm-sidebar-foot button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted, #a7b3cc);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+.adm-nav button:hover,
+.adm-sidebar-foot button:hover {
+  background: var(--card-hover, rgba(255, 255, 255, 0.06));
+  color: var(--text, #f8fafc);
+}
+.adm-nav button.active {
+  background: color-mix(in srgb, var(--accent, #3b82f6) 16%, transparent);
+  color: var(--text, #ffffff);
+  font-weight: 600;
+}
+.adm-count {
+  margin-left: auto;
+  font-style: normal;
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--card-hover, rgba(255, 255, 255, 0.08));
+  color: var(--muted, #cbd5e1);
+}
+.adm-divider {
+  height: 1px;
+  background: var(--border, rgba(255, 255, 255, 0.08));
+  margin: 2px 4px;
+}
+
+/* 右侧主内容 */
+.adm-main {
+  min-width: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.adm-close {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+  background: var(--card, rgba(255, 255, 255, 0.05));
+  color: var(--text, #cbd5e1);
+  font-size: 18px;
+  cursor: pointer;
+}
+.adm-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.adm-panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.adm-panel-head h2 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text, #f8fafc);
+}
+.adm-panel-head p {
+  margin: 6px 0 0;
+  font-size: 13.5px;
+  color: var(--muted, #8f9bb6);
+  line-height: 1.55;
+}
+.adm-quota-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--card, rgba(255, 255, 255, 0.05));
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  color: var(--text, #cbd5e1);
+  white-space: nowrap;
+}
+
+/* KPI 卡片（同个人控制台总览卡片语言） */
+.adm-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 14px;
 }
-.comm-head { display: flex; justify-content: space-between; align-items: flex-start; }
-.comm-eyebrow { font-size: 11px; color: #f59e0b; font-weight: 600; letter-spacing: 0.08em; }
-.comm-head h3 { margin: 4px 0 0; font-size: 20px; }
-.comm-close {
-  width: 30px; height: 30px; border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.12); background: rgba(255, 255, 255, 0.06);
-  color: #e5e7eb; font-size: 18px; cursor: pointer;
+.adm-kpi-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 18px 20px;
+  border-radius: 16px;
+  background: var(--card, rgba(255, 255, 255, 0.035));
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  color: var(--text, #f8fafc);
+  text-align: left;
+  cursor: pointer;
+  transition: transform 0.18s ease, border-color 0.18s ease, background 0.18s ease;
 }
-.comm-tabs { display: flex; gap: 6px; flex-wrap: wrap; border-bottom: 1px solid rgba(255, 255, 255, 0.1); padding-bottom: 10px; }
-.comm-tabs button {
-  padding: 7px 14px; border-radius: 10px; border: 1px solid transparent;
-  background: transparent; color: #9ca3af; font-size: 13px; font-weight: 600; cursor: pointer;
+.adm-kpi-card.static { cursor: default; }
+.adm-kpi-card:not(.static):hover {
+  transform: translateY(-2px);
+  background: var(--card-hover, rgba(255, 255, 255, 0.06));
+  border-color: var(--border-strong, rgba(255, 255, 255, 0.18));
 }
-.comm-tabs button.active {
-  background: rgba(59, 130, 246, 0.22); border-color: rgba(96, 165, 250, 0.4); color: #fff;
+.adm-kpi-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  color: var(--muted, #94a3b8);
 }
-.comm-body { overflow: auto; min-height: 280px; }
-.comm-kpi-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-.comm-kpi {
-  padding: 16px; border-radius: 14px;
-  background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08);
-  display: flex; flex-direction: column; gap: 6px;
+.adm-kpi-card strong {
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
 }
-.comm-kpi span { font-size: 12px; color: #9ca3af; }
-.comm-kpi strong { font-size: 22px; color: #fff; }
-.comm-kpi small { font-size: 11.5px; color: #60a5fa; }
-.comm-stack { display: flex; flex-direction: column; gap: 12px; }
-.comm-inline-form { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-.comm-inline-form input, .comm-inline-form select, .comm-table input, .comm-table select, .comm-smtp-grid input {
-  height: 34px; padding: 0 10px; border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.14); background: rgba(255, 255, 255, 0.05);
-  color: #f8fafc; font-size: 12.5px;
+.adm-kpi-card small {
+  font-size: 12px;
+  color: var(--accent, #60a5fa);
 }
-.comm-smtp-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.comm-smtp-grid label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: #cbd5e1; }
-.comm-check { display: inline-flex; flex-direction: row !important; align-items: center; gap: 6px; font-size: 12.5px; color: #cbd5e1; }
-.comm-table-wrap { overflow: auto; border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.08); }
-.comm-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-.comm-table th, .comm-table td { padding: 10px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.07); text-align: left; }
-.comm-table th { background: rgba(255, 255, 255, 0.04); color: #94a3b8; font-weight: 600; }
-.comm-sub { font-size: 11.5px; color: #94a3b8; }
-.comm-actions { display: flex; gap: 6px; }
-.comm-btn-primary {
-  height: 34px; padding: 0 14px; border: 0; border-radius: 8px;
-  background: linear-gradient(135deg, #2563eb, #3b82f6); color: #fff; font-weight: 600; font-size: 12.5px; cursor: pointer;
+
+/* 分组卡片与列表（对齐个人控制台 grouped-list） */
+.adm-card {
+  padding: 18px 20px;
+  border-radius: 16px;
+  background: var(--card, rgba(255, 255, 255, 0.035));
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
 }
-.comm-btn-sm {
-  height: 30px; padding: 0 10px; border-radius: 8px;
-  border: 1px solid rgba(96, 165, 250, 0.4); background: rgba(59, 130, 246, 0.16); color: #dbeafe; font-size: 12px; cursor: pointer;
+.adm-grouped-list {
+  border-radius: 16px;
+  background: var(--card, rgba(255, 255, 255, 0.03));
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  overflow: hidden;
 }
-.comm-btn-danger {
-  height: 30px; padding: 0 10px; border-radius: 8px;
-  border: 1px solid rgba(239, 68, 68, 0.45); background: rgba(239, 68, 68, 0.16); color: #fecaca; font-size: 12px; cursor: pointer;
+.adm-grouped-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.07));
+  flex-wrap: wrap;
 }
-.comm-token-card {
-  padding: 12px; border-radius: 12px;
-  background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.3);
-  display: flex; flex-direction: column; gap: 8px;
+.adm-grouped-row:last-child { border-bottom: 0; }
+.adm-row-identity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 180px;
 }
-.comm-token-head { display: flex; justify-content: space-between; align-items: center; }
-.comm-token-card code { font-size: 11.5px; color: #a7f3d0; word-break: break-all; }
-.comm-error { margin: 0; padding: 9px 11px; border-radius: 10px; background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.35); color: #fca5a5; font-size: 12.5px; }
-.comm-ok { margin: 0; padding: 9px 11px; border-radius: 10px; background: rgba(16, 185, 129, 0.14); border: 1px solid rgba(16, 185, 129, 0.35); color: #6ee7b7; font-size: 12.5px; }
-@media (max-width: 720px) {
-  .comm-kpi-grid, .comm-smtp-grid { grid-template-columns: 1fr; }
+.adm-row-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+}
+.adm-row-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13.5px;
+  color: var(--text, #f8fafc);
+}
+.adm-row-meta small {
+  font-size: 12px;
+  color: var(--muted, #94a3b8);
+  line-height: 1.45;
+}
+.adm-user-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.adm-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.adm-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--card-hover, rgba(255, 255, 255, 0.08));
+  color: var(--text, #e2e8f0);
+}
+.adm-code.sm { font-size: 11.5px; }
+
+.adm-tag {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+.adm-tag.ok { background: rgba(16, 185, 129, 0.16); color: #34d399; }
+.adm-tag.warn { background: rgba(245, 158, 11, 0.16); color: #fbbf24; }
+.adm-tag.danger { background: rgba(239, 68, 68, 0.16); color: #f87171; }
+.adm-tag.muted { background: var(--card-hover, rgba(255, 255, 255, 0.08)); color: var(--muted, #94a3b8); }
+
+/* 表单与控件 */
+.adm-inline-form {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.adm-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.adm-form-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--muted, #cbd5e1);
+}
+.adm-form-grid .span-2 { grid-column: 1 / -1; }
+.adm-form-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+}
+.adm-hint {
+  font-size: 12px;
+  color: var(--muted, #94a3b8);
+}
+
+.adm-inline-form input,
+.adm-inline-form select,
+.adm-user-controls input,
+.adm-user-controls select,
+.adm-form-grid input:not([type="checkbox"]),
+.adm-form-grid select,
+.adm-form-grid textarea {
+  height: 36px;
+  padding: 0 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.14));
+  background: var(--card, rgba(255, 255, 255, 0.04));
+  color: var(--text, #f8fafc);
+  font-size: 13px;
+  font-family: inherit;
+  box-sizing: border-box;
+}
+.adm-form-grid textarea {
+  height: auto;
+  padding: 10px 12px;
+  resize: vertical;
+}
+.adm-check {
+  display: inline-flex !important;
+  flex-direction: row !important;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--text, #cbd5e1);
+  cursor: pointer;
+}
+.adm-quick-chips {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.adm-chip-btn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+  background: var(--card, rgba(255, 255, 255, 0.04));
+  color: var(--muted, #cbd5e1);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.adm-chip-btn:hover {
+  color: var(--text, #fff);
+  border-color: var(--accent, #60a5fa);
+}
+
+/* 按钮 */
+.adm-btn-primary,
+.adm-btn-ghost,
+.adm-btn-danger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: opacity 0.16s ease, background 0.16s ease;
+}
+.adm-btn-primary.sm,
+.adm-btn-ghost.sm,
+.adm-btn-danger.sm {
+  height: 30px;
+  padding: 0 11px;
+  font-size: 12px;
+  border-radius: 8px;
+}
+.adm-btn-primary {
+  border: 0;
+  background: linear-gradient(135deg, #2563eb, #4f46e5);
+  color: #fff;
+}
+.adm-btn-primary:hover { opacity: 0.92; }
+.adm-btn-ghost {
+  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.14));
+  background: var(--card, rgba(255, 255, 255, 0.05));
+  color: var(--text, #e2e8f0);
+}
+.adm-btn-ghost:hover { background: var(--card-hover, rgba(255, 255, 255, 0.1)); }
+.adm-btn-danger {
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  background: rgba(239, 68, 68, 0.12);
+  color: #f87171;
+}
+.adm-btn-danger:hover { background: rgba(239, 68, 68, 0.22); }
+.adm-btn-primary:disabled,
+.adm-btn-ghost:disabled,
+.adm-btn-danger:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* 令牌/命令展示卡 */
+.adm-token-card {
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: rgba(16, 185, 129, 0.1);
+  border: 1px solid rgba(16, 185, 129, 0.3);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.adm-token-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.adm-token-card code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  word-break: break-all;
+  color: #34d399;
+}
+
+.adm-alert {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 12px;
+  font-size: 13px;
+}
+.adm-alert-error {
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.32);
+  color: #f87171;
+}
+.adm-alert-ok {
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.32);
+  color: #34d399;
+}
+.adm-empty {
+  padding: 40px 20px;
+  text-align: center;
+  border-radius: 16px;
+  border: 1px dashed var(--border, rgba(255, 255, 255, 0.12));
+  color: var(--muted, #8f9bb6);
+  font-size: 13.5px;
+}
+
+@media (max-width: 860px) {
+  .adm-shell { grid-template-columns: 1fr; gap: 20px; }
+  .adm-sidebar { position: static; }
+  .adm-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 600px) {
+  .adm-kpi-grid,
+  .adm-form-grid { grid-template-columns: 1fr; }
 }
 </style>

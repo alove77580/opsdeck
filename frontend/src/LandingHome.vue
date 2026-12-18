@@ -11,7 +11,17 @@ import { desktopEnvironment } from './desktopDownload.mjs'
 import { loadDesktopDownloads, type DesktopDownloadItem as DownloadItem } from './desktopDownloads'
 import { themeWaveTransition } from './uiEffects'
 import { formatStarCount, locale, messages, setLocale, toggleLocale } from './i18n'
+import {
+  navigateOfficial,
+  officialGithubMeta,
+  officialHomeTab,
+  officialPluginsCount,
+  officialTheme,
+  officialUser,
+  openOfficialAuth,
+} from './officialState'
 
+const props = defineProps<{ embeddedInShell?: boolean }>()
 const emit = defineEmits<{ enterWeb: [] }>()
 
 interface PublicPluginItem {
@@ -37,8 +47,22 @@ interface GithubMeta {
 }
 
 const t = computed(() => messages.value)
-const theme = ref<'dark' | 'light'>('dark')
-const activeTab = ref<'home' | 'plugins'>('home')
+const theme = computed({
+  get: () => (props.embeddedInShell ? officialTheme.value : localTheme.value),
+  set: (v: 'dark' | 'light') => {
+    if (props.embeddedInShell) officialTheme.value = v
+    else localTheme.value = v
+  },
+})
+const localTheme = ref<'dark' | 'light'>('dark')
+const activeTab = computed({
+  get: () => (props.embeddedInShell ? officialHomeTab.value : localActiveTab.value),
+  set: (v: 'home' | 'plugins') => {
+    if (props.embeddedInShell) officialHomeTab.value = v
+    else localActiveTab.value = v
+  },
+})
+const localActiveTab = ref<'home' | 'plugins'>('home')
 const videoRef = ref<HTMLVideoElement | null>(null)
 const videoStarted = ref(false)
 const env = desktopEnvironment(navigator)
@@ -54,7 +78,8 @@ const pluginQuery = ref('')
 const activePlugin = ref<PublicPluginItem | null>(null)
 
 // GitHub 仓库与星标实时同步（默认 alove77580/opsdeck）
-const githubMeta = ref<GithubMeta>({
+const githubMeta = computed(() => (props.embeddedInShell ? officialGithubMeta.value : localGithubMeta.value))
+const localGithubMeta = ref<GithubMeta>({
   repository: 'alove77580/opsdeck',
   url: 'https://github.com/alove77580/opsdeck',
   stars: -1,
@@ -89,8 +114,20 @@ const planBadgeText = computed(() => {
   return map[currentPlan.value] || currentPlan.value.toUpperCase()
 })
 
+function goAccountRoute(target: 'console' | 'admin') {
+  if (props.embeddedInShell) {
+    navigateOfficial(target)
+    return
+  }
+  window.location.href = target === 'admin' ? '/admin' : '/console'
+}
+
 function openAuthModal(mode: 'login' | 'register' | 'reset' = 'login') {
   mobileMenuOpen.value = false
+  if (props.embeddedInShell) {
+    openOfficialAuth(mode)
+    return
+  }
   authModalMode.value = mode
   authModalOpen.value = true
 }
@@ -101,7 +138,7 @@ async function loadGithubMeta() {
     if (!res.ok) return
     const data = await res.json()
     if (data?.repository) {
-      githubMeta.value = {
+      localGithubMeta.value = {
         repository: data.repository,
         url: data.url || `https://github.com/${data.repository}`,
         stars: typeof data.stars === 'number' ? data.stars : -1,
@@ -259,6 +296,7 @@ async function loadPlugins() {
     if (!res.ok) throw new Error('catalog-error')
     const data = await res.json()
     plugins.value = Array.isArray(data?.plugins) ? data.plugins : []
+    officialPluginsCount.value = plugins.value.length
   } catch {
     pluginsError.value = t.value.plugins.error
     plugins.value = []
@@ -274,17 +312,19 @@ function switchPluginChannel(next: 'stable' | 'beta') {
 }
 
 onMounted(() => {
-  try {
-    const saved = localStorage.getItem('yunduo-landing-theme')
-    if (saved === 'light' || saved === 'dark') theme.value = saved
-  } catch { /* 忽略存储异常 */ }
+  if (!props.embeddedInShell) {
+    try {
+      const saved = localStorage.getItem('opsdeck.landing.theme') || localStorage.getItem('yunduo-landing-theme')
+      if (saved === 'light' || saved === 'dark') theme.value = saved
+    } catch { /* 忽略存储异常 */ }
+    void loadCloudAndAccount()
+    void loadGithubMeta()
+  }
   syncTabFromHash()
   window.addEventListener('hashchange', syncTabFromHash)
   document.addEventListener('click', handleDocumentClick)
   void loadDownloads()
   void loadPlugins()
-  void loadCloudAndAccount()
-  void loadGithubMeta()
 })
 
 onUnmounted(() => {
@@ -294,16 +334,16 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="yd-landing" :data-theme="theme">
-    <div class="yd-bg" aria-hidden="true">
+  <div class="yd-landing" :class="{ 'in-shell': embeddedInShell }" :data-theme="theme">
+    <div v-if="!embeddedInShell" class="yd-bg" aria-hidden="true">
       <div class="yd-blob b1"></div>
       <div class="yd-blob b2"></div>
       <div class="yd-blob b3"></div>
       <div class="yd-grain"></div>
     </div>
 
-    <!-- 居中悬浮毛玻璃胶囊导航（保持云舵形态，吸收 kettu.sh 导航精炼度与 GitHub 星标/语言切换） -->
-    <header class="yd-nav-wrap">
+    <!-- 居中悬浮毛玻璃胶囊导航（壳层模式下由 OfficialNavbar 全局托管，避免重复渲染） -->
+    <header v-if="!embeddedInShell" class="yd-nav-wrap">
       <nav class="yd-nav" :aria-label="t.nav.aria" @keydown.esc="accountMenuOpen = false; mobileMenuOpen = false">
         <a class="yd-brand" href="#top" @click.prevent="openTab('home')">
           <span class="yd-brand-dot"><Icon name="compass" :size="15" /></span>
@@ -796,9 +836,13 @@ onUnmounted(() => {
 
           <div class="yd-footer-col">
             <h4>{{ t.footer.colAccount }}</h4>
-            <a v-if="!currentUser" href="#login" @click.prevent="openAuthModal('login')">{{ t.footer.linkLogin }}</a>
-            <a href="/console">{{ t.footer.linkConsole }}</a>
-            <a v-if="currentUser && (currentUser.isSuper || currentUser.role === 'admin')" href="/admin">{{ t.footer.linkAdmin }}</a>
+            <a v-if="!(embeddedInShell ? officialUser : currentUser)" href="#login" @click.prevent="openAuthModal('login')">{{ t.footer.linkLogin }}</a>
+            <a href="/console" @click.prevent="goAccountRoute('console')">{{ t.footer.linkConsole }}</a>
+            <a
+              v-if="(embeddedInShell ? officialUser : currentUser) && ((embeddedInShell ? officialUser : currentUser)?.isSuper || (embeddedInShell ? officialUser : currentUser)?.role === 'admin')"
+              href="/admin"
+              @click.prevent="goAccountRoute('admin')"
+            >{{ t.footer.linkAdmin }}</a>
           </div>
         </div>
 
@@ -847,6 +891,7 @@ onUnmounted(() => {
     </div>
 
     <CloudAuthModal
+      v-if="!embeddedInShell"
       :open="authModalOpen"
       :initial-mode="authModalMode"
       :registration-enabled="cloudInfo.registrationEnabled"
@@ -887,6 +932,9 @@ onUnmounted(() => {
   position: relative;
   overflow-x: hidden;
   transition: background-color 0.45s var(--ease), color 0.45s var(--ease);
+}
+.yd-landing.in-shell {
+  background: transparent;
 }
 
 .yd-landing[data-theme="light"] {
