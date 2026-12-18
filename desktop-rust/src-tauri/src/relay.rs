@@ -90,7 +90,9 @@ pub struct RelayProbeResult {
     pub id: String,
     pub group_id: String,
     pub name: String,
+    #[serde(skip_serializing)]
     pub host: String,
+    #[serde(skip_serializing)]
     pub port: u16,
     pub online: bool,
     pub milliseconds: u128,
@@ -121,7 +123,9 @@ pub struct ActiveRelaySummary {
     pub id: String,
     pub group_id: String,
     pub name: String,
+    #[serde(skip_serializing)]
     pub host: String,
+    #[serde(skip_serializing)]
     pub port: u16,
     pub latency_ms: u128,
     pub is_custom: bool,

@@ -1765,15 +1765,31 @@ fn metrics(app: &tauri::AppHandle) -> Result<Value, String> {
     cache
         .result
         .clone()
-        .unwrap_or_else(|| Err("正在采集运行状况，请稍后刷新".into()))
+        .unwrap_or_else(|| {
+            Ok(json!({
+                "pending": true,
+                "sampled": false,
+                "total": 0.0,
+                "cpu": 0.0,
+                "groups": [],
+                "processes": [],
+                "at": std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0),
+                "message": "正在采集运行状况，请稍候…"
+            }))
+        })
 }
 fn collect_metrics(app: &tauri::AppHandle) -> Result<Value, String> {
     #[cfg(target_os = "windows")]
     {
+        use std::io::Read;
         use std::os::windows::process::CommandExt;
         let self_pid = std::process::id();
+        // 强制 UTF-8 输出，仅提取 --type= 标记避免超长命令行塞满 4KB 管道缓冲区；同时并发读取 stdout 防止死锁。
         let script = format!(
-            "$all=@(Get-CimInstance Win32_Process);$ids=@([uint32]{self_pid});for($i=0;$i -lt 5;$i++){{$more=@($all | Where-Object {{$ids -contains $_.ParentProcessId -and $ids -notcontains $_.ProcessId}} | ForEach-Object {{$_.ProcessId}});if(!$more.Count){{break}};$ids+=$more}};$cmdMap=@{{}};foreach($p in $all){{if($ids -contains $p.ProcessId){{$cmdMap[$p.ProcessId]=$p.CommandLine}}}};@(Get-Process -Id $ids -ErrorAction SilentlyContinue | ForEach-Object {{[PSCustomObject]@{{Id=$_.Id;ProcessName=$_.ProcessName;WorkingSet64=$_.WorkingSet64;CPU=$_.CPU;CommandLine=$cmdMap[[uint32]$_.Id]}}}}) | ConvertTo-Json -Compress"
+            "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;$all=@(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CommandLine);$ids=@([uint32]{self_pid});for($i=0;$i -lt 5;$i++){{$more=@($all | Where-Object {{$ids -contains $_.ParentProcessId -and $ids -notcontains $_.ProcessId}} | ForEach-Object {{$_.ProcessId}});if(!$more.Count){{break}};$ids+=$more}};$cmdMap=@{{}};foreach($p in $all){{if($ids -contains $p.ProcessId){{$c=[string]$p.CommandLine;if($c.Length -gt 240){{$m=[regex]::Match($c,'--type=[^\\s\"]+');$c=if($m.Success){{$m.Value}}else{{$c.Substring(0,240)}}}};$cmdMap[$p.ProcessId]=$c}}}};@(Get-Process -Id $ids -ErrorAction SilentlyContinue | ForEach-Object {{[PSCustomObject]@{{Id=$_.Id;ProcessName=$_.ProcessName;WorkingSet64=$_.WorkingSet64;CPU=$_.CPU;CommandLine=$cmdMap[[uint32]$_.Id]}}}}) | ConvertTo-Json -Compress"
         );
         let mut child = Command::new("powershell.exe")
             .args(["-NoProfile", "-NonInteractive", "-Command", &script])
@@ -1782,12 +1798,21 @@ fn collect_metrics(app: &tauri::AppHandle) -> Result<Value, String> {
             .stderr(std::process::Stdio::null())
             .spawn()
             .map_err(|_| "无法读取运行状况")?;
+        let mut stdout_pipe = child
+            .stdout
+            .take()
+            .ok_or_else(|| "无法读取运行状况输出".to_owned())?;
+        let reader = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stdout_pipe.read_to_end(&mut buf);
+            buf
+        });
         let started = Instant::now();
-        loop {
+        let status = loop {
             match child.try_wait() {
-                Ok(Some(_)) => break,
-                Ok(None) if started.elapsed().as_secs() < 10 => {
-                    std::thread::sleep(std::time::Duration::from_millis(50));
+                Ok(Some(status)) => break status,
+                Ok(None) if started.elapsed().as_secs() < 12 => {
+                    std::thread::sleep(std::time::Duration::from_millis(40));
                 }
                 _ => {
                     let _ = child.kill();
@@ -1795,13 +1820,16 @@ fn collect_metrics(app: &tauri::AppHandle) -> Result<Value, String> {
                     return Err("运行状况采样超时或进程异常".into());
                 }
             }
-        }
-        let output = child.wait_with_output().map_err(|_| "读取运行状况失败")?;
-        if !output.status.success() {
+        };
+        let stdout_bytes = reader.join().unwrap_or_default();
+        if !status.success() {
             return Err("运行状况采样失败".into());
         }
+        let cleaned = stdout_bytes
+            .strip_prefix(&[0xEF, 0xBB, 0xBF])
+            .unwrap_or(&stdout_bytes);
         let raw: Value =
-            serde_json::from_slice(&output.stdout).map_err(|_| "运行状况暂不可用".to_owned())?;
+            serde_json::from_slice(cleaned).map_err(|_| "运行状况暂不可用".to_owned())?;
         let rows: Vec<Value> = match raw {
             Value::Array(items) => items,
             Value::Object(_) => vec![raw],
