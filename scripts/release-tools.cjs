@@ -244,6 +244,11 @@ async function includeMacDesktop(output, project = root, privateFile = ensureSig
   const metadata = path.join(input, 'latest-mac.yml');
   if (!fs.existsSync(metadata)) return false;
   const content = fs.readFileSync(metadata, 'utf8');
+  // 旧 Electron 构建缓存不能重新进入只支持 Rust 的发行包。
+  if (!/^opsdeckRuntime:\s*rust-tauri\s*$/m.test(content)) {
+    console.warn('Mac 缓存不是 Rust 安装包，本次跳过；请先运行 Rust Mac 构建入口。');
+    return false;
+  }
   const version = content.match(/^version:\s*['"]?(\d+\.\d+\.\d+)['"]?\s*$/m)?.[1];
   if (!version) throw Error('Mac 更新描述文件缺少有效版本');
   // Mac 为可选附带产物；文件未齐时不发布该平台，也不阻断已完成的 Windows 构建。

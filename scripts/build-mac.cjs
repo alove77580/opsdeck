@@ -23,7 +23,7 @@ async function main() {
     const archive = path.join(root, 'dist/autoship-desktop-mac.tar.gz');
     createMacBundle(staging, `${archive}.tmp`);
     fs.renameSync(`${archive}.tmp`, archive);
-    fs.writeFileSync(path.join(root, '.local/mac-bundle.json'), JSON.stringify({ signed: args.has('--signed'), installMode: 'manual', sha512: describeReleaseFile(archive).sha512 }, null, 2) + '\n');
+    fs.writeFileSync(path.join(root, '.local/mac-bundle.json'), JSON.stringify({ runtime: 'rust-tauri', signed: args.has('--signed'), installMode: 'manual', sha512: describeReleaseFile(archive).sha512 }, null, 2) + '\n');
     console.log(archive);
   } finally { fs.rmSync(staging, { recursive: true, force: true }); }
 }

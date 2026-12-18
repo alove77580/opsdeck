@@ -92,7 +92,7 @@ function buildRustDesktop({ signed = false } = {}) {
           return `  - url: ${name}\n    sha512: ${crypto.createHash('sha512').update(content).digest('base64')}\n    size: ${content.length}\n`;
         };
         // Rust Mac 暂不提供应用内静默更新，分发包统一标记为手动安装。
-        fs.writeFileSync(path.join(staging, 'latest-mac.yml'), `version: ${version}\nfiles:\n${file(zip)}${file(artifactName)}opsdeckInstallMode: manual\n`);
+        fs.writeFileSync(path.join(staging, 'latest-mac.yml'), `version: ${version}\nfiles:\n${file(zip)}${file(artifactName)}opsdeckRuntime: rust-tauri\nopsdeckInstallMode: manual\n`);
       }
       const files = fs.readdirSync(staging);
       if (files.some(name => fs.statSync(path.join(staging, name)).size === 0)) throw Error('构建产物为空。');

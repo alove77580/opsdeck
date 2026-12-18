@@ -42,7 +42,7 @@ if [[ "$skip_build" == false ]]; then
 fi
 archive="$AUTOSHIP_ROOT/dist/autoship-desktop-mac.tar.gz"
 [[ -f "$archive" ]] || { echo '缺少 Mac 部署包，请先执行一键推送构建。' >&2; exit 1; }
-node -e 'const fs=require("fs"),p=require("path"),c=require("crypto"),root=process.argv[1],r=JSON.parse(fs.readFileSync(p.join(root,".local/mac-bundle.json")));if(!r.signed&&r.installMode!=="manual")throw Error("旧内部包没有手动安装标记，请重新构建后推送");if(r.sha512!==c.createHash("sha512").update(fs.readFileSync(p.join(root,"dist/autoship-desktop-mac.tar.gz"))).digest("base64"))throw Error("部署包摘要与构建记录不符，请重新构建")' "$AUTOSHIP_ROOT"
+node -e 'const fs=require("fs"),p=require("path"),c=require("crypto"),root=process.argv[1],r=JSON.parse(fs.readFileSync(p.join(root,".local/mac-bundle.json")));if(r.runtime!=="rust-tauri")throw Error("仅允许发布 Rust Mac 构建包，请重新构建");if(!r.signed&&r.installMode!=="manual")throw Error("旧内部包没有手动安装标记，请重新构建后推送");if(r.sha512!==c.createHash("sha512").update(fs.readFileSync(p.join(root,"dist/autoship-desktop-mac.tar.gz"))).digest("base64"))throw Error("部署包摘要与构建记录不符，请重新构建")' "$AUTOSHIP_ROOT"
 echo "目标：$ssh_user@$server:$port"
 echo "后端目录：$directory"
 echo '范围：仅 Mac 桌面安装包和更新指针，保留 Windows 更新源，不重启业务服务。'
