@@ -1226,6 +1226,16 @@ func (a *App) frontend(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "接口不存在")
 		return
 	}
+	// 公司私有部署仅提供工作台；查询参数随跳转保留，兼容旧收藏和任务链接。
+	if os.Getenv("AUTOSHIP_WORKSPACE_ONLY") == "true" && (r.URL.Path == "/" || r.URL.Path == "/console" || r.URL.Path == "/admin") {
+		target := "/web"
+		if r.URL.RawQuery != "" {
+			target += "?" + r.URL.RawQuery
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		http.Redirect(w, r, target, http.StatusFound)
+		return
+	}
 	filename := filepath.Join(a.webDir, filepath.FromSlash(r.URL.Path))
 	rel, err := filepath.Rel(a.webDir, filename)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {

@@ -2,6 +2,14 @@
   "schemaVersion": 1,
   "entries": [
     {
+      "id": "fnos-private-distribution-migration-20261218",
+      "date": "2026-12-18",
+      "category": "优化",
+      "title": "公司私有部署迁移统一更新源",
+      "description": "飞牛首页直接进入公司工作台；桌面端和插件通过 GitHub 签名发布及加速线路更新，保留公司业务连接、账号和现有数据。升级先完整备份并核对数据，失败可恢复原版本。",
+      "scopes": ["frontend", "backend", "deployment"]
+    },
+    {
       "id": "ai-personal-model-config-20261117",
       "date": "2026-11-17",
       "category": "修复",

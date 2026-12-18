@@ -582,6 +582,8 @@ try:
             backup_data = os.path.join(backup, 'data')
             os.mkdir(backup_data, 0o700)
             helper(data, backup_data, 'cp -a /source/. /dest/')
+            # 停服状态逐文件核对完整备份，确认附件、数据库与密钥均已复制后才切换版本。
+            helper(data, backup_data, 'diff -qr /source /dest')
             backup_complete = True
         else:
             print('仅切换前端文件，保留后端进程与数据；已备份前一版本记录。', flush=True)
@@ -611,6 +613,13 @@ try:
     if isinstance(environment, list):
         environment = dict(item.split('=', 1) if '=' in item else (item, None) for item in environment)
     environment['AUTOSHIP_WEB_DIR'] = '/opt/autoship/web'
+    # 飞牛只提供公司工作台，旧更新入口从 GitHub 签名目录转接；业务数据仍使用原挂载。
+    environment['AUTOSHIP_WORKSPACE_ONLY'] = 'true'
+    environment['AUTOSHIP_DISTRIBUTION_ENABLED'] = 'true'
+    previous_environment = dict(item.split('=', 1) for item in existing['Config'].get('Env', []) if '=' in item) if existing else {}
+    environment_changed = any(previous_environment.get(key) != value for key, value in environment.items())
+    if frontend_only and environment_changed:
+        raise RuntimeError('首次启用公司工作台及统一更新源需要前后端一起部署')
     service['environment'] = environment
     documents_changed = configure_document_mount(service, existing, mode == 'frontend')
     Path(compose).write_text(json.dumps(config, ensure_ascii=False))
@@ -622,7 +631,7 @@ try:
     switch_components(components)
     if frontend_only:
         print('前端版本已切换，无需重启容器。', flush=True)
-    elif mounted and not rebuild and not documents_changed:
+    elif mounted and not rebuild and not documents_changed and not environment_changed:
         print('后端版本已切换，仅启动原 OpsDeck 容器。', flush=True)
         # 上方已停止并备份数据，重新启动同一容器即可加载新的程序链接。
         run(['docker', 'start', existing['Id']])

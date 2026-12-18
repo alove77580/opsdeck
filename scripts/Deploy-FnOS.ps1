@@ -281,7 +281,7 @@ if ($Interactive -and -not $Plan) {
         Write-Host ''
         Write-Host '选择部署范围：'
         Write-Host '  1. 仅后端'
-        Write-Host '  2. 仅前端（官网 + /web）'
+        Write-Host '  2. 仅前端（公司 Web 工作台）'
         Write-Host '  3. 前后端一起（含新版 Rust 桌面端）'
         Write-Host '  4. 仅推送云舵 Rust 桌面端底座'
         Write-Host '  5. 清除本机 SSH 密码'
