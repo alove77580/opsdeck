@@ -23,14 +23,17 @@ async function overview(overrides = {}) {
     discovery: { at: '2026-12-04', sites: [{ valid: true }], containers: [{ state: 'running' }] },
     data: { total: 0, succeeded: 0, completed: 0, attentionCount: 0, attention: [], recent: [], days: [] },
     days: 7, selectedDate: '', period: '近 7 天', updated: '', loading: false, error: '', rate: '—', maximum: 1,
-    runningContainers: 1, abnormalContainers: 0, invalidSites: 0, stale: false, discovering: false, now: 0,
+    runningContainers: 1, abnormalContainers: 0, invalidSites: 0, envTags: [], stale: false, discovering: false, now: 0,
     emit() {}, setRange() {}, refresh() {}, pickDate() {},
     statuses: { failed: '失败', succeeded: '成功' }, kinds: { site: '前端发布' },
     databaseFailed: () => false, statusText: task => task.status === 'failed' ? '失败' : '成功', attentionHint: () => '查看日志',
-    time: value => value, taskDuration: () => '1 秒', duration: () => '1 秒', ...overrides,
+    time: value => value, taskDuration: () => '1 秒', taskExecutionDuration: () => '1 秒', duration: () => '1 秒', ...overrides,
   }
   return renderToString(Vue.createSSRApp({
-    data: () => state, render, components: { Icon: { render: () => null } },
+    data: () => state, render, components: {
+      Icon: { render: () => null },
+      RollingNumber: { props: ['value'], render() { return Vue.h('span', String(this.value ?? '')) } },
+    },
   }))
 }
 

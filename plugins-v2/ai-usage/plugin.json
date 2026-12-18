@@ -1,0 +1,66 @@
+{
+  "id": "cn.opsdeck.ai-usage",
+  "name": "AI 用量",
+  "description": "AI 用量独立插件，界面与业务逻辑随插件包更新。",
+  "author": "云舵官方",
+  "version": "2.1.2",
+  "apiVersion": 2,
+  "dataVersion": 1,
+  "engines": {
+    "min": "0.2.5",
+    "maxExclusive": "1.0.0"
+  },
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "architectures": [
+    "x64",
+    "arm64"
+  ],
+  "permissions": [
+    "windows",
+    "storage",
+    "secrets",
+    "http",
+    "tray",
+    "notifications",
+    "background"
+  ],
+  "files": [
+    "dist"
+  ],
+  "releaseNotes": "迁出桌面主体，使用通用 SDK 独立运行。",
+  "contributes": {
+    "windows": [
+      {
+        "id": "usage",
+        "title": "云舵 · AI 用量",
+        "page": "dist/index.html",
+        "width": 860,
+        "height": 560,
+        "floating": false
+      },
+      {
+        "id": "settings",
+        "title": "云舵 · AI 用量",
+        "page": "dist/index.html",
+        "width": 760,
+        "height": 620,
+        "floating": false
+      },
+      {
+        "id": "floating",
+        "title": "云舵 · AI 用量",
+        "page": "dist/index.html",
+        "width": 352,
+        "height": 116,
+        "floating": true
+      }
+    ],
+    "settings": "settings"
+  },
+  "configurableHttp": true,
+  "background": "dist/background.html"
+}

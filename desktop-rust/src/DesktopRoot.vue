@@ -1,0 +1,542 @@
+<script setup lang="ts">
+// 作者：Lethe；创建日期：2026-12-11。
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import Icon from './Icon.vue'
+import AuraNoticeHost from './AuraNoticeHost.vue'
+import EdgeAuraFlash from './EdgeAuraFlash.vue'
+import DesktopDialogHost from './DesktopDialogHost.vue'
+import DesktopSelectHost from './DesktopSelectHost.vue'
+import DesktopSettings from './DesktopSettings.vue'
+import DesktopTray from './DesktopTray.vue'
+import DesktopUpdateNotesModal from './DesktopUpdateNotesModal.vue'
+import { buildUpdateModalData, type DesktopUpdateModalData } from './desktopReleases'
+import { desktopConfirm } from './desktopDialogs'
+import { defaultDesktopPreferences, desktopAction, desktopRequest as desktop } from './desktopClient'
+import { DESKTOP_UNREAD_SYNC_EVENT, notify, type DesktopUnreadSyncDetail } from './noticeCenter'
+import { installSpotlightCards, themeWaveTransition, triggerEdgeAura } from './uiEffects'
+import { setPerformanceMode } from './performanceMode'
+import { BACKGROUND_ACTIVITY_EVENT } from './backgroundActivity'
+
+const BusinessApp = defineAsyncComponent(() => import('./App.vue'))
+const urlParams = new URLSearchParams(location.search)
+const trayMode = urlParams.get('desktopTray') === '1'
+const native = ref(false), ready = ref(false), connected = ref(false), localMode = ref(false), localAccelerate = ref(false), settings = ref(false), pending = ref(false), businessMounted = ref(true)
+const business = ref<any>(), settingsPage = ref('general'), settingsFocusNonce = ref(0), origin = ref(''), failure = ref(''), feedback = ref(''), warning = ref(''), appVersion = ref('')
+const pendingBusinessAction = ref('')
+const mandatoryUpdate = ref<{ current?: string; version?: string; publishedAt?: string; notes?: string; releaseUrl?: string; releases?: any[]; size?: number; ready?: boolean; message?: string } | null>(null)
+const updateNotesModal = ref<DesktopUpdateModalData | null>(null)
+const updateBusy = ref(false)
+const updatePhase = ref<'idle' | 'downloading' | 'installing'>('idle')
+const updateError = ref('')
+const mandatoryUpdateModalData = computed<DesktopUpdateModalData | null>(() => {
+  if (!mandatoryUpdate.value) return null
+  return buildUpdateModalData({
+    mode: 'available',
+    currentVersion: mandatoryUpdate.value.current || appVersion.value,
+    targetVersion: mandatoryUpdate.value.version,
+    publishedAt: mandatoryUpdate.value.publishedAt,
+    notes: mandatoryUpdate.value.notes,
+    releaseUrl: mandatoryUpdate.value.releaseUrl,
+    releases: mandatoryUpdate.value.releases,
+    size: mandatoryUpdate.value.size,
+    ready: mandatoryUpdate.value.ready,
+  })
+})
+const pluginLauncherOpen = ref(false)
+const pluginDockRef = ref<HTMLElement | null>(null)
+interface QuickPluginItem {
+  id: string
+  name: string
+  icon: string
+  window: string
+  settingsWindow: string
+  enabled: boolean
+  running: boolean
+  background: boolean
+  version: string
+  updateAvailable: boolean
+}
+const quickPlugins = ref<QuickPluginItem[]>([])
+const enabledQuickPlugins = computed(() => quickPlugins.value.filter(p => p.enabled))
+
+function pluginIconFor(id: string) {
+  if (id.includes('ai-usage')) return 'activity'
+  if (id.includes('config-diff')) return 'file'
+  if (id.includes('log-insight')) return 'history'
+  if (id.includes('nginx')) return 'globe'
+  return 'box'
+}
+
+async function refreshQuickPlugins() {
+  if (!native.value) return
+  try {
+    const snap = await desktopAction<any>('plugins', { action: 'list' })
+    const list = Array.isArray(snap?.plugins) ? snap.plugins : []
+    quickPlugins.value = list
+      .filter((p: any) => p?.installedVersion)
+      .map((p: any) => {
+        const mf = p.installedManifest || p.manifest || {}
+        const id = mf.id || p.id || ''
+        const settingsWin = mf?.contributes?.settings || ''
+        const windows = Array.isArray(mf?.contributes?.windows) ? mf.contributes.windows : []
+        const primary = windows.find((w: any) => w.id !== settingsWin)?.id || windows[0]?.id || 'main'
+        return {
+          id,
+          name: mf.name || id,
+          icon: pluginIconFor(id),
+          window: primary,
+          settingsWindow: settingsWin,
+          enabled: !!p.enabled,
+          running: !!p.running,
+          background: !!p.background,
+          version: p.installedVersion || mf.version || '',
+          updateAvailable: !!p.updateAvailable
+        }
+      })
+      .sort((a: QuickPluginItem, b: QuickPluginItem) => Number(b.enabled) - Number(a.enabled) || a.name.localeCompare(b.name, 'zh-CN'))
+  } catch { /* 静默忽略插件列表读取失败 */ }
+}
+function pushDesktopNotice(message: string, isError = false) {
+  if (!message) return
+  if (connected.value && !settings.value) {
+    if (isError) notify.error(message)
+    else notify.success(message)
+    return
+  }
+  if (isError) failure.value = message
+  else feedback.value = message
+}
+async function launchQuickPlugin(item: QuickPluginItem, targetWindow?: string) {
+  pluginLauncherOpen.value = false
+  try {
+    if (!item.enabled) {
+      await desktopAction('plugins', { action: 'enable', id: item.id })
+      await refreshQuickPlugins()
+    }
+    await desktopAction('plugins', { action: 'open', id: item.id, window: targetWindow || item.window })
+  } catch (error) {
+    pushDesktopNotice((error as Error).message, true)
+  }
+}
+function togglePluginLauncher() {
+  pluginLauncherOpen.value = !pluginLauncherOpen.value
+  if (pluginLauncherOpen.value) void refreshQuickPlugins()
+}
+function handleDocumentPointerDown(event: PointerEvent) {
+  if (!pluginLauncherOpen.value) return
+  const target = event.target as Node | null
+  if (pluginDockRef.value && target && !pluginDockRef.value.contains(target)) {
+    pluginLauncherOpen.value = false
+  }
+}
+watch(business, value => { if (value && pendingBusinessAction.value) { const action = pendingBusinessAction.value; pendingBusinessAction.value = ''; void runAction(action) } })
+const config = reactive({ mode: 'auto', local_accelerate: false, lan: '', wan: '', theme: 'dark', glass: 'full' })
+const preferences = reactive({ ...defaultDesktopPreferences })
+const connectionLabel = computed(() => {
+  const base = origin.value === config.lan ? '远程 · 内网' : '远程 · 外网'
+  return localAccelerate.value ? `${base} + 本机加速` : base
+})
+function syncLocalAccelerateFlag(active: boolean) {
+  localAccelerate.value = active
+  localMode.value = false
+  document.documentElement.dataset.opsdeckLocalAccelerate = active ? 'true' : 'false'
+  document.documentElement.dataset.opsdeckLocalMode = active ? 'true' : 'false'
+  window.dispatchEvent(new CustomEvent('opsdeck:local-accelerate-changed', { detail: { active } }))
+}
+const systemTheme = matchMedia('(prefers-color-scheme: dark)')
+const resolvedTheme = computed(() => config.theme === 'system' ? (systemTheme.matches ? 'dark' : 'light') : config.theme)
+let focusBefore: HTMLElement | null = null, retryTimer: ReturnType<typeof setTimeout> | undefined, idleTimer: ReturnType<typeof setTimeout> | undefined
+let noticeTimer: ReturnType<typeof setInterval> | undefined, updateTimer: ReturnType<typeof setInterval> | undefined
+let disposed = false, polling = false, nativeSuspended = false, account = '', seen = new Set<string>()
+let updateRevision = 0, savedUpdateChannel = preferences.updateChannel
+watch(() => preferences.updateChannel, () => {
+  updateRevision++
+  mandatoryUpdate.value = null
+  updateError.value = ''
+}, { flush: 'sync' })
+let disposeSpotlight: (() => void) | undefined
+function appearance() {
+  document.documentElement.dataset.rustTheme = config.theme === 'system' ? systemTheme.matches ? 'dark' : 'light' : config.theme
+  document.documentElement.dataset.rustGlass = config.glass
+  document.documentElement.dataset.rustAurora = String(preferences.auroraGlow !== false && config.glass !== 'reduced')
+  document.documentElement.dataset.desktopPet = String(preferences.desktopPet)
+  setPerformanceMode(config.glass === 'reduced')
+  if (ready.value) { try { localStorage.setItem('opsdeck-rust-appearance', JSON.stringify({ theme: config.theme, glass: config.glass })) } catch { /* 存储受限时仅本次生效。 */ } }
+}
+watch(() => [config.theme, config.glass, preferences.desktopPet, preferences.auroraGlow], appearance, { immediate: true })
+async function toggleTheme(event?: MouseEvent) {
+  const next = resolvedTheme.value === 'dark' ? 'light' : 'dark'
+  themeWaveTransition(event, () => {
+    config.theme = next
+    appearance()
+  })
+  if (native.value) {
+    try { await desktop('preferences', { theme: config.theme, glass: config.glass, desktop: { ...preferences } }) } catch { /* 外观已即时生效，静默忽略后台同步失败。 */ }
+  }
+}
+function scheduleRetry() {
+  clearTimeout(retryTimer)
+  if (!disposed && native.value && !connected.value) retryTimer = setTimeout(() => { if (settings.value) scheduleRetry(); else void connect() }, 15000)
+}
+async function connect(manual = false) {
+  if (!native.value || pending.value || disposed) return
+  const prevOrigin = origin.value
+  const prevAccelerate = localAccelerate.value
+  if (manual && connected.value && !await desktopConfirm('应用连接设置可能会刷新工作区或重连终端，确定继续？')) return
+  if (manual && unsafe()) { failure.value = '请先完成当前操作或保存编辑内容，再调整连接设置。'; return }
+  clearTimeout(retryTimer); const wasConnected = connected.value; pending.value = true; failure.value = ''
+  try {
+    const result = await desktop<{ origin: string; localMode?: boolean; localAccelerate?: boolean }>('connect', { ...config })
+    if (disposed) return
+    origin.value = result.origin
+    const nextAccel = Boolean(result.localAccelerate)
+    syncLocalAccelerateFlag(nextAccel)
+    if (wasConnected && prevOrigin && prevOrigin !== result.origin) {
+      location.reload()
+    } else if (wasConnected) {
+      settings.value = false
+      if (prevAccelerate !== nextAccel) {
+        pushDesktopNotice(nextAccel ? '已开启本机直连加速（远程协作与历史数据保持不变）' : '已关闭本机直连加速，恢复纯远程工作台通道')
+      }
+    } else {
+      connected.value = true; settings.value = false; businessMounted.value = true; void pollNotifications()
+    }
+    visibility()
+  } catch (error) { if (!disposed) failure.value = (error as Error).message }
+  finally { pending.value = false; scheduleRetry() }
+}
+function unsafe() { return document.documentElement.dataset.opsdeckUnsaved === 'true' || document.documentElement.dataset.opsdeckBusy === 'true' }
+async function windowAction(action: string) {
+  if (!native.value) return
+  if (action === 'close' && unsafe() && !await desktopConfirm('当前存在未保存内容或进行中的操作，确定关闭客户端？')) return
+  try { await desktop('window/' + action, {}) } catch (error) { pushDesktopNotice((error as Error).message, true) }
+}
+function closeRequested() { void windowAction('close') }
+function openSettings(page = 'general') {
+  if (!settings.value) focusBefore = document.activeElement as HTMLElement
+  settingsPage.value = page
+  settingsFocusNonce.value += 1
+  settings.value = true
+}
+function openUpdateNotes(payload?: {
+  mode?: 'available' | 'history'
+  version?: string
+  publishedAt?: string
+  notes?: string
+  releaseUrl?: string
+  releases?: any[]
+  size?: number
+  ready?: boolean
+}) {
+  if (settings.value) {
+    void saveSettings()
+    settings.value = false
+  }
+  updateNotesModal.value = buildUpdateModalData({
+    mode: payload?.mode || 'history',
+    currentVersion: appVersion.value,
+    targetVersion: payload?.version || appVersion.value,
+    publishedAt: payload?.publishedAt,
+    notes: payload?.notes,
+    releaseUrl: payload?.releaseUrl,
+    releases: payload?.releases,
+    size: payload?.size,
+    ready: payload?.ready,
+  })
+}
+async function saveSettings() {
+  if (pending.value) return false
+  pending.value = true; failure.value = ''; feedback.value = ''
+  try {
+    const channel = preferences.updateChannel
+    if (native.value) await desktop('preferences', { theme: config.theme, glass: config.glass, desktop: { ...preferences } })
+    if (savedUpdateChannel !== channel) {
+      savedUpdateChannel = channel
+      if (preferences.autoCheckUpdates) void checkForMandatoryUpdate()
+    }
+    appearance(); visibility(); return true
+  } catch (error) { failure.value = (error as Error).message; return false }
+  finally { pending.value = false }
+}
+async function closeSettings() { if (await saveSettings()) { settings.value = false; focusBefore?.focus() } }
+function keydown(event: KeyboardEvent) {
+  if (event.defaultPrevented) return
+  if ((event.ctrlKey || event.metaKey) && ['+', '=', '-', '0'].includes(event.key) && native.value) {
+    event.preventDefault(); preferences.zoomFactor = event.key === '0' ? 1 : Math.max(.8, Math.min(1.5, Math.round((preferences.zoomFactor + (event.key === '-' ? -.1 : .1)) * 10) / 10)); void saveSettings(); return
+  }
+  if (event.key === 'Escape' && updateNotesModal.value) { updateNotesModal.value = null; return }
+  if (event.key === 'Escape' && pluginLauncherOpen.value) { pluginLauncherOpen.value = false; return }
+  if (event.key === 'Escape' && settings.value) void closeSettings()
+  if (event.key === 'Tab' && settings.value) {
+    const elements = [...(document.querySelector('.desktop-settings')?.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled)') || [])], first = elements[0], last = elements.at(-1)
+    if (event.shiftKey && document.activeElement === first) { last?.focus(); event.preventDefault() }
+    else if (!event.shiftKey && document.activeElement === last) { first?.focus(); event.preventDefault() }
+  }
+}
+watch(settings, async value => {
+  if (value) {
+    pluginLauncherOpen.value = false
+    await nextTick()
+    document.querySelector<HTMLElement>('.desktop-settings button')?.focus()
+  } else if (native.value) {
+    void refreshQuickPlugins()
+  }
+})
+watch(connected, value => { if (value && native.value) void refreshQuickPlugins() })
+function setSuspendedFlag(suspended: boolean) {
+  const value = suspended ? 'true' : 'false'
+  if (document.documentElement.dataset.rustSuspended === value) return
+  document.documentElement.dataset.rustSuspended = value
+  window.dispatchEvent(new Event(BACKGROUND_ACTIVITY_EVENT))
+}
+function visibility() {
+  clearTimeout(idleTimer)
+  if (!document.hidden && !nativeSuspended) { setSuspendedFlag(false); businessMounted.value = true; return }
+  setSuspendedFlag(true)
+  if (preferences.suspendInBackground && !settings.value && !unsafe()) {
+    businessMounted.value = false
+    if (native.value) void desktopAction('trim-memory').catch(() => {})
+    return
+  }
+  if (preferences.unloadWhenIdle && !settings.value) idleTimer = setTimeout(() => { if ((document.hidden || nativeSuspended) && !unsafe()) businessMounted.value = false }, preferences.unloadAfterMinutes * 60000)
+}
+async function checkForMandatoryUpdate() {
+  if (!native.value || !connected.value || disposed) return
+  const revision = updateRevision
+  const channel = preferences.updateChannel
+  try {
+    const info = await desktopAction<any>('update-status', { channel })
+    if (disposed || revision !== updateRevision || info.channel !== channel) return
+    if (info?.current) appVersion.value = info.current
+    if (info?.hasUpdate) {
+      mandatoryUpdate.value = {
+        current: info.current || appVersion.value,
+        version: info.version,
+        publishedAt: info.publishedAt || '',
+        notes: info.notes || '',
+        releaseUrl: info.releaseUrl || '',
+        releases: Array.isArray(info.releases) ? info.releases : undefined,
+        size: info.size || 0,
+        ready: !!info.ready,
+        message: info.message || ''
+      }
+      updateError.value = ''
+    } else mandatoryUpdate.value = null
+  } catch { /* 网络暂不可达时等待下轮检测 */ }
+}
+async function performMandatoryUpdate() {
+  if (updateBusy.value || !mandatoryUpdate.value) return
+  updateBusy.value = true
+  updateError.value = ''
+  const revision = updateRevision
+  const channel = preferences.updateChannel
+  try {
+    if (!mandatoryUpdate.value.ready) {
+      updatePhase.value = 'downloading'
+      const res = await desktopAction<any>('update-download', { channel })
+      if (revision !== updateRevision || res.channel !== channel) return
+      mandatoryUpdate.value = { ...mandatoryUpdate.value, ...res, ready: !!res?.ready }
+    }
+    if (mandatoryUpdate.value?.ready) {
+      updatePhase.value = 'installing'
+      await desktopAction('update-install', { channel })
+    }
+  } catch (error) {
+    if (revision !== updateRevision) return
+    updatePhase.value = 'idle'
+    updateError.value = (error as Error).message || '更新失败，请重试'
+  } finally {
+    updateBusy.value = false
+  }
+}
+function performPreviewUpgrade() {
+  if (mandatoryUpdate.value) {
+    updateNotesModal.value = null
+    void performMandatoryUpdate()
+    return
+  }
+  if (!native.value) return
+  updateNotesModal.value = null
+  openSettings('updates')
+}
+async function runAction(action: string, value?: any) {
+  failure.value = ''; feedback.value = ''
+  if (action === 'preferences') { Object.assign(preferences, value.preferences); warning.value = value.warning || ''; appearance(); visibility(); return }
+  if (action === 'background-suspend') { nativeSuspended = true; visibility(); return }
+  if (action === 'resume' || action === 'open') { nativeSuspended = false; visibility(); return }
+  if (action === 'settings' || action === 'plugins' || action === 'check-update') { openSettings(action === 'check-update' ? 'updates' : action === 'plugins' ? 'plugins' : 'general'); return }
+  if (['auto', 'lan', 'wan'].includes(action)) { const previous = config.mode; config.mode = action; await connect(true); if (failure.value) config.mode = previous; return }
+  if (action === 'local-accelerate' || action === 'local') { const previous = config.local_accelerate; config.local_accelerate = !config.local_accelerate; await connect(false); if (failure.value) config.local_accelerate = previous; return }
+  if (action === 'assistant' || action === 'inbox') { businessMounted.value = true; await nextTick(); if (!business.value) { pendingBusinessAction.value = action; return }; await business.value.openDesktopPanel(action); return }
+  if (action === 'quit') { if (await desktopConfirm((unsafe() ? '当前存在未保存内容。' : '') + '退出云舵后停止接收桌面消息，已提交的后台任务会继续执行。确定退出？')) await desktopAction('exit'); return }
+  if (action === 'memory') {
+    if (unsafe()) { pushDesktopNotice('请先保存编辑内容并完成当前操作，再释放内存。', true); return }
+    if (await desktopConfirm('释放工作区内存会关闭当前终端并卸载业务页，已提交的后台任务会继续执行。确定继续？')) { settings.value = false; businessMounted.value = false }
+    return
+  }
+  if (action === 'reset') {
+    if (unsafe()) { pushDesktopNotice('请先保存编辑内容并完成当前操作，再重建缓存。', true); return }
+    if (!await desktopConfirm('重建页面缓存并重新载入工作区？当前终端将关闭，本机设置和登录状态保留。')) return
+    if ('caches' in window) await Promise.all((await caches.keys()).map(key => caches.delete(key)))
+    location.reload()
+  }
+}
+function desktopEvent(event: Event) { const detail = (event as CustomEvent).detail; void runAction(detail.action, detail.value).catch(error => { pushDesktopNotice(error.message, true) }) }
+function handleThemeSync(event: Event) {
+  const detail = (event as CustomEvent<{ theme?: string; glass?: string }>).detail
+  if (!detail) return
+  let changed = false
+  if (detail.theme && ['system', 'light', 'dark'].includes(detail.theme) && config.theme !== detail.theme) {
+    config.theme = detail.theme
+    changed = true
+  }
+  if (detail.glass && ['full', 'reduced'].includes(detail.glass) && config.glass !== detail.glass) {
+    config.glass = detail.glass
+    changed = true
+  }
+  if (changed) appearance()
+}
+function handleFlightProgress(event: Event) {
+  if (!native.value || disposed) return
+  const detail = (event as CustomEvent<{ status?: string; progress?: number }>).detail
+  if (!detail?.status) return
+  void desktopAction('taskbar-progress', {
+    status: detail.status,
+    progress: typeof detail.progress === 'number' ? Math.round(detail.progress) : undefined,
+  }).catch(() => { /* 任务栏进度条不支持时静默忽略 */ })
+}
+function handleUnreadSync(event: Event) {
+  if (!native.value || !connected.value || disposed) return
+  const detail = (event as CustomEvent<DesktopUnreadSyncDetail>).detail
+  if (!detail) return
+  let hasUnseenFresh = false
+  if (detail.reset) {
+    account = ''
+    seen.clear()
+  } else {
+    if (detail.userId) {
+      const identity = origin.value + ':' + detail.userId
+      if (account && account !== identity) seen.clear()
+      account = identity
+    }
+    if (Array.isArray(detail.keys)) {
+      if (detail.fresh) {
+        hasUnseenFresh = detail.keys.some(key => !seen.has(key))
+      }
+      for (const key of detail.keys) seen.add(key)
+    }
+  }
+  const now = new Date()
+  void desktopAction('notify', {
+    unread: Math.max(0, Number(detail.unread) || 0),
+    fresh: hasUnseenFresh,
+    title: hasUnseenFresh ? (detail.title || '云舵收到新消息') : undefined,
+    body: hasUnseenFresh ? (detail.body || '打开云舵查看详情') : undefined,
+    minute: now.getHours() * 60 + now.getMinutes(),
+  }).catch(() => { /* 短暂异常等待下轮同步 */ })
+}
+async function pollNotifications() {
+  if (!native.value || !connected.value || polling || disposed) return
+  // 仅当业务工作区在前台且窗口实际聚焦时交由 ReleaseInbox 统一拉取；窗口失焦或隐藏到托盘时由宿主兜底轮询，避免漏发系统通知。
+  if (businessMounted.value && !document.hidden && document.hasFocus()) return
+  polling = true
+  try {
+    const response = await fetch('/api/me')
+    if (!response.ok) { account = ''; seen.clear(); return }
+    const user = await response.json(), identity = origin.value + ':' + user.id
+    const result = await fetch('/api/my-notifications')
+    if (!result.ok) return
+    const items = await result.json()
+    if (!Array.isArray(items)) return
+    const first = identity !== account
+    if (first) { account = identity; seen.clear() }
+    const unread = items.filter(item => !item.read), fresh = first ? [] : unread.filter(item => !seen.has(item.key))
+    seen = new Set(items.map(item => item.key))
+    const item = fresh[0], now = new Date()
+    await desktopAction('notify', { unread: unread.length, fresh: fresh.length > 0, title: item?.title || '云舵收到新消息', body: fresh.length > 1 ? '收到 ' + fresh.length + ' 条新消息，请打开云舵查看。' : item?.summary || item?.context || '打开云舵查看详情', minute: now.getHours() * 60 + now.getMinutes() })
+  } catch { /* 短暂断网时保留状态，下轮继续同步。 */ }
+  finally { polling = false }
+}
+function quietNow() { const now = new Date(), current = now.getHours() * 60 + now.getMinutes(), toMinute = (value: string) => value.split(':').reduce((hours, minutes) => Number(hours) * 60 + Number(minutes), 0), start = toMinute(preferences.quietStart), end = toMinute(preferences.quietEnd); return preferences.quietEnabled && (start === end || (start < end ? current >= start && current < end : current >= start || current < end)) }
+onMounted(async () => {
+  if (trayMode) return
+  disposeSpotlight = installSpotlightCards()
+  window.addEventListener('opsdeck:close-request', closeRequested); window.addEventListener('yunduo:desktop', desktopEvent); window.addEventListener('yunduo:plugins-changed', refreshQuickPlugins); window.addEventListener(DESKTOP_UNREAD_SYNC_EVENT, handleUnreadSync); window.addEventListener('yunduo:flight-progress', handleFlightProgress); window.addEventListener('yunduo:theme-sync', handleThemeSync); document.addEventListener('keydown', keydown); document.addEventListener('pointerdown', handleDocumentPointerDown); document.addEventListener('visibilitychange', visibility); systemTheme.addEventListener('change', appearance)
+  try {
+    const value = await desktop<any>('status')
+    if (disposed) return
+    native.value = value.native; connected.value = value.connected; Object.assign(config, value.config); syncLocalAccelerateFlag(Boolean(value.localAccelerate)); origin.value = value.origin || ''; appVersion.value = value.version || value.desktop?.version || ''; Object.assign(preferences, value.desktop?.preferences); savedUpdateChannel = preferences.updateChannel; warning.value = value.desktop?.warning || ''
+    if (value.desktop?.justUpdated?.version) {
+      const updated = value.desktop.justUpdated
+      notify.aurora('静默更新完成', {
+        eyebrow: '云舵客户端更新',
+        body: updated.message || `当前已是最新版本 v${updated.version}`,
+        duration: 8500,
+        dedupeKey: `desktop:updated:${updated.version}`,
+      })
+      triggerEdgeAura('aurora')
+      updateNotesModal.value = buildUpdateModalData({
+        mode: 'updated',
+        fromVersion: updated.fromVersion || '',
+        targetVersion: updated.version,
+        publishedAt: updated.publishedAt || '',
+        notes: updated.notes || '',
+        releaseUrl: updated.releaseUrl || '',
+        releases: Array.isArray(updated.releases) ? updated.releases : undefined,
+      })
+    }
+    window.opsdeckNotification = { playSound: async () => { if (preferences.sound && !quietNow() && document.hasFocus()) await desktopAction('sound'); return true } }
+  } catch {
+    connected.value = true
+    try { const saved = JSON.parse(localStorage.getItem('opsdeck-rust-appearance') || '{}'); if (['system', 'light', 'dark'].includes(saved.theme)) config.theme = saved.theme; if (['full', 'reduced'].includes(saved.glass)) config.glass = saved.glass } catch { /* 损坏的外观设置使用默认值。 */ }
+    // 浏览器预览调试参数，便于直接核对更新内容弹窗与设置页定位效果。
+    if (urlParams.get('previewUpdateNotes') === '1') {
+      updateNotesModal.value = buildUpdateModalData({
+        mode: 'updated',
+        fromVersion: '0.2.25',
+        targetVersion: '0.2.26',
+      })
+    } else if (urlParams.get('previewSettings')) {
+      openSettings(urlParams.get('previewSettings') || 'updates')
+    }
+  }
+  ready.value = true; appearance(); visibility()
+  if (native.value && !connected.value) void connect()
+  if (native.value) {
+    void refreshQuickPlugins()
+    void pollNotifications(); noticeTimer = setInterval(() => { void pollNotifications() }, 15000)
+    updateTimer = setInterval(() => { if (preferences.autoCheckUpdates && connected.value) void checkForMandatoryUpdate() }, 15 * 60000)
+    if (preferences.autoCheckUpdates) setTimeout(() => { if (!disposed && connected.value) void checkForMandatoryUpdate() }, 4000)
+  }
+})
+onUnmounted(() => { disposed = true; disposeSpotlight?.(); clearTimeout(retryTimer); clearTimeout(idleTimer); clearInterval(noticeTimer); clearInterval(updateTimer); window.removeEventListener('opsdeck:close-request', closeRequested); window.removeEventListener('yunduo:desktop', desktopEvent); window.removeEventListener('yunduo:plugins-changed', refreshQuickPlugins); window.removeEventListener(DESKTOP_UNREAD_SYNC_EVENT, handleUnreadSync); window.removeEventListener('yunduo:flight-progress', handleFlightProgress); window.removeEventListener('yunduo:theme-sync', handleThemeSync); document.removeEventListener('keydown', keydown); document.removeEventListener('pointerdown', handleDocumentPointerDown); document.removeEventListener('visibilitychange', visibility); systemTheme.removeEventListener('change', appearance); delete window.opsdeckNotification })
+</script>
+<template>
+  <DesktopTray v-if="trayMode" />
+  <div v-else class="rust-desktop">
+    <div class="liquid-landscape" aria-hidden="true"><div class="landscape-orb orb-one"></div><div class="landscape-orb orb-two"></div><div class="landscape-orb orb-three"></div><div class="landscape-ridge"></div></div>
+    <header class="desktop-titlebar"><div class="desktop-title" @pointerdown="event => { if (event.button === 0 && native) void windowAction('drag') }" @dblclick="windowAction('maximize')"><span class="desktop-app-mark"><Icon name="compass" :size="19" /></span><strong>云舵</strong><button type="button" class="desktop-version-pill" title="查看版本更新内容" @pointerdown.stop @dblclick.stop @click.stop="openUpdateNotes({ mode: 'history' })">v{{ appVersion || '0.2.27' }}</button></div><div class="desktop-title-actions"><button v-if="mandatoryUpdate" type="button" class="desktop-update-pill" @click="performMandatoryUpdate()"><span class="update-pill-dot"></span><span>新版本 v{{ mandatoryUpdate.version }} · 立即更新</span></button><div v-if="native" ref="pluginDockRef" class="desktop-plugin-dock" aria-label="快捷插件"><button type="button" class="plugin-dock-launcher" :class="{ active: pluginLauncherOpen }" :aria-expanded="pluginLauncherOpen" title="已安装插件快捷入口" @click="togglePluginLauncher()"><Icon name="grid" :size="14" /><span>插件</span><em v-if="enabledQuickPlugins.length" class="plugin-dock-count">{{ enabledQuickPlugins.length }}</em><Icon name="chevron-down" :size="12" /></button><div v-if="pluginLauncherOpen" class="plugin-launcher-popover" role="menu" aria-label="已安装插件列表"><div class="plugin-launcher-head"><strong>已安装插件</strong><button type="button" class="plugin-launcher-link" @click="pluginLauncherOpen = false; openSettings('plugins')">管理 / 市场</button></div><div v-if="quickPlugins.length" class="plugin-launcher-list"><div v-for="item in quickPlugins" :key="item.id" class="plugin-launcher-row" :class="{ disabled: !item.enabled }"><button type="button" class="plugin-launcher-main" role="menuitem" :title="item.enabled ? `打开 ${item.name}` : `启用并打开 ${item.name}`" @click="launchQuickPlugin(item)"><span class="plugin-launcher-icon"><Icon :name="item.icon" :size="15" /></span><span class="plugin-launcher-meta"><strong>{{ item.name }}</strong><small>{{ !item.enabled ? '已停用 · 点击启用并打开' : item.running ? (item.background ? '后台常驻中' : '运行中') : `v${item.version || '—'}` }}</small></span><span v-if="item.updateAvailable" class="plugin-launcher-badge">可更新</span></button><button v-if="item.enabled && item.settingsWindow" type="button" class="plugin-launcher-setting" :title="`${item.name}设置`" :aria-label="`${item.name}设置`" @click.stop="launchQuickPlugin(item, item.settingsWindow)"><Icon name="settings" :size="14" /></button></div></div><div v-else class="plugin-launcher-empty"><p>尚未安装任何插件</p><button type="button" class="desktop-primary plugin-launcher-empty-btn" @click="pluginLauncherOpen = false; openSettings('plugins')">前往插件市场安装</button></div></div></div><span v-if="native" class="desktop-connection" :class="{ online: connected, local: connected && localAccelerate }" :title="connected ? (localAccelerate ? '当前已连接远程工作台并开启本机直连加速（协作与历史留在远程）' : '当前为远程团队工作台模式') : '正在连接服务'"><i></i>{{ connected ? connectionLabel : pending ? '正在检测连接…' : '等待连接' }}</span><button class="title-icon desktop-settings-trigger" :aria-label="resolvedTheme === 'dark' ? '切换到浅色液态玻璃' : '切换到深色液态玻璃'" :title="resolvedTheme === 'dark' ? '切换到浅色液态玻璃' : '切换到深色液态玻璃'" @click="toggleTheme($event)"><Icon :name="resolvedTheme === 'dark' ? 'sun' : 'moon'" :size="18" /></button><button class="title-icon desktop-settings-trigger" aria-label="设置" title="设置" @click="openSettings()"><Icon name="settings" :size="20" /></button><template v-if="native"><span class="title-divider"></span><button class="title-icon" aria-label="最小化" @click="windowAction('minimize')">−</button><button class="title-icon" aria-label="最大化或还原" @click="windowAction('maximize')">□</button><button class="title-icon title-close" aria-label="关闭客户端" @click="windowAction('close')">×</button></template></div></header>
+    <div v-if="ready && connected && businessMounted" class="rust-business"><BusinessApp ref="business" /></div>
+    <main v-else class="connection-state" :aria-busy="!ready || pending"><div class="connection-state-mark" :class="{ checking: !ready || pending }"><Icon :name="failure ? 'globe' : 'compass'" :size="32" /></div><h1>{{ connected ? '工作区已收起' : failure ? '暂时无法连接远程服务' : '正在连接远程服务…' }}</h1><template v-if="connected"><p>后台消息仍在同步，打开工作区后继续使用。</p><button class="desktop-secondary" @click="businessMounted = true">打开工作区</button></template><template v-else><p v-if="failure" role="alert">{{ failure }}</p><p v-else>正在自动检测远程工作台内外网通道</p><template v-if="failure"><div class="settings-button-row"><button class="desktop-primary" :disabled="pending" @click="connect()">重试连接</button><button class="desktop-secondary" :disabled="pending" @click="openSettings('connection')">连接设置</button></div><small>也可在右上角设置中检查内外网地址与本机直连加速配置</small></template></template></main>
+    <AuraNoticeHost offset-top="calc(var(--desktop-height, 42px) + 14px)" />
+    <EdgeAuraFlash />
+    <DesktopSettings v-if="settings" :preferences="preferences" :config="config" :native="native" :origin="origin" :connected="connected" :local-mode="localMode" :local-accelerate="localAccelerate" :pending="pending" :failure="failure" :message="feedback" :warning="warning" :version="appVersion" :initial-page="settingsPage" :focus-nonce="settingsFocusNonce" @close="closeSettings" @save="saveSettings" @connect="connect(true)" @action="action => runAction(action)" @show-update-notes="openUpdateNotes" />
+    <DesktopUpdateNotesModal
+      v-if="mandatoryUpdateModalData"
+      :data="mandatoryUpdateModalData"
+      :busy="updateBusy"
+      :phase="updatePhase"
+      :error="updateError"
+      :allow-dismiss="false"
+      @upgrade="performMandatoryUpdate()"
+    />
+    <DesktopUpdateNotesModal
+      v-else-if="updateNotesModal"
+      :data="updateNotesModal"
+      :allow-dismiss="true"
+      @close="updateNotesModal = null"
+      @upgrade="performPreviewUpgrade()"
+    />
+  </div>
+  <DesktopSelectHost /><DesktopDialogHost />
+</template>

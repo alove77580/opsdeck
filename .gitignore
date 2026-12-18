@@ -1,10 +1,49 @@
-# 运行数据与构建产物
-data/
+# 本地运行数据与构建产物
+node_modules/
 dist/
-frontend/dist/
-frontend/node_modules/
-__pycache__/
-*.pyc
+target/
+/data/
+/dist/
+/frontend/node_modules/
+/frontend/dist/
+/desktop-rust/node_modules/
+/desktop-rust/dist/
+/desktop-rust/src-tauri/target/
+*.opsp
+/.local/
+
+# 可执行文件与动态库
 *.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Go 测试与覆盖率产物
+*.test
+*.out
+
+# 敏感环境变量文件
+*.log
+.env
+!.env.example
+
+/plugins-v2/*/node_modules/
+/plugins-v2/*/dist/
+
+# 本机工具配置与系统缓存
+/.claude/
 .DS_Store
 Thumbs.db
+
+node_modules/
+target/
+dist/
+__pycache__/
+*.pyc
+*.p12
+*.pfx
+*.key
+*private.pem
+.env.*
+!.env.example

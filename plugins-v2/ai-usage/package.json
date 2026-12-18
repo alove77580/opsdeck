@@ -1,0 +1,20 @@
+{
+  "name": "opsdeck-plugin-ai-usage",
+  "version": "2.1.2",
+  "private": true,
+  "type": "module",
+  "author": "Lethe",
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite --host 127.0.0.1 --port 1430 --strictPort"
+  },
+  "dependencies": {
+    "vue": "3.5.43",
+    "yaml": "2.8.2"
+  },
+  "devDependencies": {
+    "vite": "7.3.7",
+    "@vitejs/plugin-vue": "6.0.10",
+    "typescript": "^5.9.0"
+  }
+}
