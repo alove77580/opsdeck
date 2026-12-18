@@ -14,7 +14,7 @@ mod plugin_package;
 mod plugins;
 mod sync_util;
 mod updater;
-use tauri::{Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{Manager, WindowEvent};
 
 fn main() {
     #[cfg(target_os = "windows")]
@@ -53,47 +53,20 @@ fn main() {
             updater::init(app.handle());
             let handle = app.handle().clone();
             let gateway = tauri::async_runtime::block_on(gateway::start(handle, data_dir.clone()))?;
+            desktop::set_gateway_origin(app.handle(), gateway.origin.clone());
             plugins::init(
                 app.handle(),
                 data_dir,
                 gateway.origin.clone(),
                 gateway::default_endpoints(),
             );
-            let origin = gateway.origin.clone();
             let preferences = desktop::preferences(app.handle());
-            let mut window = WebviewWindowBuilder::new(
-                app,
-                "main",
-                WebviewUrl::External(gateway.entry.parse()?),
-            )
-            // 让 Windows 文件拖放交给页面处理，供单包、批量 JAR 和 ZIP 上传区接收文件。
-            .disable_drag_drop_handler()
-            .title("云舵")
-            .inner_size(1280.0, 800.0)
-            .min_inner_size(960.0, 600.0)
-            .center()
-            .prevent_overflow()
-            .decorations(false)
-            .visible(!preferences.start_hidden)
-            .on_navigation(move |url| url.origin().ascii_serialization() == origin);
-            // 按缩放后的可用区域设置初始窗口，避开任务栏并保留桌面边距。
-            if let Some(monitor) = app.primary_monitor()? {
-                let area = monitor.work_area();
-                let scale = monitor.scale_factor();
-                let available_width = area.size.width as f64 / scale;
-                let available_height = area.size.height as f64 / scale;
-                let width = (available_width * 0.9).min(1440.0).round();
-                let height = (available_height * 0.9).min(900.0).round();
-                window = window
-                    .inner_size(width, height)
-                    .min_inner_size(960.0_f64.min(width), 600.0_f64.min(height))
-                    .position(
-                        area.position.x as f64 / scale + (available_width - width) / 2.0,
-                        area.position.y as f64 / scale + (available_height - height) / 2.0,
-                    );
-            }
-            let window = window.build()?;
-            window.set_zoom(preferences.zoom_factor)?;
+            let _window = desktop::create_main_window(
+                app.handle(),
+                &gateway.entry,
+                &gateway.origin,
+                !preferences.start_hidden,
+            )?;
             desktop::install_tray(app.handle(), gateway.origin.clone())?;
             Ok(())
         })
@@ -103,6 +76,14 @@ fn main() {
                 desktop::schedule_tray_cleanup(window.app_handle());
             }
             if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "updater" {
+                    api.prevent_close();
+                    if let Some(webview) = window.get_webview_window("updater") {
+                        let _ = webview
+                            .eval("window.dispatchEvent(new Event('opsdeck:updater-close-request'))");
+                    }
+                    return;
+                }
                 if window.label() != "main" {
                     return;
                 }

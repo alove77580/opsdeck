@@ -772,6 +772,83 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
             }
             return error(StatusCode::BAD_GATEWAY, &failure);
         }
+        if action == "update-start" || action == "update-retry" {
+            let target = state.target.read().await.clone();
+            let data_dir = state
+                .config_path
+                .parent()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("."));
+            let config = state.config.read().await.clone();
+            let origins = release_origins(&config, target.as_ref());
+            if origins.is_empty() {
+                return error(StatusCode::BAD_GATEWAY, "请在连接设置中配置远程更新服务地址");
+            }
+            let version_hint = value
+                .get("value")
+                .and_then(|v| v.get("version"))
+                .and_then(|v| v.as_str())
+                .map(str::to_owned);
+            let size_hint = value
+                .get("value")
+                .and_then(|v| v.get("size"))
+                .and_then(|v| v.as_u64());
+            let initial = match crate::updater::start_background_download(
+                state.app.clone(),
+                origins,
+                data_dir,
+                update_channel,
+                version_hint,
+                size_hint,
+            ) {
+                Ok(progress) => progress,
+                Err(msg) => return error(StatusCode::BAD_REQUEST, &msg),
+            };
+            if action == "update-start" {
+                let app = state.app.clone();
+                let opened = tokio::task::spawn_blocking(move || {
+                    crate::desktop::open_updater_window(&app)
+                })
+                .await
+                .map_err(|_| "无法打开独立更新窗口".to_owned())
+                .and_then(|res| res);
+                if let Err(msg) = opened {
+                    crate::updater::cancel_download(&state.app);
+                    return error(StatusCode::INTERNAL_SERVER_ERROR, &msg);
+                }
+            }
+            return axum::Json(serde_json::json!({ "ok": true, "progress": initial }))
+                .into_response();
+        }
+        if action == "update-progress" {
+            return axum::Json(crate::updater::progress_snapshot(&state.app)).into_response();
+        }
+        if action == "update-cancel" {
+            crate::updater::cancel_download(&state.app);
+            let mode = value
+                .get("value")
+                .and_then(|v| v.get("mode"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("return");
+            if mode == "exit" {
+                let handle = state.app.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                    handle.exit(0);
+                });
+                return axum::Json(serde_json::json!({ "ok": true })).into_response();
+            }
+            let app = state.app.clone();
+            return match tokio::task::spawn_blocking(move || {
+                crate::desktop::restore_main_window(&app)
+            })
+            .await
+            {
+                Ok(Ok(())) => axum::Json(serde_json::json!({ "ok": true })).into_response(),
+                Ok(Err(msg)) => error(StatusCode::INTERNAL_SERVER_ERROR, &msg),
+                Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "无法恢复主窗口"),
+            };
+        }
         if action == "update-install" {
             return match crate::updater::install(&state.app, &update_channel) {
                 Ok(val) => axum::Json(val).into_response(),
@@ -999,6 +1076,20 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
             }
         }
         return response;
+    }
+    if path.starts_with("/_desktop/window/updater/") {
+        let Some(window) = state.app.get_webview_window("updater") else {
+            return error(StatusCode::SERVICE_UNAVAILABLE, "更新窗口尚未就绪");
+        };
+        let result = match path.as_str() {
+            "/_desktop/window/updater/minimize" => window.minimize(),
+            "/_desktop/window/updater/drag" => window.start_dragging(),
+            _ => return error(StatusCode::NOT_FOUND, "更新窗口操作不存在"),
+        };
+        return match result {
+            Ok(()) => axum::Json(serde_json::json!({ "ok": true })).into_response(),
+            Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "更新窗口操作未完成"),
+        };
     }
     let Some(window) = state.app.get_webview_window("main") else {
         return error(StatusCode::SERVICE_UNAVAILABLE, "窗口尚未就绪");

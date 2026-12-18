@@ -8,6 +8,7 @@ import DesktopDialogHost from './DesktopDialogHost.vue'
 import DesktopSelectHost from './DesktopSelectHost.vue'
 import DesktopSettings from './DesktopSettings.vue'
 import DesktopTray from './DesktopTray.vue'
+import DesktopUpdater from './DesktopUpdater.vue'
 import DesktopUpdateNotesModal from './DesktopUpdateNotesModal.vue'
 import { buildUpdateModalData, type DesktopUpdateModalData } from './desktopReleases'
 import { desktopConfirm } from './desktopDialogs'
@@ -20,6 +21,7 @@ import { BACKGROUND_ACTIVITY_EVENT } from './backgroundActivity'
 const BusinessApp = defineAsyncComponent(() => import('./App.vue'))
 const urlParams = new URLSearchParams(location.search)
 const trayMode = urlParams.get('desktopTray') === '1'
+const updaterMode = urlParams.get('desktopUpdater') === '1'
 const native = ref(false), ready = ref(false), connected = ref(false), localMode = ref(false), localAccelerate = ref(false), settings = ref(false), pending = ref(false), businessMounted = ref(true)
 const business = ref<any>(), settingsPage = ref('general'), settingsFocusNonce = ref(0), origin = ref(''), failure = ref(''), feedback = ref(''), warning = ref(''), appVersion = ref('')
 const pendingBusinessAction = ref('')
@@ -345,27 +347,22 @@ async function checkForMandatoryUpdate() {
 }
 async function performMandatoryUpdate() {
   if (updateBusy.value || !mandatoryUpdate.value) return
+  if (unsafe() && !await desktopConfirm('更新将关闭主窗口并切换为独立更新窗口，当前存在未保存内容或进行中的操作，确定继续？')) return
   updateBusy.value = true
   updateError.value = ''
   const revision = updateRevision
   const channel = preferences.updateChannel
   try {
-    if (!mandatoryUpdate.value.ready) {
-      updatePhase.value = 'downloading'
-      const res = await desktopAction<any>('update-download', { channel })
-      if (revision !== updateRevision || res.channel !== channel) return
-      mandatoryUpdate.value = { ...mandatoryUpdate.value, ...res, ready: !!res?.ready }
-    }
-    if (mandatoryUpdate.value?.ready) {
-      updatePhase.value = 'installing'
-      const result = await desktopAction<any>('update-install', { channel })
-      if (result.manual) { feedback.value = result.message; mandatoryUpdate.value = null; updatePhase.value = 'idle' }
-    }
+    updatePhase.value = 'downloading'
+    await desktopAction('update-start', {
+      channel,
+      version: mandatoryUpdate.value.version,
+      size: mandatoryUpdate.value.size,
+    })
   } catch (error) {
     if (revision !== updateRevision) return
     updatePhase.value = 'idle'
-    updateError.value = (error as Error).message || '更新失败，请重试'
-  } finally {
+    updateError.value = (error as Error).message || '无法启动独立更新窗口，请重试'
     updateBusy.value = false
   }
 }
@@ -479,7 +476,7 @@ async function pollNotifications() {
 }
 function quietNow() { const now = new Date(), current = now.getHours() * 60 + now.getMinutes(), toMinute = (value: string) => value.split(':').reduce((hours, minutes) => Number(hours) * 60 + Number(minutes), 0), start = toMinute(preferences.quietStart), end = toMinute(preferences.quietEnd); return preferences.quietEnabled && (start === end || (start < end ? current >= start && current < end : current >= start || current < end)) }
 onMounted(async () => {
-  if (trayMode) return
+  if (trayMode || updaterMode) return
   disposeSpotlight = installSpotlightCards()
   window.addEventListener('opsdeck:close-request', closeRequested); window.addEventListener('yunduo:desktop', desktopEvent); window.addEventListener('yunduo:plugins-changed', refreshQuickPlugins); window.addEventListener(DESKTOP_UNREAD_SYNC_EVENT, handleUnreadSync); window.addEventListener('yunduo:flight-progress', handleFlightProgress); window.addEventListener('yunduo:theme-sync', handleThemeSync); document.addEventListener('keydown', keydown); document.addEventListener('pointerdown', handleDocumentPointerDown); document.addEventListener('visibilitychange', visibility); systemTheme.addEventListener('change', appearance)
   try {
@@ -533,6 +530,7 @@ onUnmounted(() => { disposed = true; disposeSpotlight?.(); clearTimeout(retryTim
 </script>
 <template>
   <DesktopTray v-if="trayMode" />
+  <DesktopUpdater v-else-if="updaterMode" />
   <div v-else class="rust-desktop">
     <div class="liquid-landscape" aria-hidden="true"><div class="landscape-orb orb-one"></div><div class="landscape-orb orb-two"></div><div class="landscape-orb orb-three"></div><div class="landscape-ridge"></div></div>
     <header class="desktop-titlebar"><div class="desktop-title" @pointerdown="event => { if (event.button === 0 && native) void windowAction('drag') }" @dblclick="windowAction('maximize')"><span class="desktop-app-mark"><Icon name="compass" :size="19" /></span><strong>云舵</strong><button type="button" class="desktop-version-pill" title="查看版本更新内容" @pointerdown.stop @dblclick.stop @click.stop="openUpdateNotes({ mode: 'history' })">v{{ appVersion || '0.2.27' }}</button></div><div class="desktop-title-actions"><button v-if="mandatoryUpdate" type="button" class="desktop-update-pill" @click="performMandatoryUpdate()"><span class="update-pill-dot"></span><span>新版本 v{{ mandatoryUpdate.version }} · 立即更新</span></button><div v-if="native" ref="pluginDockRef" class="desktop-plugin-dock" aria-label="快捷插件"><button type="button" class="plugin-dock-launcher" :class="{ active: pluginLauncherOpen }" :aria-expanded="pluginLauncherOpen" title="已安装插件快捷入口" @click="togglePluginLauncher()"><Icon name="grid" :size="14" /><span>插件</span><em v-if="enabledQuickPlugins.length" class="plugin-dock-count">{{ enabledQuickPlugins.length }}</em><Icon name="chevron-down" :size="12" /></button><div v-if="pluginLauncherOpen" class="plugin-launcher-popover" role="menu" aria-label="已安装插件列表"><div class="plugin-launcher-head"><strong>已安装插件</strong><button type="button" class="plugin-launcher-link" @click="pluginLauncherOpen = false; openSettings('plugins')">管理 / 市场</button></div><div v-if="quickPlugins.length" class="plugin-launcher-list"><div v-for="item in quickPlugins" :key="item.id" class="plugin-launcher-row" :class="{ disabled: !item.enabled }"><button type="button" class="plugin-launcher-main" role="menuitem" :title="item.enabled ? `打开 ${item.name}` : `启用并打开 ${item.name}`" @click="launchQuickPlugin(item)"><span class="plugin-launcher-icon"><Icon :name="item.icon" :size="15" /></span><span class="plugin-launcher-meta"><strong>{{ item.name }}</strong><small>{{ !item.enabled ? '已停用 · 点击启用并打开' : item.running ? (item.background ? '后台常驻中' : '运行中') : `v${item.version || '—'}` }}</small></span><span v-if="item.updateAvailable" class="plugin-launcher-badge">可更新</span></button><button v-if="item.enabled && item.settingsWindow" type="button" class="plugin-launcher-setting" :title="`${item.name}设置`" :aria-label="`${item.name}设置`" @click.stop="launchQuickPlugin(item, item.settingsWindow)"><Icon name="settings" :size="14" /></button></div></div><div v-else class="plugin-launcher-empty"><p>尚未安装任何插件</p><button type="button" class="desktop-primary plugin-launcher-empty-btn" @click="pluginLauncherOpen = false; openSettings('plugins')">前往插件市场安装</button></div></div></div><span v-if="native" class="desktop-connection" :class="{ online: connected, local: connected && localAccelerate }" :title="connected ? (localAccelerate ? '当前已连接远程工作台并开启本机直连加速（协作与历史留在远程）' : '当前为远程团队工作台模式') : '正在连接服务'"><i></i>{{ connected ? connectionLabel : pending ? '正在检测连接…' : '等待连接' }}</span><button class="title-icon desktop-settings-trigger" :aria-label="resolvedTheme === 'dark' ? '切换到浅色液态玻璃' : '切换到深色液态玻璃'" :title="resolvedTheme === 'dark' ? '切换到浅色液态玻璃' : '切换到深色液态玻璃'" @click="toggleTheme($event)"><Icon :name="resolvedTheme === 'dark' ? 'sun' : 'moon'" :size="18" /></button><button class="title-icon desktop-settings-trigger" aria-label="设置" title="设置" @click="openSettings()"><Icon name="settings" :size="20" /></button><template v-if="native"><span class="title-divider"></span><button class="title-icon" aria-label="最小化" @click="windowAction('minimize')">−</button><button class="title-icon" aria-label="最大化或还原" @click="windowAction('maximize')">□</button><button class="title-icon title-close" aria-label="关闭客户端" @click="windowAction('close')">×</button></template></div></header>

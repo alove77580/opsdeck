@@ -4,6 +4,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import Icon from './Icon.vue'
 import DesktopPlugins from './DesktopPlugins.vue'
 import { desktopAction, openExternalUrl, type DesktopPreferences } from './desktopClient'
+import { desktopConfirm } from './desktopDialogs'
 import { isBackgroundInactive, onBackgroundActivityChange } from './backgroundActivity'
 
 const props = defineProps<{
@@ -301,6 +302,29 @@ function loadPreviewFallback(kind: 'metrics' | 'storage') {
       ]
     }
     storageStatus.value = '浏览器预览示意数据 · 原生桌面端实时统计本机目录'
+  }
+}
+
+async function startStandaloneUpdate() {
+  if (busy.value || props.pending || !props.native) return
+  if (
+    (document.documentElement.dataset.opsdeckUnsaved === 'true' ||
+      document.documentElement.dataset.opsdeckBusy === 'true') &&
+    !(await desktopConfirm('更新将关闭主窗口并切换为独立更新窗口，当前存在未保存内容或进行中的操作，确定继续？'))
+  ) {
+    return
+  }
+  busy.value = true
+  feedback.value = ''
+  try {
+    await desktopAction('update-start', {
+      channel: props.preferences.updateChannel,
+      version: updateInfo.value?.version,
+      size: updateInfo.value?.size,
+    })
+  } catch (error) {
+    feedback.value = (error as Error).message || '无法启动独立更新窗口，请重试'
+    busy.value = false
   }
 }
 
@@ -1009,8 +1033,7 @@ onUnmounted(() => {
               </div>
               <p v-if="updateInfo.notes" class="settings-origin" style="white-space:pre-wrap;margin-bottom:12px">{{ updateInfo.notes }}</p>
               <div class="settings-button-row">
-                <button v-if="!updateInfo.ready" class="desktop-primary" style="width:auto" :disabled="busy || pending" @click="inspect('update-download')">{{ busy ? '正在下载并校验…' : '下载新版本' }}</button>
-                <button v-else class="desktop-primary" style="width:auto" :disabled="busy || pending" @click="inspect('update-install')">{{ updateInfo.installMode === 'manual' ? '打开安装包' : '立即静默覆盖更新' }}</button>
+                <button class="desktop-primary" style="width:auto" :disabled="busy || pending" @click="startStandaloneUpdate()">{{ busy ? '正在打开更新窗口…' : updateInfo.ready ? (updateInfo.installMode === 'manual' ? '前往安装新版' : '立即重启更新') : '立即更新' }}</button>
                 <button
                   type="button"
                   class="desktop-secondary"

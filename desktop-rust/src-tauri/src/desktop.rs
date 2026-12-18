@@ -82,6 +82,7 @@ impl Default for Preferences {
 pub struct DesktopState {
     base_data: PathBuf,
     data: PathBuf,
+    gateway_origin: Mutex<String>,
     prefs: Mutex<Preferences>,
     warning: Mutex<String>,
     unread: std::sync::atomic::AtomicUsize,
@@ -117,6 +118,7 @@ pub fn init(app: &tauri::AppHandle, base_data: PathBuf, data: PathBuf) {
     app.manage(DesktopState {
         base_data,
         data,
+        gateway_origin: Mutex::new(String::new()),
         prefs: Mutex::new(prefs.clone()),
         warning: Mutex::new(String::new()),
         unread: std::sync::atomic::AtomicUsize::new(0),
@@ -498,7 +500,153 @@ pub fn send(app: &tauri::AppHandle, action: &str, value: Value) {
         ));
     }
 }
+pub fn set_gateway_origin(app: &tauri::AppHandle, origin: String) {
+    if let Some(state) = app.try_state::<DesktopState>() {
+        *state.gateway_origin.recover_lock() = origin;
+    }
+}
+
+pub fn gateway_origin(app: &tauri::AppHandle) -> Option<String> {
+    let origin = app
+        .try_state::<DesktopState>()?
+        .gateway_origin
+        .recover_lock()
+        .clone();
+    if origin.is_empty() {
+        None
+    } else {
+        Some(origin)
+    }
+}
+
+/// 统一构建主工作台窗口，供首次启动与取消更新后返回主界面复用。
+pub fn create_main_window(
+    app: &tauri::AppHandle,
+    entry_url: &str,
+    origin: &str,
+    visible: bool,
+) -> tauri::Result<tauri::WebviewWindow> {
+    let prefs = preferences(app);
+    let allowed_origin = origin.to_owned();
+    let mut builder = WebviewWindowBuilder::new(
+        app,
+        "main",
+        WebviewUrl::External(entry_url.parse().map_err(tauri::Error::InvalidUrl)?),
+    )
+    // 让 Windows 文件拖放交给页面处理，供单包、批量 JAR 和 ZIP 上传区接收文件。
+    .disable_drag_drop_handler()
+    .title("云舵")
+    .inner_size(1280.0, 800.0)
+    .min_inner_size(960.0, 600.0)
+    .center()
+    .prevent_overflow()
+    .decorations(false)
+    .visible(visible)
+    .on_navigation(move |url| url.origin().ascii_serialization() == allowed_origin);
+    // 按缩放后的可用区域设置初始窗口，避开任务栏并保留桌面边距。
+    if let Some(monitor) = app.primary_monitor()? {
+        let area = monitor.work_area();
+        let scale = monitor.scale_factor();
+        let available_width = area.size.width as f64 / scale;
+        let available_height = area.size.height as f64 / scale;
+        let width = (available_width * 0.9).min(1440.0).round();
+        let height = (available_height * 0.9).min(900.0).round();
+        builder = builder
+            .inner_size(width, height)
+            .min_inner_size(960.0_f64.min(width), 600.0_f64.min(height))
+            .position(
+                area.position.x as f64 / scale + (available_width - width) / 2.0,
+                area.position.y as f64 / scale + (available_height - height) / 2.0,
+            );
+    }
+    let window = builder.build()?;
+    let _ = window.set_zoom(prefs.zoom_factor);
+    Ok(window)
+}
+
+/// 进入独立更新窗口模式：先创建并聚焦更新窗口，再彻底关闭主窗口、托盘与插件窗口，释放占用资源。
+pub fn open_updater_window(app: &tauri::AppHandle) -> Result<(), String> {
+    let origin = gateway_origin(app).ok_or_else(|| "桌面网关尚未就绪".to_owned())?;
+    let updater = if let Some(existing) = app.get_webview_window("updater") {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        existing
+    } else {
+        let allowed_origin = origin.clone();
+        let url = format!("{origin}/?desktopUpdater=1")
+            .parse()
+            .map_err(|_| "更新窗口地址无效".to_owned())?;
+        let window = WebviewWindowBuilder::new(app, "updater", WebviewUrl::External(url))
+            .title("云舵更新")
+            .inner_size(460.0, 320.0)
+            .resizable(false)
+            .maximizable(false)
+            .center()
+            .decorations(false)
+            .skip_taskbar(false)
+            .visible(true)
+            .initialization_script(&crate::gateway::appearance_sync_script())
+            .on_navigation(move |nav| nav.origin().ascii_serialization() == allowed_origin)
+            .build()
+            .map_err(|err| format!("无法打开独立更新窗口：{err}"))?;
+        let _ = window.show();
+        let _ = window.set_focus();
+        window
+    };
+
+    // 确保更新窗口已存在后再销毁其余窗口，防止瞬时无窗口导致进程提前退出。
+    for (label, win) in app.webview_windows() {
+        if label != "updater" {
+            let _ = win.destroy();
+        }
+    }
+    let _ = updater.set_focus();
+    Ok(())
+}
+
+/// 退出独立更新窗口并重建主工作台窗口（用于下载失败或用户取消更新时返回）。
+pub fn restore_main_window(app: &tauri::AppHandle) -> Result<(), String> {
+    let origin = gateway_origin(app).ok_or_else(|| "桌面网关尚未就绪".to_owned())?;
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.unminimize();
+        let _ = main_win.show();
+        let _ = main_win.set_focus();
+    } else {
+        let main_win = create_main_window(app, &format!("{origin}/"), &origin, true)
+            .map_err(|err| format!("无法重新打开主窗口：{err}"))?;
+        let _ = main_win.show();
+        let _ = main_win.set_focus();
+    }
+    if let Some(updater) = app.get_webview_window("updater") {
+        let _ = updater.destroy();
+    }
+    Ok(())
+}
+
+/// 同步更新独立更新窗口在 Windows 任务栏上的进度条。
+pub fn set_updater_taskbar_progress(
+    app: &tauri::AppHandle,
+    status: ProgressBarStatus,
+    progress: Option<u64>,
+) {
+    let Some(window) = app.get_webview_window("updater") else {
+        return;
+    };
+    let _ = window.set_progress_bar(ProgressBarState {
+        status: Some(status),
+        progress,
+    });
+}
+
 pub fn show(app: &tauri::AppHandle) {
+    // 正在执行独立窗口更新时，托盘/快捷键/单实例唤起均聚焦到更新窗口，避免重新拉起主窗口。
+    if let Some(updater) = app.get_webview_window("updater") {
+        let _ = updater.unminimize();
+        let _ = updater.show();
+        let _ = updater.set_focus();
+        return;
+    }
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
@@ -571,6 +719,13 @@ fn open_tray(
     origin: &str,
     position: PhysicalPosition<f64>,
 ) -> tauri::Result<()> {
+    // 独立更新窗口存活期间不弹出托盘菜单，直接聚焦更新窗口。
+    if let Some(updater) = app.get_webview_window("updater") {
+        let _ = updater.unminimize();
+        let _ = updater.show();
+        let _ = updater.set_focus();
+        return Ok(());
+    }
     if let Some(state) = app.try_state::<DesktopState>() {
         state
             .tray_generation

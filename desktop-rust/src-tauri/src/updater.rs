@@ -18,12 +18,12 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Mutex,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
-use tauri::Manager;
+use tauri::{window::ProgressBarStatus, Manager};
 use tokio::io::AsyncWriteExt;
 
 const UPDATE_PUBLIC_KEY_PEM: &str = include_str!("../../../scripts/update-public.pem");
@@ -60,10 +60,205 @@ pub struct ReleaseManifest {
     pub releases: Vec<Value>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProgress {
+    pub phase: String,
+    pub channel: String,
+    pub current_version: String,
+    pub target_version: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub speed_bps: f64,
+    pub eta_seconds: Option<u64>,
+    pub percent: f64,
+    pub source_index: usize,
+    pub source_count: usize,
+    pub install_mode: String,
+    pub message: String,
+    pub error: String,
+}
+
+impl Default for UpdateProgress {
+    fn default() -> Self {
+        Self {
+            phase: "idle".into(),
+            channel: stable_channel(),
+            current_version: String::new(),
+            target_version: String::new(),
+            downloaded_bytes: 0,
+            total_bytes: 0,
+            speed_bps: 0.0,
+            eta_seconds: None,
+            percent: 0.0,
+            source_index: 0,
+            source_count: 0,
+            install_mode: String::new(),
+            message: String::new(),
+            error: String::new(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct UpdaterState {
     pub ready_file: Mutex<Option<(u64, ReleaseManifest, PathBuf)>>,
     pub generation: AtomicU64,
+    pub progress: Mutex<UpdateProgress>,
+    pub downloading: AtomicBool,
+}
+
+/// 读取当前更新进度快照，供独立更新窗口初始化与状态同步使用。
+pub fn progress_snapshot(app: &tauri::AppHandle) -> UpdateProgress {
+    if let Some(state) = app.try_state::<UpdaterState>() {
+        let mut snap = state.progress.recover_lock().clone();
+        if snap.current_version.is_empty() {
+            snap.current_version = app.package_info().version.to_string();
+        }
+        return snap;
+    }
+    UpdateProgress {
+        current_version: app.package_info().version.to_string(),
+        ..Default::default()
+    }
+}
+
+fn emit_progress(app: &tauri::AppHandle, progress: UpdateProgress) {
+    if let Some(state) = app.try_state::<UpdaterState>() {
+        *state.progress.recover_lock() = progress.clone();
+    }
+    let (tb_status, tb_progress) = match progress.phase.as_str() {
+        "checking" | "verifying" | "installing" => (ProgressBarStatus::Indeterminate, None),
+        "downloading" => (
+            ProgressBarStatus::Normal,
+            Some(progress.percent.clamp(0.0, 100.0).round() as u64),
+        ),
+        "error" => (
+            ProgressBarStatus::Error,
+            Some(progress.percent.clamp(1.0, 100.0).round() as u64),
+        ),
+        _ => (ProgressBarStatus::None, None),
+    };
+    crate::desktop::set_updater_taskbar_progress(app, tb_status, tb_progress);
+    if let Some(window) = app.get_webview_window("updater") {
+        if let Ok(payload) = serde_json::to_string(&progress) {
+            let _ = window.eval(format!(
+                "window.dispatchEvent(new CustomEvent('yunduo:update-progress', {{ detail: {payload} }}))"
+            ));
+        }
+    }
+}
+
+/// 取消当前正在进行的后台下载任务，并重置更新进度状态。
+pub fn cancel_download(app: &tauri::AppHandle) {
+    if let Some(state) = app.try_state::<UpdaterState>() {
+        state.generation.fetch_add(1, Ordering::SeqCst);
+        state.downloading.store(false, Ordering::SeqCst);
+    }
+    emit_progress(
+        app,
+        UpdateProgress {
+            phase: "idle".into(),
+            channel: crate::desktop::preferences(app).update_channel,
+            current_version: app.package_info().version.to_string(),
+            ..Default::default()
+        },
+    );
+}
+
+struct DownloadActiveGuard {
+    app: tauri::AppHandle,
+}
+
+impl Drop for DownloadActiveGuard {
+    fn drop(&mut self) {
+        if let Some(state) = self.app.try_state::<UpdaterState>() {
+            state.downloading.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+/// 在后台异步执行安装包下载与校验，立即返回初始进度快照；防止并发重复下载。
+pub fn start_background_download(
+    app: tauri::AppHandle,
+    origins: Vec<String>,
+    data_dir: PathBuf,
+    channel: String,
+    version_hint: Option<String>,
+    size_hint: Option<u64>,
+) -> Result<UpdateProgress, String> {
+    manifest_name(&channel)?;
+    let state = app
+        .try_state::<UpdaterState>()
+        .ok_or_else(|| "更新模块未初始化".to_owned())?;
+    if state.downloading.load(Ordering::SeqCst) {
+        let current_snap = progress_snapshot(&app);
+        if current_snap.channel == channel
+            && matches!(
+                current_snap.phase.as_str(),
+                "checking" | "downloading" | "verifying"
+            )
+        {
+            return Ok(current_snap);
+        }
+    }
+    let generation = selection(&app, &channel)?;
+    if state
+        .downloading
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Ok(progress_snapshot(&app));
+    }
+
+    let current_version = app.package_info().version.to_string();
+    let initial = UpdateProgress {
+        phase: "checking".into(),
+        channel: channel.clone(),
+        current_version: current_version.clone(),
+        target_version: version_hint.unwrap_or_default(),
+        downloaded_bytes: 0,
+        total_bytes: size_hint.unwrap_or(0),
+        speed_bps: 0.0,
+        eta_seconds: None,
+        percent: 0.0,
+        source_index: 0,
+        source_count: origins.len(),
+        install_mode: String::new(),
+        message: "正在连接更新服务并校验版本清单…".into(),
+        error: String::new(),
+    };
+    emit_progress(&app, initial.clone());
+
+    let bg_app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _guard = DownloadActiveGuard {
+            app: bg_app.clone(),
+        };
+        let dummy_client = crate::distribution::client();
+        let mut failure = "请在连接设置中配置远程更新服务地址".to_owned();
+        for origin in origins {
+            if ensure_selection(&bg_app, &channel, generation).is_err() {
+                return;
+            }
+            match download(&bg_app, &dummy_client, &origin, &data_dir, &channel).await {
+                Ok(_) => return,
+                Err(message) => failure = message,
+            }
+        }
+        // 仅在未被取消/未切换通道时写入错误态，避免取消后闪烁报错。
+        if ensure_selection(&bg_app, &channel, generation).is_ok() {
+            let mut failed = progress_snapshot(&bg_app);
+            failed.phase = "error".into();
+            failed.speed_bps = 0.0;
+            failed.eta_seconds = None;
+            failed.error = failure.clone();
+            failed.message = failure;
+            emit_progress(&bg_app, failed);
+        }
+    });
+
+    Ok(initial)
 }
 
 fn stable_channel() -> String {
@@ -466,6 +661,17 @@ pub async fn download(
     let manifest = channel_manifest(&meta_bytes, channel)?;
     ensure_selection(app, channel, generation)?;
     if compare_ver(&manifest.version, &current)? <= 0 {
+        emit_progress(
+            app,
+            UpdateProgress {
+                phase: "idle".into(),
+                channel: channel.to_owned(),
+                current_version: current.clone(),
+                target_version: manifest.version.clone(),
+                message: "当前已是最新版本，无需下载".into(),
+                ..Default::default()
+            },
+        );
         return Ok(json!({
             "channel": channel,
             "current": current,
@@ -483,6 +689,26 @@ pub async fn download(
     fs::create_dir_all(&updates_dir).map_err(|_| "无法创建更新缓存目录".to_owned())?;
     let dest = updates_dir.join(&file.url);
 
+    emit_progress(
+        app,
+        UpdateProgress {
+            phase: "verifying".into(),
+            channel: channel.to_owned(),
+            current_version: current.clone(),
+            target_version: manifest.version.clone(),
+            downloaded_bytes: 0,
+            total_bytes: file.size,
+            speed_bps: 0.0,
+            eta_seconds: None,
+            percent: 0.0,
+            source_index: 0,
+            source_count: 0,
+            install_mode: install_mode.clone(),
+            message: "正在检查本地缓存安装包…".into(),
+            error: String::new(),
+        },
+    );
+
     // 固定缓冲区校验已有安装包，不将整个文件载入内存。
     let cached_path = dest.clone();
     let cached_file = file.clone();
@@ -499,19 +725,52 @@ pub async fn download(
             file.url
         );
         let candidates = crate::distribution::urls(&client, origin, &logical_path).await;
+        let total_candidates = candidates.len();
         let mut failure = "安装包下载失败".to_owned();
         let mut success = false;
-        for address in candidates {
+        for (idx, address) in candidates.iter().enumerate() {
             ensure_selection(app, channel, generation)?;
+            emit_progress(
+                app,
+                UpdateProgress {
+                    phase: "downloading".into(),
+                    channel: channel.to_owned(),
+                    current_version: current.clone(),
+                    target_version: manifest.version.clone(),
+                    downloaded_bytes: 0,
+                    total_bytes: file.size,
+                    speed_bps: 0.0,
+                    eta_seconds: None,
+                    percent: 0.0,
+                    source_index: idx + 1,
+                    source_count: total_candidates,
+                    install_mode: install_mode.clone(),
+                    message: if idx == 0 {
+                        "正在连接高速下载线路…".into()
+                    } else {
+                        format!(
+                            "当前线路不可用，正在自动切换备用线路（{}/{}）…",
+                            idx + 1,
+                            total_candidates
+                        )
+                    },
+                    error: String::new(),
+                },
+            );
             match download_candidate(
                 app,
                 &client,
-                &address,
+                address,
                 &updates_dir,
                 &dest,
                 file,
                 channel,
                 generation,
+                &current,
+                &manifest.version,
+                &install_mode,
+                idx + 1,
+                total_candidates,
             )
             .await
             {
@@ -550,6 +809,37 @@ pub async fn download(
         &format!("已下载并校验新版安装包 v{}", manifest.version),
     );
 
+    let ready_message = if is_manual {
+        format!(
+            "新版 v{} 已校验完成，请打开安装包并手动替换应用",
+            manifest.version
+        )
+    } else {
+        format!(
+            "新版 v{} 已下载并校验完成，点击“立即重启更新”即可安装",
+            manifest.version
+        )
+    };
+    emit_progress(
+        app,
+        UpdateProgress {
+            phase: "ready".into(),
+            channel: channel.to_owned(),
+            current_version: current.clone(),
+            target_version: manifest.version.clone(),
+            downloaded_bytes: file.size,
+            total_bytes: file.size,
+            speed_bps: 0.0,
+            eta_seconds: Some(0),
+            percent: 100.0,
+            source_index: 0,
+            source_count: 0,
+            install_mode: install_mode.clone(),
+            message: ready_message.clone(),
+            error: String::new(),
+        },
+    );
+
     Ok(json!({
         "channel": channel,
         "current": current,
@@ -562,11 +852,7 @@ pub async fn download(
         "releases": manifest.releases,
         "size": file.size,
         "installMode": install_mode,
-        "message": if is_manual {
-            format!("新版 v{} 已校验完成，请打开安装包并手动替换应用", manifest.version)
-        } else {
-            format!("新版 v{} 已校验完成，点击“立即重启更新”开始安装", manifest.version)
-        }
+        "message": ready_message
     }))
 }
 
@@ -589,6 +875,18 @@ pub fn install(app: &tauri::AppHandle, channel: &str) -> Result<Value, String> {
         return Err("安装包二次校验失败，请重新下载".into());
     }
     ensure_selection(app, channel, generation)?;
+    let install_mode = effective_install_mode(&manifest);
+    let mut installing = progress_snapshot(app);
+    installing.phase = "installing".into();
+    installing.channel = channel.to_owned();
+    installing.target_version = manifest.version.clone();
+    installing.install_mode = install_mode;
+    installing.percent = 100.0;
+    installing.speed_bps = 0.0;
+    installing.eta_seconds = Some(0);
+    installing.message = "正在启动安装程序并重启客户端…".into();
+    installing.error.clear();
+    emit_progress(app, installing);
     #[cfg(target_os = "windows")]
     {
         let current = app.package_info().version.to_string();
@@ -839,7 +1137,8 @@ fn install_macos_app_bundle(
     }))
 }
 
-// 每条线路独立下载并验签摘要，失败清理暂存后才切换下一线路。
+// 每条线路独立下载并验签摘要，失败清理暂存后才切换下一线路；下载过程按固定节流周期上报速率与进度。
+#[allow(clippy::too_many_arguments)]
 async fn download_candidate(
     app: &tauri::AppHandle,
     client: &reqwest::Client,
@@ -849,6 +1148,11 @@ async fn download_candidate(
     file: &ReleaseFile,
     channel: &str,
     generation: u64,
+    current_version: &str,
+    target_version: &str,
+    install_mode: &str,
+    source_index: usize,
+    source_count: usize,
 ) -> Result<(), String> {
     let mut response = client
         .get(address)
@@ -866,6 +1170,11 @@ async fn download_candidate(
         .map_err(|_| "创建安装包暂存失败")?;
     let mut hash = Context::new(&SHA512);
     let mut size = 0_u64;
+    let started_at = Instant::now();
+    let mut last_tick = started_at;
+    let mut last_bytes = 0_u64;
+    let mut smooth_speed = 0.0_f64;
+
     while let Some(chunk) = response.chunk().await.map_err(|_| "安装包下载中断")? {
         ensure_selection(app, channel, generation)?;
         size = size
@@ -879,7 +1188,75 @@ async fn download_candidate(
             .write_all(&chunk)
             .await
             .map_err(|_| "保存安装包失败")?;
+
+        let now = Instant::now();
+        let elapsed = now.duration_since(last_tick);
+        if elapsed >= Duration::from_millis(180) || size == file.size {
+            let delta_bytes = size.saturating_sub(last_bytes) as f64;
+            let secs = elapsed.as_secs_f64();
+            if secs > 0.001 {
+                let instant_speed = delta_bytes / secs;
+                smooth_speed = if smooth_speed <= 0.0 {
+                    instant_speed
+                } else {
+                    smooth_speed * 0.65 + instant_speed * 0.35
+                };
+            }
+            last_tick = now;
+            last_bytes = size;
+
+            let percent = if file.size > 0 {
+                (size as f64 / file.size as f64 * 100.0).min(100.0)
+            } else {
+                0.0
+            };
+            let eta_seconds = if smooth_speed > 1.0 && file.size > size {
+                Some(((file.size - size) as f64 / smooth_speed).ceil() as u64)
+            } else {
+                None
+            };
+            emit_progress(
+                app,
+                UpdateProgress {
+                    phase: "downloading".into(),
+                    channel: channel.to_owned(),
+                    current_version: current_version.to_owned(),
+                    target_version: target_version.to_owned(),
+                    downloaded_bytes: size,
+                    total_bytes: file.size,
+                    speed_bps: smooth_speed,
+                    eta_seconds,
+                    percent,
+                    source_index,
+                    source_count,
+                    install_mode: install_mode.to_owned(),
+                    message: "正在下载新版本安装包…".into(),
+                    error: String::new(),
+                },
+            );
+        }
     }
+
+    emit_progress(
+        app,
+        UpdateProgress {
+            phase: "verifying".into(),
+            channel: channel.to_owned(),
+            current_version: current_version.to_owned(),
+            target_version: target_version.to_owned(),
+            downloaded_bytes: size,
+            total_bytes: file.size,
+            speed_bps: 0.0,
+            eta_seconds: None,
+            percent: 100.0,
+            source_index,
+            source_count,
+            install_mode: install_mode.to_owned(),
+            message: "下载完成，正在校验文件完整性与 SHA-512 摘要…".into(),
+            error: String::new(),
+        },
+    );
+
     if size != file.size || BASE64.encode(hash.finish().as_ref()) != file.sha512 {
         return Err("安装包摘要不符，已拒绝此线路".into());
     }
