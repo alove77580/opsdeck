@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -236,5 +237,209 @@ func TestAccountDevicesAndServersAPI(t *testing.T) {
 	_ = json.Unmarshal(pubRec.Body.Bytes(), &pubResp)
 	if pubResp.CaptchaProvider != "turnstile" || pubResp.TurnstileSiteKey != "site-abc" {
 		t.Fatalf("公开接口未立即生效管理后台配置: %+v", pubResp)
+	}
+}
+
+func TestDesktopTurnstileFallbackToBuiltinCaptcha(t *testing.T) {
+	t.Setenv("AUTOSHIP_ADMIN_PASSWORD", "test-pass-placeholder-1234")
+	t.Setenv("AUTOSHIP_CAPTCHA_PROVIDER", "turnstile")
+	t.Setenv("AUTOSHIP_TURNSTILE_SITE_KEY", "site-key-desktop")
+	t.Setenv("AUTOSHIP_TURNSTILE_SECRET_KEY", "secret-key-desktop")
+
+	a, err := New(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	h := a.Handler()
+
+	// 桌面端请求验证码接口，应自动降级为内置 SVG 图形验证码
+	capReq := httptest.NewRequest(http.MethodGet, "/api/auth/captcha?client=desktop", nil)
+	capReq.Header.Set("X-OpsDeck-Client", "desktop")
+	capRec := httptest.NewRecorder()
+	h.ServeHTTP(capRec, capReq)
+	if capRec.Code != 200 {
+		t.Fatalf("桌面端获取验证码失败: %d %s", capRec.Code, capRec.Body.String())
+	}
+	var capResp struct {
+		Provider string `json:"provider"`
+		ID       string `json:"id"`
+		Image    string `json:"image"`
+	}
+	if err := json.Unmarshal(capRec.Body.Bytes(), &capResp); err != nil {
+		t.Fatal(err)
+	}
+	if capResp.Provider != "builtin" || capResp.ID == "" || !strings.HasPrefix(capResp.Image, "data:image/svg+xml;base64,") {
+		t.Fatalf("桌面端在 Turnstile 模式下应自动降级为内置图形验证码，实际: %+v", capResp)
+	}
+
+	// 取出答案模拟桌面端登录
+	a.publicMeta().mu.Lock()
+	answer := a.publicMeta().captchas[capResp.ID].Answer
+	a.publicMeta().mu.Unlock()
+
+	body, _ := json.Marshal(map[string]any{
+		"username":    "admin",
+		"password":    "test-pass-placeholder-1234",
+		"captchaId":   capResp.ID,
+		"captchaCode": answer,
+	})
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/login", bytes.NewReader(body))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginReq.Header.Set("X-AutoShip-Request", "1")
+	loginReq.Header.Set("X-OpsDeck-Client", "desktop")
+	loginRec := httptest.NewRecorder()
+	h.ServeHTTP(loginRec, loginReq)
+	if loginRec.Code != 200 {
+		t.Fatalf("桌面端使用降级图形验证码登录失败: %d %s", loginRec.Code, loginRec.Body.String())
+	}
+}
+
+func TestDeviceAndServerQuotaEnforcement(t *testing.T) {
+	t.Setenv("AUTOSHIP_ADMIN_PASSWORD", "test-pass-placeholder-1234")
+	t.Setenv("AUTOSHIP_CLOUD_MODE", "true")
+	t.Setenv("AUTOSHIP_CAPTCHA_PROVIDER", "off")
+	a, err := New(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	h := a.Handler()
+
+	doLogin := func(ua string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/login", bytes.NewBufferString(`{"username":"admin","password":"test-pass-placeholder-1234"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-AutoShip-Request", "1")
+		req.Header.Set("User-Agent", ua)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 免费版默认最多 2 台设备
+	r1 := doLogin("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0.0.0")
+	if r1.Code != 200 {
+		t.Fatalf("第 1 台设备登录应成功: %d %s", r1.Code, r1.Body.String())
+	}
+	var token1 string
+	for _, c := range r1.Result().Cookies() {
+		if c.Name == "autoship_session" {
+			token1 = c.Value
+		}
+	}
+
+	r2 := doLogin("OpsDeckDesktop/1.4.0 (Windows x64)")
+	if r2.Code != 200 {
+		t.Fatalf("第 2 台设备登录应成功: %d %s", r2.Code, r2.Body.String())
+	}
+
+	// 第 3 台设备应触发 DEVICE_LIMIT_REACHED 拦截
+	r3 := doLogin("Mozilla/5.0 (Macintosh; Intel Mac OS X) Safari/605.1")
+	if r3.Code != 403 || !strings.Contains(r3.Body.String(), "DEVICE_LIMIT_REACHED") {
+		t.Fatalf("第 3 台设备应被 403 DEVICE_LIMIT_REACHED 拦截，实际: %d %s", r3.Code, r3.Body.String())
+	}
+
+	// 免费版服务器上限 5 台，新增第 6 台应被拦截
+	for i := 1; i <= 5; i++ {
+		payload := map[string]any{
+			"name":        "srv-" + string(rune('0'+i)),
+			"host":        "10.0.0." + string(rune('0'+i)),
+			"port":        22,
+			"username":    "root",
+			"password":    "test-ssh-placeholder",
+			"fingerprint": "SHA256:testfingerprint" + string(rune('0'+i)),
+		}
+		raw, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, "/api/servers", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-AutoShip-Request", "1")
+		req.AddCookie(&http.Cookie{Name: "autoship_session", Value: token1})
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("第 %d 台服务器添加失败: %d %s", i, rec.Code, rec.Body.String())
+		}
+	}
+	raw6, _ := json.Marshal(map[string]any{
+		"name":        "srv-6",
+		"host":        "10.0.0.6",
+		"port":        22,
+		"username":    "root",
+		"password":    "test-ssh-placeholder",
+		"fingerprint": "SHA256:testfingerprint6",
+	})
+	req6 := httptest.NewRequest(http.MethodPost, "/api/servers", bytes.NewReader(raw6))
+	req6.Header.Set("Content-Type", "application/json")
+	req6.Header.Set("X-AutoShip-Request", "1")
+	req6.AddCookie(&http.Cookie{Name: "autoship_session", Value: token1})
+	rec6 := httptest.NewRecorder()
+	h.ServeHTTP(rec6, req6)
+	if rec6.Code != 403 || !strings.Contains(rec6.Body.String(), "SERVER_LIMIT_REACHED") {
+		t.Fatalf("第 6 台服务器应被 403 SERVER_LIMIT_REACHED 拦截，实际: %d %s", rec6.Code, rec6.Body.String())
+	}
+}
+
+func TestAccountAvatarUploadAndDelete(t *testing.T) {
+	t.Setenv("AUTOSHIP_ADMIN_PASSWORD", "test-pass-placeholder-1234")
+	t.Setenv("AUTOSHIP_CAPTCHA_PROVIDER", "off")
+	a, err := New(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	h := a.Handler()
+
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/login", bytes.NewBufferString(`{"username":"admin","password":"test-pass-placeholder-1234"}`))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginReq.Header.Set("X-AutoShip-Request", "1")
+	loginRec := httptest.NewRecorder()
+	h.ServeHTTP(loginRec, loginReq)
+	var token string
+	for _, c := range loginRec.Result().Cookies() {
+		if c.Name == "autoship_session" {
+			token = c.Value
+		}
+	}
+
+	// 非法格式应拒绝
+	badReq := httptest.NewRequest(http.MethodPost, "/api/account/avatar", bytes.NewBufferString(`{"avatar":"data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="}`))
+	badReq.Header.Set("Content-Type", "application/json")
+	badReq.Header.Set("X-AutoShip-Request", "1")
+	badReq.AddCookie(&http.Cookie{Name: "autoship_session", Value: token})
+	badRec := httptest.NewRecorder()
+	h.ServeHTTP(badRec, badReq)
+	if badRec.Code != 400 {
+		t.Fatalf("非法头像格式应返回 400，实际: %d %s", badRec.Code, badRec.Body.String())
+	}
+
+	// 合法 1x1 PNG 上传应成功并在 /api/me 中返回
+	samplePNG := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+	upBody, _ := json.Marshal(map[string]string{"avatar": samplePNG})
+	upReq := httptest.NewRequest(http.MethodPost, "/api/account/avatar", bytes.NewReader(upBody))
+	upReq.Header.Set("Content-Type", "application/json")
+	upReq.Header.Set("X-AutoShip-Request", "1")
+	upReq.AddCookie(&http.Cookie{Name: "autoship_session", Value: token})
+	upRec := httptest.NewRecorder()
+	h.ServeHTTP(upRec, upReq)
+	if upRec.Code != 200 {
+		t.Fatalf("合法头像上传失败: %d %s", upRec.Code, upRec.Body.String())
+	}
+
+	meReq := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	meReq.AddCookie(&http.Cookie{Name: "autoship_session", Value: token})
+	meRec := httptest.NewRecorder()
+	h.ServeHTTP(meRec, meReq)
+	if !strings.Contains(meRec.Body.String(), samplePNG) || !strings.Contains(meRec.Body.String(), `"plan":"free"`) {
+		t.Fatalf("/api/me 未返回头像或套餐字段: %s", meRec.Body.String())
+	}
+
+	// 删除头像
+	delReq := httptest.NewRequest(http.MethodDelete, "/api/account/avatar", nil)
+	delReq.Header.Set("X-AutoShip-Request", "1")
+	delReq.AddCookie(&http.Cookie{Name: "autoship_session", Value: token})
+	delRec := httptest.NewRecorder()
+	h.ServeHTTP(delRec, delReq)
+	if delRec.Code != 200 {
+		t.Fatalf("清除头像失败: %d %s", delRec.Code, delRec.Body.String())
 	}
 }

@@ -497,6 +497,8 @@ func (a *App) registerCommercial(m *http.ServeMux) {
 	m.HandleFunc("GET /api/account/devices", a.accountDevicesHTTP)
 	m.HandleFunc("POST /api/account/devices/{id}/logout", a.accountDeviceLogoutHTTP)
 	m.HandleFunc("GET /api/account/servers", a.accountServersHTTP)
+	m.HandleFunc("POST /api/account/avatar", a.accountAvatarUploadHTTP)
+	m.HandleFunc("DELETE /api/account/avatar", a.accountAvatarDeleteHTTP)
 
 	// 商业化管理后台（仅超级管理员可用）
 	m.HandleFunc("GET /api/admin/commercial/overview", a.adminCommercialOverviewHTTP)

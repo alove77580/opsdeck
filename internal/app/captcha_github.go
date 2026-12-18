@@ -258,7 +258,21 @@ func renderCaptchaSVG(code string) string {
 	return "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString([]byte(sb.String()))
 }
 
-// authCaptchaHTTP 签发一次性内置图形验证码。
+// isDesktopClientRequest 判断请求是否来自桌面客户端（本地 WebView/回环网关无法运行绑定公网域名的 Turnstile）。
+func isDesktopClientRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("client")), "desktop") {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("X-OpsDeck-Client")), "desktop") {
+		return true
+	}
+	return strings.Contains(r.UserAgent(), "OpsDeckDesktop/")
+}
+
+// authCaptchaHTTP 签发一次性内置图形验证码；桌面客户端在 Turnstile 模式下自动降级为内置图形验证码。
 func (a *App) authCaptchaHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	provider, siteKey, _ := a.resolveCaptchaProvider()
@@ -266,7 +280,7 @@ func (a *App) authCaptchaHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"provider": "off"})
 		return
 	}
-	if provider == "turnstile" {
+	if provider == "turnstile" && !isDesktopClientRequest(r) {
 		writeJSON(w, 200, map[string]any{"provider": "turnstile", "siteKey": siteKey})
 		return
 	}
@@ -313,11 +327,19 @@ func (a *App) verifyCaptcha(r *http.Request, captchaID, captchaCode, turnstileTo
 	}
 	if provider == "turnstile" {
 		token := strings.TrimSpace(turnstileToken)
-		if token == "" {
-			return errors.New("请先完成人机验证")
+		if token != "" {
+			return a.verifyTurnstileToken(r, secretKey, token)
 		}
-		return a.verifyTurnstileToken(r, secretKey, token)
+		// 桌面客户端在本地回环环境下无法运行绑定公网域名的 Turnstile，改走内置图形验证码校验。
+		if isDesktopClientRequest(r) || (strings.TrimSpace(captchaID) != "" && strings.TrimSpace(captchaCode) != "") {
+			return a.verifyBuiltinCaptcha(captchaID, captchaCode)
+		}
+		return errors.New("请先完成人机验证")
 	}
+	return a.verifyBuiltinCaptcha(captchaID, captchaCode)
+}
+
+func (a *App) verifyBuiltinCaptcha(captchaID, captchaCode string) error {
 	id := strings.TrimSpace(captchaID)
 	code := strings.ToUpper(strings.TrimSpace(captchaCode))
 	if id == "" || code == "" {

@@ -1,17 +1,32 @@
 <script setup lang="ts">
 // 作者：Lethe；创建日期：2026-12-18。
-// 个人订阅控制台：展示套餐权益、兑换码激活与签名授权摘要。
+// 桌面端个人控制台：展示套餐与配额、活跃设备列表与远程登出、头像上传、兑换码激活（不暴露短期签名令牌）。
 import { computed, ref, watch } from 'vue'
 import Icon from './Icon.vue'
+import PlanAvatar from './PlanAvatar.vue'
+
+interface AccountUser {
+  id?: string
+  username: string
+  name?: string
+  email?: string
+  avatar?: string
+  plan?: string
+  role?: string
+  isSuper?: boolean
+}
 
 const props = defineProps<{
   open: boolean
   embedded?: boolean
+  user?: AccountUser | null
 }>()
 
 const emit = defineEmits<{
   close: []
   updated: [plan: string]
+  avatarUpdated: [avatar: string]
+  logout: []
 }>()
 
 interface SubscriptionData {
@@ -26,14 +41,35 @@ interface SubscriptionData {
   entitlements?: string[]
 }
 
+interface DeviceItem {
+  id: string
+  deviceName: string
+  clientType: 'desktop' | 'web'
+  platform: string
+  arch?: string
+  appVersion?: string
+  ip?: string
+  lastActive: string
+  expiresAt: string
+  current: boolean
+}
+
+const activeTab = ref<'overview' | 'devices' | 'redeem'>('devices')
 const loading = ref(false)
 const redeeming = ref(false)
+const uploadingAvatar = ref(false)
+const loggingOutId = ref('')
 const error = ref('')
 const feedback = ref('')
-const copied = ref(false)
 const redeemInput = ref('')
+const avatarInputRef = ref<HTMLInputElement | null>(null)
+const currentAvatar = ref('')
+
 const sub = ref<SubscriptionData | null>(null)
-const licenseToken = ref('')
+const devices = ref<DeviceItem[]>([])
+const maxDevices = ref(0)
+const serversUsed = ref(0)
+const maxServers = ref(0)
 
 const planNames: Record<string, string> = {
   free: '免费版 Free',
@@ -56,11 +92,16 @@ const entitlementLabels: Record<string, string> = {
   'license.offline': '企业离线 License 授权'
 }
 
-const tokenPreview = computed(() => {
-  if (!licenseToken.value) return ''
-  if (licenseToken.value.length <= 44) return licenseToken.value
-  return `${licenseToken.value.slice(0, 24)}…${licenseToken.value.slice(-16)}`
-})
+const displayName = computed(() => props.user?.name || props.user?.username || 'OpsDeck')
+const displayEmail = computed(() => props.user?.email || sub.value?.email || props.user?.username || '')
+const effectiveAvatar = computed(() => currentAvatar.value || props.user?.avatar || '')
+const effectivePlan = computed(() => sub.value?.plan || props.user?.plan || 'free')
+
+const effectiveMaxDevices = computed(() => maxDevices.value || sub.value?.maxDevices || 0)
+const effectiveMaxServers = computed(() => maxServers.value || sub.value?.maxServers || 0)
+
+const deviceQuotaFull = computed(() => effectiveMaxDevices.value > 0 && devices.value.length >= effectiveMaxDevices.value)
+const serverQuotaFull = computed(() => effectiveMaxServers.value > 0 && serversUsed.value >= effectiveMaxServers.value)
 
 function formatLimit(n?: number) {
   if (n == null || n <= 0) return '不限'
@@ -73,19 +114,88 @@ function formatDate(v?: string) {
   return Number.isNaN(d.getTime()) ? v : d.toLocaleString('zh-CN')
 }
 
-async function loadSubscription() {
+function formatRelativeTime(iso?: string) {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  const diffSec = Math.max(0, Math.floor((Date.now() - d.getTime()) / 1000))
+  if (diffSec < 60) return '刚刚活跃'
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`
+  return `${Math.floor(diffSec / 86400)} 天前`
+}
+
+function deviceMetaLine(d: DeviceItem): string {
+  const parts: string[] = []
+  if (d.platform) parts.push(d.platform)
+  if (d.arch) parts.push(d.arch)
+  if (d.appVersion) parts.push(`OpsDeck ${d.appVersion}`)
+  else if (d.clientType === 'web' && d.ip) parts.push(d.ip)
+  const rel = formatRelativeTime(d.lastActive)
+  if (rel) parts.push(rel)
+  return parts.join(' · ')
+}
+
+async function loadAll() {
   loading.value = true
   error.value = ''
   try {
-    const res = await fetch('/api/account/subscription', { cache: 'no-store' })
-    const data = await res.json().catch(() => ({}))
-    if (!res.ok) throw new Error(data.error || '读取订阅信息失败')
-    sub.value = data.subscription || null
-    licenseToken.value = data.licenseToken || ''
+    const reqInit: RequestInit = {
+      cache: 'no-store',
+      headers: { 'X-OpsDeck-Client': 'desktop' },
+    }
+    const [subRes, devRes, srvRes] = await Promise.all([
+      fetch('/api/account/subscription', reqInit),
+      fetch('/api/account/devices', reqInit),
+      fetch('/api/account/servers', reqInit),
+    ])
+    const subData = await subRes.json().catch(() => ({}))
+    if (!subRes.ok) throw new Error(subData.error || '读取订阅信息失败')
+    sub.value = subData.subscription || null
+    if (props.user?.avatar !== undefined) {
+      currentAvatar.value = props.user.avatar || ''
+    }
+
+    if (devRes.ok) {
+      const devData = await devRes.json().catch(() => ({}))
+      devices.value = Array.isArray(devData.devices) ? devData.devices : []
+      maxDevices.value = typeof devData.maxDevices === 'number' ? devData.maxDevices : (sub.value?.maxDevices || 0)
+    }
+    if (srvRes.ok) {
+      const srvData = await srvRes.json().catch(() => ({}))
+      serversUsed.value = typeof srvData.used === 'number' ? srvData.used : (Array.isArray(srvData.servers) ? srvData.servers.length : 0)
+      maxServers.value = typeof srvData.maxServers === 'number' ? srvData.maxServers : (sub.value?.maxServers || 0)
+    }
   } catch (e) {
-    error.value = (e as Error).message || '读取订阅信息失败'
+    error.value = (e as Error).message || '读取账号信息失败'
   } finally {
     loading.value = false
+  }
+}
+
+async function logoutDevice(device: DeviceItem) {
+  if (loggingOutId.value) return
+  loggingOutId.value = device.id
+  error.value = ''
+  feedback.value = ''
+  try {
+    const res = await fetch(`/api/account/devices/${encodeURIComponent(device.id)}/logout`, {
+      method: 'POST',
+      headers: { 'X-AutoShip-Request': '1', 'X-OpsDeck-Client': 'desktop' },
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(data.error || '登出设备失败')
+    if (data.loggedOutCurrent) {
+      emit('close')
+      emit('logout')
+      return
+    }
+    devices.value = devices.value.filter(item => item.id !== device.id)
+    feedback.value = `已登出设备「${device.deviceName}」`
+  } catch (e) {
+    error.value = (e as Error).message || '登出设备失败'
+  } finally {
+    loggingOutId.value = ''
   }
 }
 
@@ -98,14 +208,14 @@ async function redeemCode() {
   try {
     const res = await fetch('/api/account/redeem', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-AutoShip-Request': '1' },
+      headers: { 'Content-Type': 'application/json', 'X-AutoShip-Request': '1', 'X-OpsDeck-Client': 'desktop' },
       body: JSON.stringify({ code })
     })
     const data = await res.json().catch(() => ({}))
     if (!res.ok) throw new Error(data.error || '核销兑换码失败')
     redeemInput.value = ''
     feedback.value = `兑换成功！当前套餐已更新为 ${planNames[data.subscription?.plan] || data.subscription?.plan}`
-    await loadSubscription()
+    await loadAll()
     if (sub.value?.plan) emit('updated', sub.value.plan)
   } catch (e) {
     error.value = (e as Error).message || '核销兑换码失败'
@@ -114,14 +224,91 @@ async function redeemCode() {
   }
 }
 
-async function copyToken() {
-  if (!licenseToken.value) return
+function triggerAvatarSelect() {
+  if (uploadingAvatar.value) return
+  avatarInputRef.value?.click()
+}
+
+async function compressAvatarFile(file: File): Promise<string> {
+  if (!file.type.startsWith('image/')) throw new Error('请选择 PNG、JPG 或 WebP 格式的图片')
+  if (file.size > 5 * 1024 * 1024) throw new Error('原始图片不能超过 5MB')
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result || ''))
+    reader.onerror = () => reject(new Error('读取图片失败'))
+    reader.readAsDataURL(file)
+  })
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image()
+    el.onload = () => resolve(el)
+    el.onerror = () => reject(new Error('图片解析失败，请更换其他图片'))
+    el.src = dataUrl
+  })
+  const side = Math.min(img.naturalWidth || img.width, img.naturalHeight || img.height)
+  const sx = Math.max(0, Math.floor(((img.naturalWidth || img.width) - side) / 2))
+  const sy = Math.max(0, Math.floor(((img.naturalHeight || img.height) - side) / 2))
+  const canvas = document.createElement('canvas')
+  canvas.width = 256
+  canvas.height = 256
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('当前环境不支持头像压缩')
+  ctx.drawImage(img, sx, sy, side, side, 0, 0, 256, 256)
+  let out = canvas.toDataURL('image/webp', 0.86)
+  if (!out.startsWith('data:image/webp;base64,') || out.length > 260_000) {
+    out = canvas.toDataURL('image/jpeg', 0.84)
+  }
+  if (out.length > 320_000) {
+    out = canvas.toDataURL('image/jpeg', 0.68)
+  }
+  return out
+}
+
+async function onAvatarFileChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || uploadingAvatar.value) return
+  uploadingAvatar.value = true
+  error.value = ''
+  feedback.value = ''
   try {
-    await navigator.clipboard.writeText(licenseToken.value)
-    copied.value = true
-    setTimeout(() => { copied.value = false }, 2000)
-  } catch {
-    error.value = '复制失败，请手动复制'
+    const compressed = await compressAvatarFile(file)
+    const res = await fetch('/api/account/avatar', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-AutoShip-Request': '1', 'X-OpsDeck-Client': 'desktop' },
+      body: JSON.stringify({ avatar: compressed }),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(data.error || '上传头像失败')
+    currentAvatar.value = data.avatar || compressed
+    feedback.value = '头像已更新'
+    emit('avatarUpdated', currentAvatar.value)
+  } catch (e) {
+    error.value = (e as Error).message || '上传头像失败'
+  } finally {
+    uploadingAvatar.value = false
+  }
+}
+
+async function removeAvatar() {
+  if (uploadingAvatar.value || !effectiveAvatar.value) return
+  uploadingAvatar.value = true
+  error.value = ''
+  feedback.value = ''
+  try {
+    const res = await fetch('/api/account/avatar', {
+      method: 'DELETE',
+      headers: { 'X-AutoShip-Request': '1', 'X-OpsDeck-Client': 'desktop' },
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(data.error || '清除头像失败')
+    currentAvatar.value = ''
+    feedback.value = '已恢复默认头像'
+    emit('avatarUpdated', '')
+  } catch (e) {
+    error.value = (e as Error).message || '清除头像失败'
+  } finally {
+    uploadingAvatar.value = false
   }
 }
 
@@ -129,7 +316,7 @@ watch(() => props.open, (v) => {
   if (v) {
     feedback.value = ''
     error.value = ''
-    void loadSubscription()
+    void loadAll()
   }
 }, { immediate: true })
 </script>
@@ -139,53 +326,132 @@ watch(() => props.open, (v) => {
     <div v-if="open" class="console-backdrop" :class="{ embedded }" @click.self="emit('close')">
       <section class="console-dialog" :role="embedded ? undefined : 'dialog'" :aria-modal="embedded ? undefined : true" aria-label="个人控制台">
         <header class="console-head">
-          <div>
-            <span class="console-eyebrow">云舵账号与订阅</span>
-            <h3>个人控制台</h3>
+          <div class="console-profile-row">
+            <button
+              type="button"
+              class="console-avatar-btn"
+              :title="uploadingAvatar ? '头像上传中…' : '点击更换头像'"
+              :disabled="uploadingAvatar"
+              @click="triggerAvatarSelect"
+            >
+              <PlanAvatar :avatar="effectiveAvatar" :name="displayName" :plan="effectivePlan" :size="44" show-badge editable />
+            </button>
+            <input ref="avatarInputRef" type="file" accept="image/png,image/jpeg,image/webp" class="avatar-file-hidden" @change="onAvatarFileChange" />
+            <div>
+              <span class="console-eyebrow">云舵账号与订阅</span>
+              <h3>{{ displayName }}</h3>
+              <div class="console-profile-sub">
+                <small>{{ displayEmail }}</small>
+                <button type="button" class="avatar-link-btn" :disabled="uploadingAvatar" @click="triggerAvatarSelect">
+                  {{ uploadingAvatar ? '上传中…' : '更换头像' }}
+                </button>
+                <button v-if="effectiveAvatar" type="button" class="avatar-link-btn muted" :disabled="uploadingAvatar" @click="removeAvatar">
+                  恢复默认
+                </button>
+              </div>
+            </div>
           </div>
           <button v-if="!embedded" type="button" class="console-close" aria-label="关闭" @click="emit('close')">×</button>
         </header>
 
-        <div v-if="loading" class="console-loading">正在加载订阅信息…</div>
-        <template v-else-if="sub">
-          <div class="plan-hero">
-            <div>
-              <span class="plan-pill" :data-plan="sub.plan">{{ planNames[sub.plan] || sub.plan }}</span>
-              <p class="plan-expire">有效期：{{ formatDate(sub.expiresAt) }}</p>
+        <nav class="console-tabs" aria-label="控制台分区">
+          <button type="button" :class="{ active: activeTab === 'devices' }" @click="activeTab = 'devices'">
+            <Icon name="monitor" :size="14" />
+            <span>已登录设备</span>
+            <em class="tab-badge" :class="{ warn: deviceQuotaFull }">{{ devices.length }}/{{ formatLimit(effectiveMaxDevices) }}</em>
+          </button>
+          <button type="button" :class="{ active: activeTab === 'overview' }" @click="activeTab = 'overview'">
+            <Icon name="grid" :size="14" />
+            <span>套餐与配额</span>
+          </button>
+          <button type="button" :class="{ active: activeTab === 'redeem' }" @click="activeTab = 'redeem'">
+            <Icon name="sparkles" :size="14" />
+            <span>兑换码升级</span>
+          </button>
+        </nav>
+
+        <div v-if="loading" class="console-loading">正在加载账号信息…</div>
+        <template v-else>
+          <!-- 设备管理 -->
+          <div v-if="activeTab === 'devices'" class="console-stack">
+            <div class="quota-banner" :class="{ warn: deviceQuotaFull }">
+              <div>
+                <strong>已登录设备：{{ devices.length }} / {{ formatLimit(effectiveMaxDevices) }} 台</strong>
+                <p v-if="deviceQuotaFull">设备数量已达当前套餐上限，新设备将无法继续登录。请先登出闲置设备或升级会员套餐。</p>
+                <p v-else>管理当前账号已登录的桌面端与网页端会话，可随时远程登出不需要的设备。</p>
+              </div>
+              <button v-if="deviceQuotaFull" type="button" class="console-primary sm" @click="activeTab = 'redeem'">升级会员</button>
             </div>
-            <div class="plan-quotas">
-              <div><small>服务器上限</small><strong>{{ formatLimit(sub.maxServers) }}</strong></div>
-              <div><small>设备上限</small><strong>{{ formatLimit(sub.maxDevices) }}</strong></div>
+
+            <div v-if="devices.length" class="device-list">
+              <div v-for="device in devices" :key="device.id" class="device-row">
+                <div class="device-left">
+                  <span class="device-icon"><Icon :name="device.clientType === 'desktop' ? 'monitor' : 'globe'" :size="16" /></span>
+                  <div class="device-info">
+                    <div class="device-title">
+                      <strong>{{ device.deviceName }}</strong>
+                      <span class="device-tag">{{ device.clientType === 'desktop' ? '桌面端' : '网页端' }}</span>
+                      <span v-if="device.current" class="device-tag accent">当前设备</span>
+                    </div>
+                    <small>{{ deviceMetaLine(device) }}</small>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  class="device-logout-btn"
+                  :disabled="loggingOutId === device.id"
+                  @click="logoutDevice(device)"
+                >
+                  <Icon name="logout" :size="13" />
+                  <span>{{ loggingOutId === device.id ? '登出中…' : '登出' }}</span>
+                </button>
+              </div>
+            </div>
+            <div v-else class="console-empty">暂无活跃设备会话</div>
+          </div>
+
+          <!-- 套餐与配额 -->
+          <div v-else-if="activeTab === 'overview' && sub" class="console-stack">
+            <div class="plan-hero">
+              <div>
+                <span class="plan-pill" :data-plan="sub.plan">{{ planNames[sub.plan] || sub.plan }}</span>
+                <p class="plan-expire">有效期：{{ formatDate(sub.expiresAt) }}</p>
+              </div>
+              <div class="plan-quotas">
+                <div :class="{ warn: serverQuotaFull }">
+                  <small>服务器配额</small>
+                  <strong>{{ serversUsed }} / {{ formatLimit(effectiveMaxServers) }}</strong>
+                </div>
+                <div :class="{ warn: deviceQuotaFull }">
+                  <small>设备配额</small>
+                  <strong>{{ devices.length }} / {{ formatLimit(effectiveMaxDevices) }}</strong>
+                </div>
+              </div>
+            </div>
+
+            <div class="console-section">
+              <h4>已开通权益</h4>
+              <div class="entitlement-grid">
+                <span v-for="item in sub.entitlements || []" :key="item" class="entitlement-chip">
+                  <Icon name="check" :size="12" />
+                  <span>{{ entitlementLabels[item] || item }}</span>
+                </span>
+              </div>
             </div>
           </div>
 
-
-          <div class="console-section">
-            <h4>已开通权益</h4>
-            <div class="entitlement-grid">
-              <span v-for="item in sub.entitlements || []" :key="item" class="entitlement-chip">
-                <Icon name="check" :size="12" />
-                <span>{{ entitlementLabels[item] || item }}</span>
-              </span>
+          <!-- 兑换码升级 -->
+          <div v-else-if="activeTab === 'redeem'" class="console-stack">
+            <div class="console-section">
+              <h4>兑换码激活 / 续费升级</h4>
+              <p class="redeem-hint">升级后立即提升设备与服务器上限，并解锁对应套餐专属头像光环与高级权益。</p>
+              <form class="redeem-row" @submit.prevent="redeemCode">
+                <input v-model="redeemInput" type="text" placeholder="输入 OPSD-XXXX-XXXX-XXXX 兑换码" :disabled="redeeming">
+                <button type="submit" class="console-primary" :disabled="redeeming || !redeemInput.trim()">
+                  {{ redeeming ? '核销中…' : '立即激活' }}
+                </button>
+              </form>
             </div>
-          </div>
-
-          <div class="console-section">
-            <h4>兑换码激活 / 续费升级</h4>
-            <form class="redeem-row" @submit.prevent="redeemCode">
-              <input v-model="redeemInput" type="text" placeholder="输入 OPSD-XXXX-XXXX-XXXX 兑换码" :disabled="redeeming">
-              <button type="submit" class="console-primary" :disabled="redeeming || !redeemInput.trim()">
-                {{ redeeming ? '核销中…' : '立即激活' }}
-              </button>
-            </form>
-          </div>
-
-          <div v-if="licenseToken" class="console-section">
-            <div class="token-head">
-              <h4>Ed25519 短期签名授权令牌（7 天有效 · 14 天宽限）</h4>
-              <button type="button" class="console-secondary" @click="copyToken">{{ copied ? '已复制' : '复制完整令牌' }}</button>
-            </div>
-            <code class="token-box">{{ tokenPreview }}</code>
           </div>
         </template>
 
@@ -198,7 +464,7 @@ watch(() => props.open, (v) => {
 
 <style scoped>
 .console-backdrop.embedded { position: static; padding: 0; display: block; background: none; backdrop-filter: none; }
-.console-backdrop.embedded .console-dialog { width: 100%; max-height: none; box-sizing: border-box; box-shadow: none; padding: 32px; }
+.console-backdrop.embedded .console-dialog { max-height: none; margin: 0 auto; box-shadow: none; }
 .console-backdrop {
   position: fixed;
   inset: 0;
@@ -207,76 +473,239 @@ watch(() => props.open, (v) => {
   align-items: center;
   justify-content: center;
   padding: 20px;
-  background: rgba(8, 12, 22, 0.68);
+  background: rgba(8, 12, 22, 0.72);
   backdrop-filter: blur(10px);
 }
 .console-dialog {
-  width: min(640px, 100%);
+  width: min(700px, 100%);
   max-height: 90vh;
   overflow: auto;
+  padding: 24px 26px;
   border-radius: 20px;
-  padding: 24px;
-  background: #111827;
-  color: #f3f4f6;
+  background: #0f1629;
   border: 1px solid rgba(255, 255, 255, 0.12);
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.52);
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
+  color: #e8ecf8;
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.55);
 }
 .console-head {
   display: flex;
-  justify-content: space-between;
   align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
 }
+.console-profile-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.console-avatar-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.avatar-file-hidden { display: none; }
+.console-profile-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 3px;
+}
+.console-profile-sub small {
+  font-size: 12px;
+  color: #8f9bb6;
+}
+.avatar-link-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #93c5fd;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.avatar-link-btn:hover { text-decoration: underline; }
+.avatar-link-btn.muted { color: #8f9bb6; }
 .console-eyebrow {
   font-size: 11px;
-  color: #60a5fa;
-  font-weight: 600;
   letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #93c5fd;
+  font-weight: 700;
 }
 .console-head h3 {
-  margin: 4px 0 0;
-  font-size: 20px;
+  margin: 2px 0 0;
+  font-size: 18px;
 }
 .console-close {
-  width: 30px;
-  height: 30px;
-  border-radius: 10px;
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(255, 255, 255, 0.06);
-  color: #e5e7eb;
+  background: rgba(255, 255, 255, 0.05);
+  color: #cbd5e1;
   font-size: 18px;
   cursor: pointer;
 }
-.console-loading {
-  padding: 28px;
-  text-align: center;
-  color: #9ca3af;
-}
-.plan-hero {
-  padding: 16px 18px;
-  border-radius: 16px;
-  background: linear-gradient(135deg, rgba(37, 99, 235, 0.2), rgba(16, 185, 129, 0.12));
-  border: 1px solid rgba(96, 165, 250, 0.3);
+.console-tabs {
   display: flex;
+  gap: 8px;
+  margin-bottom: 16px;
+  padding: 4px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+.console-tabs button {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.console-tabs button.active {
+  background: rgba(59, 130, 246, 0.18);
+  color: #f1f5f9;
+}
+.tab-badge {
+  font-style: normal;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #cbd5e1;
+}
+.tab-badge.warn {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fca5a5;
+}
+.console-loading,
+.console-empty {
+  padding: 32px 0;
+  text-align: center;
+  color: #94a3b8;
+  font-size: 13px;
+}
+.console-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.quota-banner {
+  display: flex;
+  align-items: center;
   justify-content: space-between;
+  gap: 14px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+.quota-banner.warn {
+  background: rgba(239, 68, 68, 0.1);
+  border-color: rgba(248, 113, 113, 0.35);
+}
+.quota-banner strong { font-size: 13.5px; color: #f1f5f9; }
+.quota-banner p { margin: 4px 0 0; font-size: 12px; color: #94a3b8; line-height: 1.5; }
+.device-list {
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.025);
+  overflow: hidden;
+}
+.device-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+.device-row:last-child { border-bottom: 0; }
+.device-left {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+.device-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  background: rgba(59, 130, 246, 0.14);
+  color: #93c5fd;
+  flex-shrink: 0;
+}
+.device-info { min-width: 0; }
+.device-title {
+  display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 14px;
+  gap: 6px;
+}
+.device-title strong { font-size: 13.5px; color: #f1f5f9; }
+.device-info small { display: block; margin-top: 2px; font-size: 11.5px; color: #94a3b8; }
+.device-tag {
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #cbd5e1;
+}
+.device-tag.accent {
+  background: rgba(16, 185, 129, 0.18);
+  color: #6ee7b7;
+}
+.device-logout-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 11px;
+  border-radius: 9px;
+  border: 1px solid rgba(248, 113, 113, 0.35);
+  background: rgba(239, 68, 68, 0.1);
+  color: #fca5a5;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.device-logout-btn:hover { background: rgba(239, 68, 68, 0.2); }
+.device-logout-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.plan-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding: 16px 18px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, rgba(59, 130, 246, 0.16), rgba(99, 102, 241, 0.12));
+  border: 1px solid rgba(147, 197, 253, 0.25);
 }
 .plan-pill {
   display: inline-block;
-  padding: 4px 12px;
+  padding: 5px 12px;
   border-radius: 999px;
-  background: rgba(59, 130, 246, 0.25);
-  color: #dbeafe;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 700;
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
 }
-.plan-pill[data-plan="pro"] { background: rgba(16, 185, 129, 0.24); color: #a7f3d0; }
-.plan-pill[data-plan="team"] { background: rgba(139, 92, 246, 0.28); color: #ddd6fe; }
-.plan-pill[data-plan="enterprise"] { background: rgba(245, 158, 11, 0.28); color: #fde68a; }
+.plan-pill[data-plan="pro"] { background: linear-gradient(135deg, #2563eb, #4f46e5); }
+.plan-pill[data-plan="team"] { background: linear-gradient(135deg, #06b6d4, #7c3aed); }
+.plan-pill[data-plan="enterprise"] { background: linear-gradient(135deg, #d97706, #92400e); }
 .plan-expire {
   margin: 8px 0 0;
   font-size: 12.5px;
@@ -284,30 +713,34 @@ watch(() => props.open, (v) => {
 }
 .plan-quotas {
   display: flex;
-  gap: 16px;
+  gap: 18px;
 }
-.plan-quotas div {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
+.plan-quotas > div { text-align: right; }
+.plan-quotas > div.warn strong { color: #fca5a5; }
 .plan-quotas small {
+  display: block;
   font-size: 11px;
   color: #94a3b8;
 }
 .plan-quotas strong {
-  font-size: 15px;
-  color: #ffffff;
+  font-size: 16px;
+  color: #f8fafc;
 }
 .console-section {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+  padding: 16px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.08);
 }
 .console-section h4 {
-  margin: 0;
-  font-size: 13.5px;
-  color: #e2e8f0;
+  margin: 0 0 10px;
+  font-size: 13px;
+  color: #cbd5e1;
+}
+.redeem-hint {
+  margin: 0 0 12px;
+  font-size: 12px;
+  color: #94a3b8;
 }
 .entitlement-grid {
   display: flex;
@@ -317,80 +750,59 @@ watch(() => props.open, (v) => {
 .entitlement-chip {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   padding: 5px 10px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.28);
+  color: #a7f3d0;
   font-size: 12px;
-  color: #e2e8f0;
 }
 .redeem-row {
   display: flex;
-  gap: 8px;
+  gap: 10px;
 }
 .redeem-row input {
   flex: 1;
-  height: 38px;
-  padding: 0 12px;
-  border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(255, 255, 255, 0.05);
-  color: #f8fafc;
-  font-size: 13px;
-}
-.console-primary {
-  height: 38px;
-  padding: 0 16px;
-  border: 0;
-  border-radius: 10px;
-  background: linear-gradient(135deg, #2563eb, #3b82f6);
-  color: #fff;
-  font-weight: 600;
-  font-size: 13px;
-  cursor: pointer;
-}
-.console-primary:disabled { opacity: 0.55; cursor: not-allowed; }
-.console-secondary {
-  padding: 5px 10px;
-  border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(255, 255, 255, 0.06);
-  color: #e2e8f0;
-  font-size: 12px;
-  cursor: pointer;
-}
-.token-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-}
-.token-box {
-  display: block;
   padding: 10px 12px;
   border-radius: 10px;
-  background: rgba(0, 0, 0, 0.35);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  font-size: 12px;
-  color: #93c5fd;
-  word-break: break-all;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.04);
+  color: #f1f5f9;
+  font-size: 13px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
+.console-primary {
+  padding: 10px 18px;
+  border-radius: 10px;
+  border: 0;
+  background: linear-gradient(135deg, #2563eb, #4f46e5);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.console-primary.sm {
+  padding: 7px 13px;
+  font-size: 12px;
+}
+.console-primary:disabled { opacity: 0.5; cursor: not-allowed; }
 .console-error {
-  margin: 0;
-  padding: 9px 11px;
+  margin: 14px 0 0;
+  padding: 10px 12px;
   border-radius: 10px;
   background: rgba(239, 68, 68, 0.14);
-  border: 1px solid rgba(239, 68, 68, 0.35);
+  border: 1px solid rgba(239, 68, 68, 0.3);
   color: #fca5a5;
   font-size: 12.5px;
 }
 .console-ok {
-  margin: 0;
-  padding: 9px 11px;
+  margin: 14px 0 0;
+  padding: 10px 12px;
   border-radius: 10px;
   background: rgba(16, 185, 129, 0.14);
-  border: 1px solid rgba(16, 185, 129, 0.35);
+  border: 1px solid rgba(16, 185, 129, 0.3);
   color: #6ee7b7;
   font-size: 12.5px;
 }

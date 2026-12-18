@@ -3,11 +3,30 @@
 package app
 
 import (
+	"encoding/base64"
 	"net/http"
 	"sort"
 	"strings"
 	"time"
 )
+
+const maxAvatarDecodedBytes = 256 * 1024 // 压缩后头像解码体积上限 256KB
+
+// shouldEnforceQuotaLocked 判断当前是否应对指定用户执行套餐设备/服务器上限拦截。
+// 云端 SaaS 模式或已显式建立订阅记录的账号启用配额约束，本地单机加速引擎与未启用商业化的自托管实例默认不阻塞。
+func (a *App) shouldEnforceQuotaLocked(userID string) bool {
+	if a.isLocalMode() {
+		return false
+	}
+	if isCloudMode() {
+		return true
+	}
+	if a.store != nil && a.store.state.Subscriptions != nil {
+		_, ok := a.store.state.Subscriptions[userID]
+		return ok
+	}
+	return false
+}
 
 // sessionDeviceMeta 描述单个登录会话对应的终端设备信息。
 type sessionDeviceMeta struct {
@@ -267,4 +286,125 @@ func (a *App) accountServersHTTP(w http.ResponseWriter, r *http.Request) {
 		"used":       len(list),
 		"maxServers": sub.MaxServers,
 	})
+}
+
+// validateAvatarDataURL 校验头像 Data URL 格式与体积，仅允许 PNG / JPEG / WebP 且解码后不超过 256KB。
+func validateAvatarDataURL(raw string) (string, string) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return "", "请先选择需要上传的头像图片"
+	}
+	allowedPrefixes := []string{
+		"data:image/png;base64,",
+		"data:image/jpeg;base64,",
+		"data:image/webp;base64,",
+	}
+	matched := ""
+	for _, p := range allowedPrefixes {
+		if strings.HasPrefix(v, p) {
+			matched = p
+			break
+		}
+	}
+	if matched == "" {
+		return "", "头像仅支持 PNG、JPG 或 WebP 格式"
+	}
+	b64 := strings.TrimPrefix(v, matched)
+	if len(b64) == 0 || len(b64) > (maxAvatarDecodedBytes*4/3+16) {
+		return "", "头像文件过大，请控制在 256KB 以内"
+	}
+	decoded, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil || len(decoded) == 0 {
+		return "", "头像图片数据无效，请重新选择"
+	}
+	if len(decoded) > maxAvatarDecodedBytes {
+		return "", "头像文件过大，请控制在 256KB 以内"
+	}
+	return v, ""
+}
+
+// accountAvatarUploadHTTP 更新当前登录账号的自定义头像。
+func (a *App) accountAvatarUploadHTTP(w http.ResponseWriter, r *http.Request) {
+	u, ok := a.require(w, r, "")
+	if !ok {
+		return
+	}
+	var in struct {
+		Avatar string `json:"avatar"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	avatar, errMsg := validateAvatarDataURL(in.Avatar)
+	if errMsg != "" {
+		fail(w, 400, errMsg)
+		return
+	}
+	a.store.mu.Lock()
+	defer a.store.mu.Unlock()
+	idx := -1
+	for i := range a.store.state.Users {
+		if a.store.state.Users[i].ID == u.ID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		fail(w, 404, "账号不存在")
+		return
+	}
+	prev := a.store.state.Users[idx].Avatar
+	a.store.state.Users[idx].Avatar = avatar
+	if err := a.store.saveLocked(); err != nil {
+		a.store.state.Users[idx].Avatar = prev
+		fail(w, 500, "保存头像失败")
+		return
+	}
+	// 同步刷新内存会话中的头像快照
+	a.mu.Lock()
+	for k, s := range a.sessions {
+		if s.User.ID == u.ID {
+			s.User.Avatar = avatar
+			a.sessions[k] = s
+		}
+	}
+	a.mu.Unlock()
+	writeJSON(w, 200, map[string]any{"ok": true, "avatar": avatar})
+}
+
+// accountAvatarDeleteHTTP 清除当前登录账号的自定义头像，恢复默认首字母头像。
+func (a *App) accountAvatarDeleteHTTP(w http.ResponseWriter, r *http.Request) {
+	u, ok := a.require(w, r, "")
+	if !ok {
+		return
+	}
+	a.store.mu.Lock()
+	defer a.store.mu.Unlock()
+	idx := -1
+	for i := range a.store.state.Users {
+		if a.store.state.Users[i].ID == u.ID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		fail(w, 404, "账号不存在")
+		return
+	}
+	prev := a.store.state.Users[idx].Avatar
+	a.store.state.Users[idx].Avatar = ""
+	if err := a.store.saveLocked(); err != nil {
+		a.store.state.Users[idx].Avatar = prev
+		fail(w, 500, "清除头像失败")
+		return
+	}
+	a.mu.Lock()
+	for k, s := range a.sessions {
+		if s.User.ID == u.ID {
+			s.User.Avatar = ""
+			a.sessions[k] = s
+		}
+	}
+	a.mu.Unlock()
+	writeJSON(w, 200, map[string]any{"ok": true})
 }

@@ -11,7 +11,7 @@ const CommercialAdmin = defineAsyncComponent(() => import('./CommercialAdminModa
 const t = computed(() => messages.value.console)
 const adminPage = location.pathname === '/admin'
 const loading = ref(true)
-const user = ref<{ id?: string; username: string; name?: string; email?: string; role?: string; isSuper?: boolean } | null>(null)
+const user = ref<{ id?: string; username: string; name?: string; email?: string; avatar?: string; plan?: string; role?: string; isSuper?: boolean } | null>(null)
 const cloudInfo = ref<{ registrationEnabled: boolean; smtpConfigured: boolean; captchaProvider: 'builtin' | 'turnstile' | 'off'; turnstileSiteKey: string }>({
   registrationEnabled: false,
   smtpConfigured: false,
@@ -93,6 +93,8 @@ onMounted(loadAccount)
         embedded
         :user="user"
         :can-admin="canAdmin"
+        @avatar-updated="avatar => { if (user) user.avatar = avatar }"
+        @updated="plan => { if (user) user.plan = plan }"
         @logout="handleLogout"
       />
     </main>

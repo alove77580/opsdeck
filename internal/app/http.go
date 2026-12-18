@@ -283,11 +283,23 @@ func (a *App) newHandler() http.Handler {
 			failErr(w, err)
 			return
 		}
+		a.store.mu.RLock()
+		avatar := u.Avatar
+		for _, acct := range a.store.state.Users {
+			if acct.ID == u.ID {
+				avatar = acct.Avatar
+				break
+			}
+		}
+		sub := a.effectiveSubscriptionLocked(u, a.now())
+		a.store.mu.RUnlock()
 		payload := map[string]any{
 			"id":                u.ID,
 			"username":          u.Username,
 			"name":              u.Name,
 			"email":             u.Email,
+			"avatar":            avatar,
+			"plan":              sub.Plan,
 			"role":              u.Role,
 			"isSuper":           z.Super || u.Role == "admin",
 			"cloudMode":         isCloudMode(),
@@ -467,6 +479,40 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 			delete(a.sessions, k)
 		}
 	}
+	// 如果当前请求已持有同一账号的会话 Cookie，重新登录视为覆盖本设备会话，不额外占名额。
+	existingKey := ""
+	if c, err := r.Cookie("autoship_session"); err == nil && c.Value != "" {
+		k := sessionKey(c.Value)
+		if prev, ok := a.sessions[k]; ok && prev.User.ID == u.ID && prev.Kind == "" {
+			existingKey = k
+		}
+	}
+	// 校验套餐设备上限：达到上限时拒绝新设备登录，提示登出闲置设备或升级会员。
+	if a.shouldEnforceQuotaLocked(u.ID) {
+		sub := a.effectiveSubscriptionLocked(u, now)
+		if sub.MaxDevices > 0 {
+			activeDevices := 0
+			for k, s := range a.sessions {
+				if s.User.ID == u.ID && s.Kind == "" && now.Before(s.Expires) && k != existingKey {
+					activeDevices++
+				}
+			}
+			if activeDevices >= sub.MaxDevices {
+				a.mu.Unlock()
+				writeJSON(w, 403, map[string]any{
+					"error":      fmt.Sprintf("已达到当前套餐设备上限（%d/%d 台），请先在其他已登录设备的个人控制台中登出闲置设备，或升级会员套餐", activeDevices, sub.MaxDevices),
+					"code":       "DEVICE_LIMIT_REACHED",
+					"used":       activeDevices,
+					"maxDevices": sub.MaxDevices,
+					"plan":       sub.Plan,
+				})
+				return
+			}
+		}
+	}
+	if existingKey != "" {
+		delete(a.sessions, existingKey)
+	}
 	deviceMeta := parseClientDeviceMeta(r, ip, now)
 	a.sessions[sessionKey(token)] = session{User: u, Expires: expires, PasswordMark: mark, Device: deviceMeta}
 	a.loginCookie(w, "autoship_session", token, expires)
@@ -482,7 +528,18 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	a.loginSucceeded(ip, in.Username)
 	a.persistSessionsLocked("登录")
 	a.mu.Unlock()
-	writeJSON(w, 200, u)
+	sub := a.effectiveSubscriptionLocked(u, now)
+	writeJSON(w, 200, map[string]any{
+		"id":        u.ID,
+		"username":  u.Username,
+		"name":      u.Name,
+		"email":     u.Email,
+		"avatar":    u.Avatar,
+		"plan":      sub.Plan,
+		"role":      u.Role,
+		"isSuper":   u.Role == "admin",
+		"cloudMode": isCloudMode(),
+	})
 }
 func (a *App) listServers(w http.ResponseWriter, r *http.Request) {
 	u, ok := a.require(w, r, "")
@@ -625,6 +682,20 @@ func (a *App) saveServer(w http.ResponseWriter, r *http.Request) {
 	if s.ID != "" && index < 0 {
 		fail(w, 404, "服务器不存在")
 		return
+	}
+	// 新增服务器时校验当前账号套餐的服务器数量上限
+	if s.ID == "" && a.shouldEnforceQuotaLocked(u.ID) {
+		sub := a.effectiveSubscriptionLocked(u, a.now())
+		if sub.MaxServers > 0 && len(a.store.state.Servers) >= sub.MaxServers {
+			writeJSON(w, 403, map[string]any{
+				"error":      fmt.Sprintf("已达到当前套餐服务器上限（%d/%d 台），请升级会员套餐以添加更多服务器", len(a.store.state.Servers), sub.MaxServers),
+				"code":       "SERVER_LIMIT_REACHED",
+				"used":       len(a.store.state.Servers),
+				"maxServers": sub.MaxServers,
+				"plan":       sub.Plan,
+			})
+			return
+		}
 	}
 	for _, t := range a.store.state.Tasks {
 		if t.ServerID == s.ID && activeStatus(t.Status) {

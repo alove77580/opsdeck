@@ -4,6 +4,7 @@
 // GitHub 星标实时同步、动态客户端下载、独立插件市场与云端账号体系。
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import Icon from './Icon.vue'
+import PlanAvatar from './PlanAvatar.vue'
 import LandingPipelineStage from './LandingPipelineStage.vue'
 import CloudAuthModal from './CloudAuthModal.vue'
 import { desktopEnvironment } from './desktopDownload.mjs'
@@ -74,7 +75,7 @@ const cloudInfo = ref<{
   captchaProvider: 'builtin',
   turnstileSiteKey: '',
 })
-const currentUser = ref<{ id: string; username: string; name?: string; email?: string; isSuper?: boolean; role?: string } | null>(null)
+const currentUser = ref<{ id: string; username: string; name?: string; email?: string; avatar?: string; plan?: string; isSuper?: boolean; role?: string } | null>(null)
 const currentPlan = ref('free')
 const authModalOpen = ref(false)
 const authModalMode = ref<'login' | 'register' | 'reset'>('login')
@@ -86,11 +87,6 @@ const loggingOut = ref(false)
 const planBadgeText = computed(() => {
   const map: Record<string, string> = { free: 'Free', pro: 'Pro', team: 'Team', enterprise: 'Enterprise' }
   return map[currentPlan.value] || currentPlan.value.toUpperCase()
-})
-
-const userInitial = computed(() => {
-  const raw = (currentUser.value?.name || currentUser.value?.username || 'U').trim()
-  return raw.slice(0, 1).toUpperCase()
 })
 
 function openAuthModal(mode: 'login' | 'register' | 'reset' = 'login') {
@@ -138,10 +134,11 @@ async function loadCloudAndAccount() {
       return
     }
     currentUser.value = await meRes.json()
+    currentPlan.value = currentUser.value?.plan || 'free'
     const subRes = await fetch('/api/account/subscription', { cache: 'no-store' })
     if (subRes.ok) {
       const subData = await subRes.json()
-      currentPlan.value = subData?.subscription?.plan || 'free'
+      currentPlan.value = subData?.subscription?.plan || currentPlan.value || 'free'
     }
   } catch {
     currentUser.value = null
@@ -376,21 +373,37 @@ onUnmounted(() => {
                 type="button"
                 class="yd-nav-user"
                 :class="{ open: accountMenuOpen }"
+                :data-plan="currentPlan"
                 aria-haspopup="menu"
                 :aria-expanded="accountMenuOpen"
                 @click.stop="accountMenuOpen = !accountMenuOpen"
               >
-                <span class="yd-user-avatar">{{ userInitial }}</span>
+                <PlanAvatar
+                  :avatar="currentUser.avatar"
+                  :name="currentUser.name || currentUser.username"
+                  :plan="currentPlan"
+                  :size="24"
+                />
                 <span class="yd-user-name">{{ currentUser.name || currentUser.username }}</span>
+                <span v-if="currentPlan !== 'free'" class="yd-nav-plan-chip" :data-plan="currentPlan">{{ planBadgeText }}</span>
                 <Icon name="chevron-down" :size="14" class="yd-chevron-icon" />
               </button>
-              <div v-if="accountMenuOpen" class="yd-account-dropdown" role="menu">
-                <div class="yd-account-summary">
-                  <strong>{{ currentUser.name || currentUser.username }}</strong>
-                  <span class="yd-account-plan">
-                    <i class="yd-plan-tag" :data-plan="currentPlan">{{ planBadgeText }}</i>
-                    <span>{{ currentUser.email || t.nav.myAccount }}</span>
-                  </span>
+              <div v-if="accountMenuOpen" class="yd-account-dropdown" :data-plan="currentPlan" role="menu">
+                <div class="yd-account-summary" :data-plan="currentPlan">
+                  <PlanAvatar
+                    :avatar="currentUser.avatar"
+                    :name="currentUser.name || currentUser.username"
+                    :plan="currentPlan"
+                    :size="36"
+                    show-badge
+                  />
+                  <div class="yd-account-summary-meta">
+                    <strong>{{ currentUser.name || currentUser.username }}</strong>
+                    <span class="yd-account-plan">
+                      <i class="yd-plan-tag" :data-plan="currentPlan">{{ planBadgeText }}</i>
+                      <span>{{ currentUser.email || t.nav.myAccount }}</span>
+                    </span>
+                  </div>
                 </div>
                 <a href="/console" role="menuitem">
                   <Icon name="user" :size="14" />
@@ -1056,24 +1069,47 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 4px 10px 4px 5px !important;
+  padding: 3px 10px 3px 4px !important;
   border-radius: 999px;
   border: 1px solid var(--border) !important;
   background: var(--card) !important;
   color: var(--text) !important;
   font-size: 13px !important;
   font-weight: 600;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
 }
-.yd-user-avatar {
-  width: 24px;
-  height: 24px;
+.yd-nav-user[data-plan="pro"] {
+  border-color: rgba(96, 165, 250, 0.5) !important;
+  box-shadow: 0 0 14px rgba(66, 133, 244, 0.18);
+}
+.yd-nav-user[data-plan="team"] {
+  border-color: rgba(139, 92, 246, 0.55) !important;
+  box-shadow: 0 0 14px rgba(139, 92, 246, 0.22);
+}
+.yd-nav-user[data-plan="enterprise"] {
+  border-color: rgba(245, 158, 11, 0.6) !important;
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.14), rgba(15, 23, 42, 0.85)) !important;
+  box-shadow: 0 0 16px rgba(245, 158, 11, 0.24);
+}
+.yd-nav-plan-chip {
+  padding: 1px 6px;
   border-radius: 999px;
-  display: grid;
-  place-items: center;
-  font-size: 11.5px;
-  font-weight: 700;
-  background: color-mix(in srgb, var(--accent) 26%, transparent);
-  color: var(--accent);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  line-height: 1.4;
+}
+.yd-nav-plan-chip[data-plan="pro"] {
+  background: linear-gradient(90deg, #4285f4, #a855f7);
+  color: #fff;
+}
+.yd-nav-plan-chip[data-plan="team"] {
+  background: linear-gradient(90deg, #06b6d4, #6366f1);
+  color: #fff;
+}
+.yd-nav-plan-chip[data-plan="enterprise"] {
+  background: linear-gradient(90deg, #f59e0b, #fef3c7);
+  color: #2b1903;
 }
 .yd-user-name {
   max-width: 110px;
@@ -1092,7 +1128,7 @@ onUnmounted(() => {
   position: absolute;
   top: calc(100% + 12px);
   right: 0;
-  min-width: 224px;
+  min-width: 248px;
   padding: 8px;
   display: flex;
   flex-direction: column;
@@ -1104,13 +1140,32 @@ onUnmounted(() => {
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.42);
   z-index: 50;
 }
-.yd-account-summary {
-  padding: 8px 10px 10px;
-  border-bottom: 1px solid var(--border);
-  margin-bottom: 4px;
+.yd-account-dropdown[data-plan="pro"] { border-color: rgba(96, 165, 250, 0.35); }
+.yd-account-dropdown[data-plan="team"] { border-color: rgba(139, 92, 246, 0.38); }
+.yd-account-dropdown[data-plan="enterprise"] { border-color: rgba(245, 158, 11, 0.45); }
+.yd-account-summary-meta {
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
+}
+.yd-account-summary {
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: center;
+  gap: 11px;
+  border-radius: 11px;
+  padding: 10px !important;
+  margin-bottom: 4px;
+}
+.yd-account-summary[data-plan="pro"] {
+  background: linear-gradient(135deg, rgba(66, 133, 244, 0.14), rgba(168, 85, 247, 0.1));
+}
+.yd-account-summary[data-plan="team"] {
+  background: linear-gradient(135deg, rgba(6, 182, 212, 0.14), rgba(139, 92, 246, 0.12));
+}
+.yd-account-summary[data-plan="enterprise"] {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.18), rgba(120, 53, 15, 0.16));
 }
 .yd-account-summary strong {
   font-size: 13.5px;

@@ -51,6 +51,7 @@ type User struct {
 	ID           string `json:"id"`                     // 资源唯一编号；服务器、账号、安装包和任务使用随机编号
 	Username     string `json:"username"`               // 登录用户名
 	Email        string `json:"email,omitempty"`        // 绑定邮箱，用于云端注册、找回密码与订阅展示
+	Avatar       string `json:"avatar,omitempty"`       // 自定义头像 Data URL（PNG/JPEG/WebP，受体积上限约束）
 	Role         string `json:"role"`                   // 账号角色：admin 管理员、operator 操作员、viewer 只读
 	Disabled     bool   `json:"disabled,omitempty"`     // 是否已禁用；禁用账号拒绝登录且现有会话失效
 	PasswordHash string `json:"passwordHash,omitempty"` // 管理员账号密码的 bcrypt 哈希；不返回给前端

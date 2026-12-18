@@ -1,8 +1,9 @@
 <script setup lang="ts">
 // 作者：Lethe；创建日期：2026-12-18。
-// 个人控制台：参考图 2 左侧悬浮导航卡片 + 右侧分组列表形态，支持总览、服务器、设备远程登出、订阅兑换与授权令牌。
+// 个人控制台：左侧悬浮导航卡片 + 右侧分组列表形态，支持总览、服务器、设备远程登出、头像上传与订阅兑换。
 import { computed, ref, watch } from 'vue'
 import Icon from './Icon.vue'
+import PlanAvatar from './PlanAvatar.vue'
 import { formatRelativeTime, locale, messages } from './i18n'
 
 interface AccountUser {
@@ -10,6 +11,8 @@ interface AccountUser {
   username: string
   name?: string
   email?: string
+  avatar?: string
+  plan?: string
   role?: string
   isSuper?: boolean
 }
@@ -24,6 +27,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: []
   updated: [plan: string]
+  avatarUpdated: [avatar: string]
   logout: []
 }>()
 
@@ -64,17 +68,18 @@ interface ServerItem {
 }
 
 const t = computed(() => messages.value.console)
-const activeSection = ref<'overview' | 'servers' | 'devices' | 'subscription' | 'license'>('devices')
+const activeSection = ref<'overview' | 'servers' | 'devices' | 'subscription'>('devices')
 const loading = ref(false)
 const redeeming = ref(false)
+const uploadingAvatar = ref(false)
 const loggingOutId = ref('')
 const error = ref('')
 const feedback = ref('')
-const copied = ref(false)
 const redeemInput = ref('')
+const avatarInputRef = ref<HTMLInputElement | null>(null)
+const currentAvatar = ref('')
 
 const sub = ref<SubscriptionData | null>(null)
-const licenseToken = ref('')
 const devices = ref<DeviceItem[]>([])
 const maxDevices = ref(0)
 const servers = ref<ServerItem[]>([])
@@ -119,13 +124,8 @@ const entitlementLabels = computed<Record<string, string>>(() =>
 
 const displayName = computed(() => props.user?.name || props.user?.username || 'OpsDeck')
 const displayEmail = computed(() => props.user?.email || sub.value?.email || props.user?.username || '')
-const avatarInitial = computed(() => displayName.value.trim().slice(0, 1).toUpperCase() || 'U')
-
-const tokenPreview = computed(() => {
-  if (!licenseToken.value) return ''
-  if (licenseToken.value.length <= 52) return licenseToken.value
-  return `${licenseToken.value.slice(0, 28)}…${licenseToken.value.slice(-18)}`
-})
+const effectiveAvatar = computed(() => currentAvatar.value || props.user?.avatar || '')
+const effectivePlan = computed(() => sub.value?.plan || props.user?.plan || 'free')
 
 const devicesQuotaText = computed(() => {
   const limit = maxDevices.value || sub.value?.maxDevices || 0
@@ -172,7 +172,9 @@ async function loadAll() {
     const subData = await subRes.json().catch(() => ({}))
     if (!subRes.ok) throw new Error(subData.error || '读取订阅信息失败')
     sub.value = subData.subscription || null
-    licenseToken.value = subData.licenseToken || ''
+    if (props.user?.avatar !== undefined) {
+      currentAvatar.value = props.user.avatar || ''
+    }
 
     if (devRes.ok) {
       const devData = await devRes.json().catch(() => ({}))
@@ -241,14 +243,97 @@ async function redeemCode() {
   }
 }
 
-async function copyToken() {
-  if (!licenseToken.value) return
+function triggerAvatarSelect() {
+  if (uploadingAvatar.value) return
+  avatarInputRef.value?.click()
+}
+
+// 将用户选择的图片居中裁剪为 256×256 并压缩，控制体积小且清晰
+async function compressAvatarFile(file: File): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('请选择 PNG、JPG 或 WebP 格式的图片')
+  }
+  if (file.size > 5 * 1024 * 1024) {
+    throw new Error('原始图片不能超过 5MB')
+  }
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result || ''))
+    reader.onerror = () => reject(new Error('读取图片失败'))
+    reader.readAsDataURL(file)
+  })
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image()
+    el.onload = () => resolve(el)
+    el.onerror = () => reject(new Error('图片解析失败，请更换其他图片'))
+    el.src = dataUrl
+  })
+  const side = Math.min(img.naturalWidth || img.width, img.naturalHeight || img.height)
+  const sx = Math.max(0, Math.floor(((img.naturalWidth || img.width) - side) / 2))
+  const sy = Math.max(0, Math.floor(((img.naturalHeight || img.height) - side) / 2))
+  const canvas = document.createElement('canvas')
+  canvas.width = 256
+  canvas.height = 256
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('浏览器不支持头像压缩')
+  ctx.drawImage(img, sx, sy, side, side, 0, 0, 256, 256)
+
+  let out = canvas.toDataURL('image/webp', 0.86)
+  if (!out.startsWith('data:image/webp;base64,') || out.length > 260_000) {
+    out = canvas.toDataURL('image/jpeg', 0.84)
+  }
+  if (out.length > 320_000) {
+    out = canvas.toDataURL('image/jpeg', 0.68)
+  }
+  return out
+}
+
+async function onAvatarFileChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || uploadingAvatar.value) return
+  uploadingAvatar.value = true
+  error.value = ''
+  feedback.value = ''
   try {
-    await navigator.clipboard.writeText(licenseToken.value)
-    copied.value = true
-    setTimeout(() => { copied.value = false }, 2000)
-  } catch {
-    error.value = '复制失败，请手动复制'
+    const compressed = await compressAvatarFile(file)
+    const res = await fetch('/api/account/avatar', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-AutoShip-Request': '1' },
+      body: JSON.stringify({ avatar: compressed }),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(data.error || '上传头像失败')
+    currentAvatar.value = data.avatar || compressed
+    feedback.value = '头像已更新'
+    emit('avatarUpdated', currentAvatar.value)
+  } catch (e) {
+    error.value = (e as Error).message || '上传头像失败'
+  } finally {
+    uploadingAvatar.value = false
+  }
+}
+
+async function removeAvatar() {
+  if (uploadingAvatar.value || !effectiveAvatar.value) return
+  uploadingAvatar.value = true
+  error.value = ''
+  feedback.value = ''
+  try {
+    const res = await fetch('/api/account/avatar', {
+      method: 'DELETE',
+      headers: { 'X-AutoShip-Request': '1' },
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(data.error || '清除头像失败')
+    currentAvatar.value = ''
+    feedback.value = '已恢复默认头像'
+    emit('avatarUpdated', '')
+  } catch (e) {
+    error.value = (e as Error).message || '清除头像失败'
+  } finally {
+    uploadingAvatar.value = false
   }
 }
 
@@ -268,10 +353,27 @@ watch(() => props.open, (v) => {
         <!-- 左侧悬浮导航卡片（参考图 2 形态） -->
         <aside class="console-sidebar">
           <div class="sidebar-profile">
-            <span class="sidebar-avatar">{{ avatarInitial }}</span>
+            <button
+              type="button"
+              class="sidebar-avatar-btn"
+              :title="uploadingAvatar ? '头像上传中…' : '点击更换头像（支持 PNG/JPG/WebP）'"
+              :disabled="uploadingAvatar"
+              @click="triggerAvatarSelect"
+            >
+              <PlanAvatar :avatar="effectiveAvatar" :name="displayName" :plan="effectivePlan" :size="40" show-badge editable />
+            </button>
+            <input ref="avatarInputRef" type="file" accept="image/png,image/jpeg,image/webp" class="avatar-file-hidden" @change="onAvatarFileChange" />
             <div class="sidebar-profile-meta">
               <strong>{{ displayName }}</strong>
               <small>{{ displayEmail }}</small>
+              <div class="avatar-actions-inline">
+                <button type="button" class="avatar-link-btn" :disabled="uploadingAvatar" @click="triggerAvatarSelect">
+                  {{ uploadingAvatar ? '上传中…' : '更换头像' }}
+                </button>
+                <button v-if="effectiveAvatar" type="button" class="avatar-link-btn muted" :disabled="uploadingAvatar" @click="removeAvatar">
+                  恢复默认
+                </button>
+              </div>
             </div>
           </div>
 
@@ -293,10 +395,6 @@ watch(() => props.open, (v) => {
             <button type="button" :class="{ active: activeSection === 'subscription' }" @click="activeSection = 'subscription'">
               <Icon name="credit-card" :size="15" />
               <span>{{ t.navSubscription }}</span>
-            </button>
-            <button type="button" :class="{ active: activeSection === 'license' }" @click="activeSection = 'license'">
-              <Icon name="key" :size="15" />
-              <span>{{ t.navLicense }}</span>
             </button>
           </nav>
 
@@ -472,27 +570,6 @@ watch(() => props.open, (v) => {
                 </form>
               </div>
             </div>
-
-            <!-- 授权令牌页 -->
-            <div v-else-if="activeSection === 'license'" class="panel-block">
-              <header class="panel-head">
-                <div>
-                  <h2>{{ t.licenseTitle }}</h2>
-                  <p>{{ t.licenseDesc }}</p>
-                </div>
-              </header>
-
-              <div v-if="licenseToken" class="grouped-card">
-                <div class="token-head">
-                  <code>{{ tokenPreview }}</code>
-                  <button type="button" class="row-action-btn" @click="copyToken">
-                    <Icon name="check" :size="13" />
-                    <span>{{ copied ? t.copied : t.copyToken }}</span>
-                  </button>
-                </div>
-              </div>
-              <div v-else class="panel-empty">{{ t.noToken }}</div>
-            </div>
           </template>
 
           <p v-if="error" class="console-error" role="alert">{{ error }}</p>
@@ -567,17 +644,38 @@ watch(() => props.open, (v) => {
   background: rgba(255, 255, 255, 0.035);
   margin-bottom: 4px;
 }
-.sidebar-avatar {
-  width: 38px;
-  height: 38px;
-  border-radius: 999px;
-  display: grid;
-  place-items: center;
-  font-weight: 700;
-  font-size: 15px;
-  background: linear-gradient(135deg, #3b82f6, #8b5cf6);
-  color: #fff;
+.sidebar-avatar-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex-shrink: 0;
+}
+.avatar-file-hidden {
+  display: none;
+}
+.avatar-actions-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 3px;
+}
+.avatar-link-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #93c5fd;
+  font-size: 11px;
+  cursor: pointer;
+}
+.avatar-link-btn:hover {
+  text-decoration: underline;
+}
+.avatar-link-btn.muted {
+  color: #8f9bb6;
 }
 .sidebar-profile-meta {
   min-width: 0;

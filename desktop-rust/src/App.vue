@@ -9,6 +9,7 @@ import { useSerialPoll } from './useSerialPoll'
 import { useTaskHistory } from './useTaskHistory'
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, watch, watchEffect } from 'vue'
 import Icon from './Icon.vue'
+import PlanAvatar from './PlanAvatar.vue'
 import { performanceManaged, performanceMode, setPerformanceMode } from './performanceMode'
 import ContainerBrowser from './ContainerBrowser.vue'
 import DockerCleanup from './DockerCleanup.vue'
@@ -220,6 +221,36 @@ const noticeError = ref(false)
 const query = ref('')
 const primarySitesOnly = ref(false)
 const loginForm = reactive({ username: '', password: '' })
+const loginCaptchaProvider = ref<'builtin' | 'off'>('off')
+const loginCaptchaId = ref('')
+const loginCaptchaImage = ref('')
+const loginCaptchaCode = ref('')
+const loginCaptchaLoading = ref(false)
+async function refreshLoginCaptcha() {
+  loginCaptchaLoading.value = true
+  loginCaptchaCode.value = ''
+  try {
+    const res = await fetch('/api/auth/captcha?client=desktop', {
+      cache: 'no-store',
+      headers: { 'X-OpsDeck-Client': 'desktop' },
+    })
+    if (!res.ok) { loginCaptchaProvider.value = 'off'; return }
+    const data = await res.json().catch(() => ({}))
+    if (data?.provider === 'off') {
+      loginCaptchaProvider.value = 'off'
+      loginCaptchaId.value = ''
+      loginCaptchaImage.value = ''
+      return
+    }
+    loginCaptchaProvider.value = 'builtin'
+    loginCaptchaId.value = data?.id || ''
+    loginCaptchaImage.value = data?.image || ''
+  } catch {
+    loginCaptchaProvider.value = 'off'
+  } finally {
+    loginCaptchaLoading.value = false
+  }
+}
 const rememberLogin = ref(false)
 const rememberedUsername = ref('')
 const usingRemembered = computed(() => rememberLogin.value && rememberedUsername.value === loginForm.username && !loginForm.password)
@@ -529,14 +560,33 @@ function clearAccount() {
 function sessionExpired() { clearAccount(); toast('登录已失效，请重新输入账号和密码', true) }
 function notifySessionChange() { try { localStorage.setItem(sessionChangeKey, Date.now() + ':' + Math.random()) } catch { /* 存储禁用时仍由接口与定时会话检查处理。 */ } }
 function sessionChanged(event: StorageEvent) { if (event.key === sessionChangeKey) { clearAccount(); toast('其他页面已切换登录状态，请重新登录', true) } }
+watch([ready, user], ([isReady, curUser]) => {
+  if (isReady && !curUser) void refreshLoginCaptcha()
+}, { immediate: true })
+
 async function login() {
   await perform('登录中', async () => {
     const generation = accountGeneration
     const remembered = usingRemembered.value
+    if (!remembered && loginCaptchaProvider.value !== 'off' && !loginCaptchaCode.value.trim()) {
+      throw new Error('请先输入下方图形验证码')
+    }
     let authenticated: User
-    try { authenticated = await post<User>('/api/login', { ...loginForm, remember: rememberLogin.value, useRemembered: remembered }) }
-    catch (error) { if (remembered) { rememberedUsername.value = ''; throw new Error('记住的登录凭证已失效，请重新输入密码') }; throw error }
+    try {
+      authenticated = await post<User>('/api/login', {
+        ...loginForm,
+        remember: rememberLogin.value,
+        useRemembered: remembered,
+        captchaId: remembered ? '' : loginCaptchaId.value,
+        captchaCode: remembered ? '' : loginCaptchaCode.value.trim(),
+      })
+    } catch (error) {
+      if (loginCaptchaProvider.value !== 'off') void refreshLoginCaptcha()
+      if (remembered) { rememberedUsername.value = ''; throw new Error('记住的登录凭证已失效，请重新输入密码') }
+      throw error
+    }
     loginForm.password = ''
+    loginCaptchaCode.value = ''
     notice.value = ''
     // 成功反馈播完再交付工作区；期间账号失效或被其他标签页切换时丢弃旧结果。
     await loginButton.value?.succeed()
@@ -1167,6 +1217,16 @@ defineExpose({ openDesktopPanel })
           <span class="login-label">密码</span>
           <span class="login-control"><Icon name="lock" :size="16" /><input id="login-password" v-model="loginForm.password" :type="passwordVisible ? 'text' : 'password'" autocomplete="current-password" :placeholder="usingRemembered ? '已记住密码，可直接点击登录' : '请输入密码'" :required="!usingRemembered" :disabled="!!busy" /><button type="button" class="icon-button" :aria-pressed="passwordVisible" :aria-label="passwordVisible ? '隐藏密码' : '显示密码'" :title="passwordVisible ? '隐藏密码' : '显示密码'" @click="passwordVisible = !passwordVisible"><Icon :name="passwordVisible ? 'eye-off' : 'eye'" :size="16" /></button></span>
         </label>
+        <div v-if="loginCaptchaProvider !== 'off' && !usingRemembered" class="login-field login-rise" style="--i:4">
+          <span class="login-label">人机验证</span>
+          <div class="login-captcha-row">
+            <span class="login-control"><Icon name="shield" :size="16" /><input v-model="loginCaptchaCode" type="text" maxlength="6" autocomplete="off" placeholder="输入右侧字符" required :disabled="!!busy" /></span>
+            <button type="button" class="login-captcha-img-btn" :title="loginCaptchaLoading ? '刷新中…' : '点击刷新验证码'" :disabled="loginCaptchaLoading" @click="refreshLoginCaptcha">
+              <img v-if="loginCaptchaImage" :src="loginCaptchaImage" alt="图形验证码" />
+              <span v-else>{{ loginCaptchaLoading ? '加载中…' : '刷新' }}</span>
+            </button>
+          </div>
+        </div>
         <label class="checkbox login-remember login-rise" style="--i:4"><input v-model="rememberLogin" type="checkbox" :disabled="!!busy" @change="changeRememberLogin" /><span>记住账号密码 · 30 天，仅限个人设备</span></label>
         <div class="login-rise" style="--i:4"><LoginButton ref="loginButton" :loading="!!busy" /></div>
         <p v-if="notice" :key="notice" class="inline-error login-error" role="alert">{{ notice }}</p>
@@ -1197,7 +1257,7 @@ defineExpose({ openDesktopPanel })
         <button data-tour="rediscover" type="button" v-show="workspace === 'release' && page !== 'database-releases'" class="bar-icon rediscover-trigger" :class="{ 'is-refreshing': discovering }" :disabled="!current || !!busy || discovering" :title="discovering ? '正在重新发现资源' : `重新发现资源（${discoveryText}）`" :aria-label="discovering ? '正在重新发现资源' : '重新发现资源'" @click="discover"><Icon name="refresh" :size="17" /></button>
         <ReleaseInbox :key="user.id" :user="user" :items="myNotifications" :loaded="notificationsReady" :assistant-open="assistantOpen" @changed="myNotifications = $event" @open-task="openTask" @open-ai="openAIRecord" @open-work="id => navigate(`work/${id}`)" @open-project="id => navigate(`projects/${id}`)" @notify="toast" />
         <div ref="accountMenu" class="account-menu">
-          <button type="button" class="account-trigger" aria-haspopup="menu" :aria-expanded="accountMenuOpen" :title="(user.name || user.username) + ' · ' + roleName()" @click="accountMenuOpen = !accountMenuOpen"><span class="avatar">{{ (user.name || user.username).slice(0, 1).toUpperCase() }}</span><span class="account-name">{{ user.name || user.username }}</span><Icon name="chevron-down" :size="14" /></button>
+          <button type="button" class="account-trigger" aria-haspopup="menu" :aria-expanded="accountMenuOpen" :title="(user.name || user.username) + ' · ' + roleName()" @click="accountMenuOpen = !accountMenuOpen"><PlanAvatar :avatar="user.avatar" :name="user.name || user.username" :plan="user.plan" :size="24" /><span class="account-name">{{ user.name || user.username }}</span><Icon name="chevron-down" :size="14" /></button>
           <div v-if="accountMenuOpen" class="account-dropdown" role="menu">
             <div class="account-info"><strong>{{ user.name || user.username }}</strong><small>{{ user.username }} · {{ roleName() }}</small></div>
             <button type="button" role="menuitem" @click="accountMenuOpen = false; navigate('profile')"><Icon name="user" :size="15" />个人设置</button>
@@ -1325,7 +1385,14 @@ defineExpose({ openDesktopPanel })
       </div>
     </form>
   </SpringModal>
-  <AccountConsoleModal :open="accountConsoleOpen" @close="accountConsoleOpen = false" />
+  <AccountConsoleModal
+    :open="accountConsoleOpen"
+    :user="user"
+    @close="accountConsoleOpen = false"
+    @avatar-updated="avatar => { if (user) user.avatar = avatar }"
+    @updated="plan => { if (user) user.plan = plan }"
+    @logout="logout"
+  />
   <CommercialAdminModal :open="commercialAdminOpen" @close="commercialAdminOpen = false" />
 </template>
 
@@ -1341,4 +1408,8 @@ defineExpose({ openDesktopPanel })
 .cmdp-trigger-btn:hover{border-color:var(--accent);color:var(--text-1);background:var(--surface)}
 .cmdp-trigger-btn kbd{font-family:inherit;font-size:10.5px;padding:1px 5px;border-radius:5px;border:1px solid var(--border);background:var(--surface);color:var(--text-3)}
 @media(max-width:900px){.cmdp-trigger-btn span,.cmdp-trigger-btn kbd{display:none}}
+.login-captcha-row{display:flex;align-items:center;gap:10px}
+.login-captcha-row .login-control{flex:1}
+.login-captcha-img-btn{padding:0;width:136px;height:44px;border-radius:10px;border:1px solid rgba(255,255,255,.14);background:#0f172a;color:#94a3b8;font-size:12px;overflow:hidden;cursor:pointer;flex-shrink:0;display:grid;place-items:center}
+.login-captcha-img-btn img{width:100%;height:100%;object-fit:cover;display:block}
 </style>

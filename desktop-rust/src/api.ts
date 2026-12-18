@@ -30,6 +30,7 @@ export async function api<T>(url: string, init: RequestInit = {}): Promise<T> {
   requireCurrentSession(generation)
   const headers = new Headers(init.headers)
   headers.set('X-AutoShip-Request', '1')
+  headers.set('X-OpsDeck-Client', 'desktop')
   if (init.body && !(init.body instanceof FormData)) headers.set('Content-Type', 'application/json')
   const response = await fetch(url, { ...init, headers, credentials: 'same-origin' })
   const result = await response.json().catch(() => ({ error: '服务响应无效，请检查后端连接' }))
@@ -53,7 +54,7 @@ export function conditionalReader<T>() {
   return async (next: string, signal?: AbortSignal): Promise<T> => {
     const generation = sessionGeneration
     const reusable = owner === generation && url === next && value !== undefined
-    const headers = new Headers({ 'X-AutoShip-Request': '1' })
+    const headers = new Headers({ 'X-AutoShip-Request': '1', 'X-OpsDeck-Client': 'desktop' })
     if (reusable && etag) headers.set('If-None-Match', etag)
     const response = await fetch(next, { credentials: 'same-origin', headers, signal, cache: 'no-store' })
     requireCurrentSession(generation)
