@@ -169,6 +169,9 @@ func (a *App) databaseSave(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "达梦用户名不能包含冒号，默认模式名只能使用不需要 URL 转义的字符")
 		return
 	}
+	if !a.checkDatabaseEngineEntitlement(w, u, input.Driver) {
+		return
+	}
 	if input.Driver == "dm8" && input.TLS {
 		fail(w, 400, "达梦 TLS 证书配置尚未支持，请使用受信任的网络连接")
 		return

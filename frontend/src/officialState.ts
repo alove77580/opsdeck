@@ -3,7 +3,7 @@
 import { computed, ref } from 'vue'
 import { themeWaveTransition } from './uiEffects'
 
-export type OfficialRoute = 'home' | 'console' | 'admin'
+export type OfficialRoute = 'home' | 'pricing' | 'console' | 'admin'
 export type OfficialHomeTab = 'home' | 'plugins'
 
 export interface OfficialUser {
@@ -34,6 +34,7 @@ export interface OfficialGithubMeta {
 }
 
 export function resolveOfficialRoute(pathname = location.pathname): OfficialRoute {
+  if (pathname === '/pricing') return 'pricing'
   if (pathname === '/console') return 'console'
   if (pathname === '/admin') return 'admin'
   return 'home'
@@ -91,7 +92,7 @@ export function navigateOfficial(
   target: OfficialRoute,
   options?: { homeTab?: OfficialHomeTab; anchor?: string }
 ) {
-  const path = target === 'console' ? '/console' : target === 'admin' ? '/admin' : '/'
+  const path = target === 'pricing' ? '/pricing' : target === 'console' ? '/console' : target === 'admin' ? '/admin' : '/'
   const hash = target === 'home' && options?.anchor ? `#${options.anchor}` : ''
   const nextUrl = path + hash
   if (location.pathname + location.hash !== nextUrl) {

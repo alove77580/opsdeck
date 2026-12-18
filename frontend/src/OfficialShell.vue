@@ -28,9 +28,11 @@ import {
 
 const emit = defineEmits<{ enterWeb: [] }>()
 
+const loadPricingChunk = () => import('./PricingPage.vue')
 const loadConsoleChunk = () => import('./AccountConsoleModal.vue')
 const loadAdminChunk = () => import('./CommercialAdminModal.vue')
 
+const PricingPage = defineAsyncComponent(loadPricingChunk)
 const AccountConsole = defineAsyncComponent(loadConsoleChunk)
 const CommercialAdmin = defineAsyncComponent(loadAdminChunk)
 
@@ -80,6 +82,12 @@ onUnmounted(() => {
     <LandingHome
       v-if="officialRoute === 'home'"
       embedded-in-shell
+      @enter-web="emit('enterWeb')"
+    />
+
+    <!-- 官网定价页面 (/pricing) -->
+    <PricingPage
+      v-else-if="officialRoute === 'pricing'"
       @enter-web="emit('enterWeb')"
     />
 

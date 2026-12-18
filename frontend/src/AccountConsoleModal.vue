@@ -88,6 +88,36 @@ const maxDevices = ref(0)
 const servers = ref<ServerItem[]>([])
 const maxServers = ref(0)
 
+// 在线易支付下单与本机/离线 License 授权状态
+const pricingPlans = ref<any[]>([])
+const epayEnabled = ref(false)
+const paymentTypes = ref<string[]>([])
+const buyPlan = ref('pro')
+const buyCycle = ref<'monthly' | 'yearly'>('monthly')
+const buyPayType = ref('alipay')
+const creatingOrder = ref(false)
+
+const licenseStatus = ref<any>(null)
+const latestLicenseToken = ref('')
+const latestPublicKey = ref('')
+const offlineTokenInput = ref('')
+const offlinePubKeyInput = ref('')
+const showOfflineImport = ref(false)
+const licenseBusy = ref(false)
+
+const purchasablePlans = computed(() =>
+  pricingPlans.value.filter(p => p.purchasable && ((buyCycle.value === 'yearly' ? p.yearlyPriceCents : p.monthlyPriceCents) > 0))
+)
+const selectedBuyPlan = computed(() =>
+  purchasablePlans.value.find(p => p.code === buyPlan.value) || purchasablePlans.value[0] || null
+)
+const selectedBuyAmountText = computed(() => {
+  const p = selectedBuyPlan.value
+  if (!p) return '¥0.00'
+  const cents = buyCycle.value === 'yearly' ? p.yearlyPriceCents : p.monthlyPriceCents
+  return `¥${((Number(cents) || 0) / 100).toFixed(2)}`
+})
+
 const planNames = computed<Record<string, string>>(() => ({
   free: locale.value === 'en-US' ? 'Free' : '免费版 Free',
   pro: locale.value === 'en-US' ? 'Pro' : '专业版 Pro',
@@ -167,14 +197,17 @@ async function loadAll() {
   loading.value = true
   error.value = ''
   try {
-    const [subRes, devRes, srvRes] = await Promise.all([
+    const [subRes, devRes, srvRes, pricingRes] = await Promise.all([
       fetch('/api/account/subscription', { cache: 'no-store' }),
       fetch('/api/account/devices', { cache: 'no-store' }),
       fetch('/api/account/servers', { cache: 'no-store' }),
+      fetch('/api/public/pricing', { cache: 'no-store' }).catch(() => null),
     ])
     const subData = await subRes.json().catch(() => ({}))
     if (!subRes.ok) throw new Error(subData.error || '读取订阅信息失败')
     sub.value = subData.subscription || null
+    latestLicenseToken.value = subData.licenseToken || ''
+    latestPublicKey.value = subData.publicKey || ''
     if (props.user?.avatar !== undefined) {
       currentAvatar.value = props.user.avatar || ''
     }
@@ -189,11 +222,166 @@ async function loadAll() {
       servers.value = Array.isArray(srvData.servers) ? srvData.servers : []
       maxServers.value = typeof srvData.maxServers === 'number' ? srvData.maxServers : (sub.value?.maxServers || 0)
     }
+    if (pricingRes?.ok) {
+      const pData = await pricingRes.json().catch(() => ({}))
+      pricingPlans.value = Array.isArray(pData.plans) ? pData.plans : []
+      epayEnabled.value = Boolean(pData.epayEnabled)
+      paymentTypes.value = Array.isArray(pData.paymentTypes) ? pData.paymentTypes : []
+      if (paymentTypes.value.length && !paymentTypes.value.includes(buyPayType.value)) {
+        buyPayType.value = paymentTypes.value[0]
+      }
+      if (purchasablePlans.value.length && !purchasablePlans.value.some(p => p.code === buyPlan.value)) {
+        buyPlan.value = purchasablePlans.value[0].code
+      }
+    }
+    // 桌面端或已激活离线授权实例同步读取 Ed25519 授权状态
+    await loadLicenseStatus()
+    // 若是从易支付同步跳转返回，自动切到订阅页并提示支付成功
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search)
+      if (params.get('paid') === '1') {
+        activeSection.value = 'subscription'
+        feedback.value = '支付已确认，套餐权益已自动生效！'
+        params.delete('paid')
+        params.delete('order')
+        const nextUrl = window.location.pathname + (params.toString() ? `?${params.toString()}` : '')
+        window.history.replaceState({}, '', nextUrl)
+      }
+    }
   } catch (e) {
     error.value = (e as Error).message || '读取账号信息失败'
   } finally {
     loading.value = false
   }
+}
+
+async function loadLicenseStatus() {
+  try {
+    const deskRes = await fetch('/_desktop/license', { cache: 'no-store' }).catch(() => null)
+    if (deskRes?.ok) {
+      licenseStatus.value = await deskRes.json()
+      return
+    }
+    const apiRes = await fetch('/api/license/status', { cache: 'no-store' }).catch(() => null)
+    if (apiRes?.ok) {
+      licenseStatus.value = await apiRes.json()
+    }
+  } catch { /* 静默忽略 */ }
+}
+
+async function syncCloudLicenseNow() {
+  if (!latestLicenseToken.value || !latestPublicKey.value || licenseBusy.value) return
+  licenseBusy.value = true
+  error.value = ''
+  feedback.value = ''
+  try {
+    const payload = { token: latestLicenseToken.value, publicKey: latestPublicKey.value, source: 'cloud' }
+    let res = await fetch('/_desktop/license/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-AutoShip-Request': '1' },
+      body: JSON.stringify(payload),
+    }).catch(() => null)
+    if (!res || res.status === 404 || res.status === 405) {
+      res = await fetch('/api/license/activate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-AutoShip-Request': '1' },
+        body: JSON.stringify(payload),
+      })
+    }
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(data.error || '同步授权令牌失败')
+    licenseStatus.value = data
+    feedback.value = 'Ed25519 授权令牌已校验并同步至本机生效'
+  } catch (e) {
+    error.value = (e as Error).message || '同步授权失败'
+  } finally {
+    licenseBusy.value = false
+  }
+}
+
+async function importOfflineLicense() {
+  const token = offlineTokenInput.value.trim()
+  if (!token || licenseBusy.value) return
+  licenseBusy.value = true
+  error.value = ''
+  feedback.value = ''
+  try {
+    const payload = {
+      token,
+      publicKey: offlinePubKeyInput.value.trim() || latestPublicKey.value || undefined,
+      source: 'offline',
+    }
+    let res = await fetch('/_desktop/license/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-AutoShip-Request': '1' },
+      body: JSON.stringify(payload),
+    }).catch(() => null)
+    if (!res || res.status === 404 || res.status === 405) {
+      res = await fetch('/api/license/activate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-AutoShip-Request': '1' },
+        body: JSON.stringify(payload),
+      })
+    }
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(data.error || '离线 License 验签失败')
+    licenseStatus.value = data
+    offlineTokenInput.value = ''
+    showOfflineImport.value = false
+    feedback.value = `离线授权导入成功，当前生效套餐：${planNames.value[data.plan] || data.plan}`
+    if (data.plan) emit('updated', data.plan)
+  } catch (e) {
+    error.value = (e as Error).message || '离线 License 导入失败'
+  } finally {
+    licenseBusy.value = false
+  }
+}
+
+async function createEpayOrder() {
+  if (!selectedBuyPlan.value || creatingOrder.value) return
+  creatingOrder.value = true
+  error.value = ''
+  feedback.value = ''
+  try {
+    const res = await fetch('/api/account/orders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-AutoShip-Request': '1' },
+      body: JSON.stringify({
+        plan: selectedBuyPlan.value.code,
+        billingCycle: buyCycle.value,
+        payType: buyPayType.value,
+      }),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(data.error || '创建支付订单失败')
+    if (data.payUrl) {
+      window.location.assign(data.payUrl)
+    }
+  } catch (e) {
+    error.value = (e as Error).message || '发起支付失败'
+  } finally {
+    creatingOrder.value = false
+  }
+}
+
+function formatUnixTime(sec?: number) {
+  if (!sec) return '长期有效'
+  return new Date(sec * 1000).toLocaleString(locale.value)
+}
+
+function licenseStatusText(status?: string) {
+  if (status === 'active') return 'Ed25519 验签通过'
+  if (status === 'grace') return '离线宽限期中'
+  if (status === 'expired') return '已过期（回落免费版）'
+  if (status === 'invalid') return '签名无效'
+  return '尚未同步本机令牌'
+}
+
+function payTypeLabel(type: string) {
+  if (type === 'alipay') return '支付宝'
+  if (type === 'wxpay') return '微信支付'
+  if (type === 'qqpay') return 'QQ 钱包'
+  return type
 }
 
 async function logoutDevice(device: DeviceItem) {
@@ -562,6 +750,81 @@ watch(() => props.open, (v) => {
                   <button type="submit" class="console-primary" :disabled="redeeming || !redeemInput.trim()">
                     {{ redeeming ? t.redeeming : t.redeemBtn }}
                   </button>
+                </form>
+              </div>
+
+              <!-- 在线易支付升级 / 续费 -->
+              <div v-if="epayEnabled && purchasablePlans.length" class="grouped-card epay-card">
+                <div class="sub-card-head">
+                  <strong>在线升级 / 续费套餐</strong>
+                  <div class="cycle-switch">
+                    <button type="button" :class="{ active: buyCycle === 'monthly' }" @click="buyCycle = 'monthly'">按月</button>
+                    <button type="button" :class="{ active: buyCycle === 'yearly' }" @click="buyCycle = 'yearly'">按年</button>
+                  </div>
+                </div>
+                <div class="buy-plan-grid">
+                  <button
+                    v-for="p in purchasablePlans"
+                    :key="p.code"
+                    type="button"
+                    class="buy-plan-item"
+                    :class="{ active: selectedBuyPlan?.code === p.code }"
+                    @click="buyPlan = p.code"
+                  >
+                    <strong>{{ p.name }}</strong>
+                    <span class="buy-price">
+                      ¥{{ (((buyCycle === 'yearly' ? p.yearlyPriceCents : p.monthlyPriceCents) || 0) / 100).toFixed(2) }}
+                      <small>/ {{ buyCycle === 'yearly' ? '年' : '月' }}</small>
+                    </span>
+                  </button>
+                </div>
+                <div class="buy-foot-row">
+                  <div class="pay-type-pills">
+                    <button
+                      v-for="pt in paymentTypes"
+                      :key="pt"
+                      type="button"
+                      class="pay-type-pill"
+                      :class="{ active: buyPayType === pt }"
+                      @click="buyPayType = pt"
+                    >
+                      {{ payTypeLabel(pt) }}
+                    </button>
+                  </div>
+                  <button type="button" class="console-primary" :disabled="creatingOrder" @click="createEpayOrder">
+                    {{ creatingOrder ? '正在创建订单...' : `立即支付 ${selectedBuyAmountText}` }}
+                  </button>
+                </div>
+              </div>
+
+              <!-- 本机授权验签状态 & 企业离线 License 导入 -->
+              <div class="grouped-card license-card">
+                <div class="sub-card-head">
+                  <div>
+                    <strong>本机 Ed25519 授权状态</strong>
+                    <small class="lic-sub">
+                      {{ licenseStatusText(licenseStatus?.status) }}
+                      <template v-if="licenseStatus?.expiresAt"> · 有效期至 {{ formatUnixTime(licenseStatus.expiresAt) }}</template>
+                      <template v-if="licenseStatus?.inGrace && licenseStatus?.graceUntil">（离线宽限至 {{ formatUnixTime(licenseStatus.graceUntil) }}）</template>
+                    </small>
+                  </div>
+                  <div class="lic-actions">
+                    <button v-if="latestLicenseToken" type="button" class="console-ghost" :disabled="licenseBusy" @click="syncCloudLicenseNow">
+                      同步云端授权
+                    </button>
+                    <button type="button" class="console-ghost" @click="showOfflineImport = !showOfflineImport">
+                      {{ showOfflineImport ? '收起离线导入' : '导入离线 License' }}
+                    </button>
+                  </div>
+                </div>
+                <form v-if="showOfflineImport" class="offline-form" @submit.prevent="importOfflineLicense">
+                  <textarea v-model="offlineTokenInput" rows="3" placeholder="粘贴管理员签发的 OPS1. 开头企业离线授权令牌" required></textarea>
+                  <textarea v-model="offlinePubKeyInput" rows="2" placeholder="可选：粘贴 Ed25519 公钥 PEM（留空自动使用当前云端公钥）"></textarea>
+                  <div class="offline-foot">
+                    <button type="submit" class="console-primary" :disabled="licenseBusy || !offlineTokenInput.trim()">
+                      {{ licenseBusy ? '验签激活中...' : '验签并激活离线授权' }}
+                    </button>
+                  </div>
                 </form>
               </div>
             </div>
@@ -1086,6 +1349,137 @@ watch(() => props.open, (v) => {
   border: 1px solid rgba(16, 185, 129, 0.35);
   color: #6ee7b7;
   font-size: 12.5px;
+}
+
+.epay-card,
+.license-card {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+}
+.sub-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.lic-sub {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--muted, #8f9bb6);
+}
+.lic-actions,
+.pay-type-pills {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.cycle-switch {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+}
+.cycle-switch button {
+  padding: 5px 12px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted, #8f9bb6);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.cycle-switch button.active {
+  background: rgba(99, 102, 241, 0.25);
+  color: #fff;
+}
+.buy-plan-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+}
+.buy-plan-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.buy-plan-item.active {
+  border-color: rgba(99, 102, 241, 0.65);
+  background: rgba(99, 102, 241, 0.14);
+}
+.buy-price {
+  font-size: 18px;
+  font-weight: 700;
+}
+.buy-price small {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted, #8f9bb6);
+}
+.buy-foot-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.pay-type-pill {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  background: transparent;
+  color: var(--muted, #8f9bb6);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.pay-type-pill.active {
+  border-color: rgba(16, 185, 129, 0.6);
+  background: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+}
+.console-ghost {
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+  background: rgba(255, 255, 255, 0.04);
+  color: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.offline-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.offline-form textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+  background: rgba(0, 0, 0, 0.22);
+  color: inherit;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  resize: vertical;
+}
+.offline-foot {
+  display: flex;
+  justify-content: flex-end;
 }
 
 @media (max-width: 780px) {

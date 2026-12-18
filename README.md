@@ -161,3 +161,13 @@ python3 tests/remote_schedule_workflows.py
 | `tests/` | 已有验证脚本与测试资源 |
 
 公开同步仅排除本地凭据、私钥、运行数据、构建缓存、内部同步工具和私有 Git 历史。公开副本的部署示例地址已脱敏，使用部署脚本前请替换为自己的配置。
+
+## Star History
+
+<a href="https://www.star-history.com/?repos=alove77580%2Fopsdeck&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=alove77580/opsdeck&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=alove77580/opsdeck&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=alove77580/opsdeck&type=date&legend=top-left" />
+ </picture>
+</a>

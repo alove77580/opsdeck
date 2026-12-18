@@ -337,6 +337,9 @@ func (a *App) aiSendMessage(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
+	if !a.consumeAIQuota(w, u) {
+		return
+	}
 	if (strings.TrimSpace(in.Prompt) == "" && len(in.ImageIDs) == 0) || len(in.Prompt) > 48<<10 || !utf8.ValidString(in.Prompt) || !aiIdentifier.MatchString(in.RequestID) {
 		fail(w, 400, "请填写有效问题和本次发送编号，问题最多 48 KiB")
 		return

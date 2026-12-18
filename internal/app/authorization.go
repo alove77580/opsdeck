@@ -341,6 +341,9 @@ func (a *App) route(m *http.ServeMux, pattern, perm string, h http.HandlerFunc) 
 			fail(w, 403, "当前账号没有此操作权限")
 			return
 		}
+		if !a.checkRouteEntitlement(w, u, pattern, perm) {
+			return
+		}
 		id := r.PathValue("id")
 		switch scope {
 		case "database-task":

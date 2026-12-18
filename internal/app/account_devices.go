@@ -13,19 +13,9 @@ import (
 const maxAvatarDecodedBytes = 256 * 1024 // 压缩后头像解码体积上限 256KB
 
 // shouldEnforceQuotaLocked 判断当前是否应对指定用户执行套餐设备/服务器上限拦截。
-// 云端 SaaS 模式或已显式建立订阅记录的账号启用配额约束，本地单机加速引擎与未启用商业化的自托管实例默认不阻塞。
+// 云端 SaaS 模式、已显式建立订阅记录的账号、或已激活本机/离线 License 的实例启用配额约束。
 func (a *App) shouldEnforceQuotaLocked(userID string) bool {
-	if a.isLocalMode() {
-		return false
-	}
-	if isCloudMode() {
-		return true
-	}
-	if a.store != nil && a.store.state.Subscriptions != nil {
-		_, ok := a.store.state.Subscriptions[userID]
-		return ok
-	}
-	return false
+	return a.shouldEnforceEntitlementLocked(userID)
 }
 
 // sessionDeviceMeta 描述单个登录会话对应的终端设备信息。

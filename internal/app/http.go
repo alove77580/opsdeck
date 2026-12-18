@@ -298,7 +298,8 @@ func (a *App) newHandler() http.Handler {
 				break
 			}
 		}
-		sub := a.effectiveSubscriptionLocked(u, a.now())
+		sub := a.effectiveEntitlementsLocked(u, a.now())
+		licStatus := a.evaluateInstalledLicenseLocked(a.now())
 		a.store.mu.RUnlock()
 		payload := map[string]any{
 			"id":                u.ID,
@@ -307,6 +308,8 @@ func (a *App) newHandler() http.Handler {
 			"email":             u.Email,
 			"avatar":            avatar,
 			"plan":              sub.Plan,
+			"entitlements":      sub.Entitlements,
+			"licenseStatus":     licStatus,
 			"role":              u.Role,
 			"isSuper":           z.Super || u.Role == "admin",
 			"cloudMode":         isCloudMode(),
@@ -496,7 +499,7 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	}
 	// 校验套餐设备上限：达到上限时拒绝新设备登录，提示登出闲置设备或升级会员。
 	if a.shouldEnforceQuotaLocked(u.ID) {
-		sub := a.effectiveSubscriptionLocked(u, now)
+		sub := a.effectiveEntitlementsLocked(u, now)
 		if sub.MaxDevices > 0 {
 			activeDevices := 0
 			for k, s := range a.sessions {
@@ -692,7 +695,7 @@ func (a *App) saveServer(w http.ResponseWriter, r *http.Request) {
 	}
 	// 新增服务器时校验当前账号套餐的服务器数量上限
 	if s.ID == "" && a.shouldEnforceQuotaLocked(u.ID) {
-		sub := a.effectiveSubscriptionLocked(u, a.now())
+		sub := a.effectiveEntitlementsLocked(u, a.now())
 		if sub.MaxServers > 0 && len(a.store.state.Servers) >= sub.MaxServers {
 			writeJSON(w, 403, map[string]any{
 				"error":      fmt.Sprintf("已达到当前套餐服务器上限（%d/%d 台），请升级会员套餐以添加更多服务器", len(a.store.state.Servers), sub.MaxServers),

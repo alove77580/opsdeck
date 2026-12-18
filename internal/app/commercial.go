@@ -492,8 +492,22 @@ func (a *App) registerCommercial(m *http.ServeMux) {
 	m.HandleFunc("POST /api/auth/reset-password", a.resetPasswordHTTP)
 
 	// 个人订阅与设备/服务器控制台（任意已登录账号可用）
+	// 公开定价与易支付回调
+	m.HandleFunc("GET /api/public/pricing", a.publicPricingHTTP)
+	m.HandleFunc("GET /api/payment/epay/notify", a.epayNotifyHTTP)
+	m.HandleFunc("POST /api/payment/epay/notify", a.epayNotifyHTTP)
+	m.HandleFunc("GET /api/payment/epay/return", a.epayReturnHTTP)
+
+	// 本机/离线 License 验签与激活状态
+	m.HandleFunc("GET /api/license/status", a.licenseStatusHTTP)
+	m.HandleFunc("POST /api/license/activate", a.licenseActivateHTTP)
+	m.HandleFunc("DELETE /api/license/activate", a.licenseClearHTTP)
+
 	m.HandleFunc("GET /api/account/subscription", a.accountSubscriptionHTTP)
 	m.HandleFunc("POST /api/account/redeem", a.accountRedeemHTTP)
+	m.HandleFunc("POST /api/account/orders", a.accountCreateOrderHTTP)
+	m.HandleFunc("GET /api/account/orders", a.accountListOrdersHTTP)
+	m.HandleFunc("GET /api/account/orders/{orderNo}", a.accountGetOrderHTTP)
 	m.HandleFunc("GET /api/account/devices", a.accountDevicesHTTP)
 	m.HandleFunc("POST /api/account/devices/{id}/logout", a.accountDeviceLogoutHTTP)
 	m.HandleFunc("GET /api/account/servers", a.accountServersHTTP)
@@ -502,6 +516,11 @@ func (a *App) registerCommercial(m *http.ServeMux) {
 
 	// 商业化管理后台（仅超级管理员可用）
 	m.HandleFunc("GET /api/admin/commercial/overview", a.adminCommercialOverviewHTTP)
+	m.HandleFunc("GET /api/admin/commercial/pricing", a.adminCommercialGetPricingHTTP)
+	m.HandleFunc("POST /api/admin/commercial/pricing", a.adminCommercialSavePricingHTTP)
+	m.HandleFunc("GET /api/admin/commercial/epay", a.adminCommercialGetEpayHTTP)
+	m.HandleFunc("POST /api/admin/commercial/epay", a.adminCommercialSaveEpayHTTP)
+	m.HandleFunc("GET /api/admin/commercial/orders", a.adminCommercialListOrdersHTTP)
 	m.HandleFunc("GET /api/admin/commercial/users", a.adminCommercialUsersHTTP)
 	m.HandleFunc("POST /api/admin/commercial/users/{id}", a.adminCommercialUpdateUserHTTP)
 	m.HandleFunc("GET /api/admin/commercial/redeem-codes", a.adminCommercialListRedeemHTTP)
@@ -538,14 +557,19 @@ func (a *App) cloudPublicInfoHTTP(w http.ResponseWriter, r *http.Request) {
 	_, smtpOK := a.resolveSMTPConfig()
 	cloud := isCloudMode()
 	captchaProvider, turnstileSiteKey, _ := a.resolveCaptchaProvider()
+	a.store.mu.RLock()
+	plans := a.effectivePricingCatalogLocked()
+	_, epayReady := a.resolveEpayConfigLocked()
+	a.store.mu.RUnlock()
 	writeJSON(w, 200, map[string]any{
 		"cloudMode":           cloud,
 		"registrationEnabled": cloud,
 		"smtpConfigured":      smtpOK,
+		"epayEnabled":         epayReady,
 		"captchaProvider":     captchaProvider,
 		"turnstileSiteKey":    turnstileSiteKey,
 		"officialEndpoint":    officialEndpoint(),
-		"plans":               planCatalog(),
+		"plans":               plans,
 	})
 }
 
@@ -909,7 +933,7 @@ func (a *App) effectiveSubscriptionLocked(u User, now time.Time) UserSubscriptio
 			sub.Disabled = u.Disabled || sub.Disabled
 			// 订阅已过期则平滑回落到 free 权益展示，但保留到期时间记录便于用户续费
 			if sub.Plan != "free" && sub.ExpiresAt != nil && !now.Before(*sub.ExpiresAt) {
-				freeSpec, _ := planSpecFor("free")
+				freeSpec, _ := a.effectivePlanSpecLocked("free")
 				sub.Plan = freeSpec.Code
 				sub.MaxServers = freeSpec.MaxServers
 				sub.MaxDevices = freeSpec.MaxDevices
@@ -917,7 +941,7 @@ func (a *App) effectiveSubscriptionLocked(u User, now time.Time) UserSubscriptio
 				sub.Entitlements = freeSpec.Entitlements
 			}
 			if len(sub.Entitlements) == 0 {
-				if spec, ok := planSpecFor(sub.Plan); ok {
+				if spec, ok := a.effectivePlanSpecLocked(sub.Plan); ok {
 					sub.Entitlements = spec.Entitlements
 				}
 			}

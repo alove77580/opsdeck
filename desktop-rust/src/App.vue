@@ -594,8 +594,26 @@ async function login() {
     user.value = authenticated
     notifySessionChange()
     await loadAuthorization()
+    void syncDesktopLicense(true)
     await reload(); readHash(); if (can('server.view')) void loadResources()
   })
+}
+let lastLicenseSyncAt = 0
+async function syncDesktopLicense(force = false) {
+  if (!user.value) return
+  const now = Date.now()
+  if (!force && lastLicenseSyncAt > 0 && now - lastLicenseSyncAt < 6 * 3600 * 1000) return
+  try {
+    const data = await api<{ licenseToken?: string; publicKey?: string }>('/api/account/subscription')
+    if (data?.licenseToken && data?.publicKey) {
+      await fetch('/_desktop/license/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-AutoShip-Request': '1' },
+        body: JSON.stringify({ token: data.licenseToken, publicKey: data.publicKey, source: 'cloud' }),
+      })
+      lastLicenseSyncAt = Date.now()
+    }
+  } catch { /* 离线或暂未开启云端订阅时静默保留本机已校验授权 */ }
 }
 async function logout() { if (databaseWorkspaceRef.value?.hasUnsaved() && !(await desktopConfirm('数据库工作台有未提交的修改或 SQL 草稿，退出后将丢失，确定退出？'))) return; await perform('退出登录', async () => { await post('/api/logout'); clearAccount(); notifySessionChange(); notice.value = ''; await restoreRememberedLogin() }) }
 // 退出登录时一并收起弹窗，避免遗留的弹窗浮在登录页之上。
@@ -896,6 +914,7 @@ async function pollSession(signal: AbortSignal) {
       clearAccount(); toast('当前账号已改变，请重新登录', true); return
     }
     if (JSON.stringify(user.value) !== JSON.stringify(actual)) user.value = actual
+    void syncDesktopLicense(false)
     if (actual.permissionVersion && actual.permissionVersion !== authz.data?.permissionVersion) await refreshAuthorization()
     const [taskOutcome, noticeOutcome] = await Promise.allSettled([can('task.view') ? readRecentTasks('/api/tasks?summary=1&limit=100', signal) : Promise.resolve([] as Task[]), readNotifications('/api/my-notifications', signal)])
     if (generation === accountGeneration && user.value) {
@@ -1175,7 +1194,7 @@ onMounted(async () => {
   window.addEventListener('autoship-local-credentials-required', handleLocalCredentialsRequired)
   window.addEventListener('opsdeck:local-accelerate-changed', handleLocalAccelerateChanged)
   window.addEventListener('storage', sessionChanged)
-  try { user.value = await api<User>('/api/me'); await loadAuthorization(); await reload(); readHash(); if (can('server.view')) void loadResources() } catch { if (user.value) clearAccount() } finally { if (!user.value) await restoreRememberedLogin(); ready.value = true }
+  try { user.value = await api<User>('/api/me'); await loadAuthorization(); void syncDesktopLicense(true); await reload(); readHash(); if (can('server.view')) void loadResources() } catch { if (user.value) clearAccount() } finally { if (!user.value) await restoreRememberedLogin(); ready.value = true }
 })
 onUnmounted(() => { window.removeEventListener('hashchange', readHash); window.removeEventListener('keydown', handleGlobalKeydown); stopTour(); window.removeEventListener('autoship-forbidden', forbidden); clearTimeout(forbiddenTimer); window.removeEventListener('autoship-session-expired', sessionExpired); window.removeEventListener('autoship-local-credentials-required', handleLocalCredentialsRequired); window.removeEventListener('opsdeck:local-accelerate-changed', handleLocalAccelerateChanged); window.removeEventListener('storage', sessionChanged); resetProductionSafety(); clearTimeout(noticeTimer); disconnectLogs() })
 const serverPagination = usePagination(servers, () => JSON.stringify([user.value?.id, page.value]))

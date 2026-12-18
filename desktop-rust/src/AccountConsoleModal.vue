@@ -136,6 +136,91 @@ function deviceMetaLine(d: DeviceItem): string {
   return parts.join(' · ')
 }
 
+const licenseStatus = ref<any>(null)
+const latestLicenseToken = ref('')
+const latestPublicKey = ref('')
+const offlineTokenInput = ref('')
+const offlinePubKeyInput = ref('')
+const showOfflineImport = ref(false)
+const licenseBusy = ref(false)
+
+async function loadLicenseStatus() {
+  try {
+    const res = await fetch('/_desktop/license', { cache: 'no-store' }).catch(() => null)
+    if (res?.ok) {
+      licenseStatus.value = await res.json()
+      return
+    }
+    const fallback = await fetch('/api/license/status', { cache: 'no-store' }).catch(() => null)
+    if (fallback?.ok) licenseStatus.value = await fallback.json()
+  } catch { /* 静默忽略 */ }
+}
+
+async function syncCloudLicenseNow() {
+  if (!latestLicenseToken.value || !latestPublicKey.value || licenseBusy.value) return
+  licenseBusy.value = true
+  error.value = ''
+  feedback.value = ''
+  try {
+    const res = await fetch('/_desktop/license/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-AutoShip-Request': '1' },
+      body: JSON.stringify({ token: latestLicenseToken.value, publicKey: latestPublicKey.value, source: 'cloud' }),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(data.error || '同步本机授权失败')
+    licenseStatus.value = data
+    feedback.value = 'Ed25519 授权令牌已校验并同步至本机引擎'
+  } catch (e) {
+    error.value = (e as Error).message || '同步本机授权失败'
+  } finally {
+    licenseBusy.value = false
+  }
+}
+
+async function importOfflineLicense() {
+  const token = offlineTokenInput.value.trim()
+  if (!token || licenseBusy.value) return
+  licenseBusy.value = true
+  error.value = ''
+  feedback.value = ''
+  try {
+    const res = await fetch('/_desktop/license/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-AutoShip-Request': '1' },
+      body: JSON.stringify({
+        token,
+        publicKey: offlinePubKeyInput.value.trim() || latestPublicKey.value || undefined,
+        source: 'offline',
+      }),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(data.error || '离线 License 验签失败')
+    licenseStatus.value = data
+    offlineTokenInput.value = ''
+    showOfflineImport.value = false
+    feedback.value = `离线授权导入成功，当前生效套餐：${planNames[data.plan] || data.plan}`
+    if (data.plan) emit('updated', data.plan)
+  } catch (e) {
+    error.value = (e as Error).message || '离线授权导入失败'
+  } finally {
+    licenseBusy.value = false
+  }
+}
+
+function formatUnixTime(sec?: number) {
+  if (!sec) return '长期有效'
+  return new Date(sec * 1000).toLocaleString('zh-CN')
+}
+
+function licenseStatusText(status?: string) {
+  if (status === 'active') return 'Ed25519 验签通过'
+  if (status === 'grace') return '离线宽限期中'
+  if (status === 'expired') return '已过期（回落免费版）'
+  if (status === 'invalid') return '签名无效'
+  return '尚未同步本机令牌'
+}
+
 async function loadAll() {
   loading.value = true
   error.value = ''
@@ -152,6 +237,17 @@ async function loadAll() {
     const subData = await subRes.json().catch(() => ({}))
     if (!subRes.ok) throw new Error(subData.error || '读取订阅信息失败')
     sub.value = subData.subscription || null
+    latestLicenseToken.value = subData.licenseToken || ''
+    latestPublicKey.value = subData.publicKey || ''
+    if (latestLicenseToken.value && latestPublicKey.value) {
+      void fetch('/_desktop/license/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-AutoShip-Request': '1' },
+        body: JSON.stringify({ token: latestLicenseToken.value, publicKey: latestPublicKey.value, source: 'cloud' }),
+      }).then(r => r.ok ? r.json() : null).then(d => { if (d) licenseStatus.value = d }).catch(() => {})
+    } else {
+      await loadLicenseStatus()
+    }
     if (props.user?.avatar !== undefined) {
       currentAvatar.value = props.user.avatar || ''
     }
@@ -450,6 +546,36 @@ watch(() => props.open, (v) => {
                 <button type="submit" class="console-primary" :disabled="redeeming || !redeemInput.trim()">
                   {{ redeeming ? '核销中…' : '立即激活' }}
                 </button>
+              </form>
+            </div>
+
+            <div class="console-section">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+                <div>
+                  <h4 style="margin:0">本机 Ed25519 授权状态</h4>
+                  <p class="redeem-hint" style="margin:4px 0 0">
+                    {{ licenseStatusText(licenseStatus?.status) }}
+                    <template v-if="licenseStatus?.expiresAt"> · 有效期至 {{ formatUnixTime(licenseStatus.expiresAt) }}</template>
+                    <template v-if="licenseStatus?.inGrace && licenseStatus?.graceUntil">（离线宽限至 {{ formatUnixTime(licenseStatus.graceUntil) }}）</template>
+                  </p>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <button v-if="latestLicenseToken" type="button" class="device-logout-btn" :disabled="licenseBusy" @click="syncCloudLicenseNow">
+                    同步云端授权
+                  </button>
+                  <button type="button" class="device-logout-btn" @click="showOfflineImport = !showOfflineImport">
+                    {{ showOfflineImport ? '收起离线导入' : '导入离线 License' }}
+                  </button>
+                </div>
+              </div>
+              <form v-if="showOfflineImport" style="display:flex;flex-direction:column;gap:8px;margin-top:12px" @submit.prevent="importOfflineLicense">
+                <textarea v-model="offlineTokenInput" rows="3" placeholder="粘贴管理员签发的 OPS1. 开头企业离线授权令牌" style="width:100%;padding:10px;border-radius:10px;background:rgba(0,0,0,0.25);border:1px solid rgba(255,255,255,0.12);color:inherit;font-family:monospace;font-size:12px" required></textarea>
+                <textarea v-model="offlinePubKeyInput" rows="2" placeholder="可选：粘贴 Ed25519 公钥 PEM（留空自动复用当前云端公钥）" style="width:100%;padding:10px;border-radius:10px;background:rgba(0,0,0,0.25);border:1px solid rgba(255,255,255,0.12);color:inherit;font-family:monospace;font-size:12px"></textarea>
+                <div style="display:flex;justify-content:flex-end">
+                  <button type="submit" class="console-primary" :disabled="licenseBusy || !offlineTokenInput.trim()">
+                    {{ licenseBusy ? '验签激活中…' : '验签并激活离线授权' }}
+                  </button>
+                </div>
               </form>
             </div>
           </div>

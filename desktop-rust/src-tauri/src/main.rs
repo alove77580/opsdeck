@@ -8,6 +8,7 @@ mod dynamic_plugins;
 mod floating;
 mod floating_geometry;
 mod gateway;
+mod client_license;
 mod local_engine;
 mod relay;
 mod plugin_host;

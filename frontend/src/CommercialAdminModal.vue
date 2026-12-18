@@ -26,13 +26,26 @@ const emit = defineEmits<{
   openConsole: []
 }>()
 
-type AdminTab = 'overview' | 'users' | 'redeem' | 'licenses' | 'smtp' | 'captcha' | 'distribution' | 'relays'
+type AdminTab = 'overview' | 'pricing' | 'epay' | 'users' | 'redeem' | 'licenses' | 'smtp' | 'captcha' | 'distribution' | 'relays'
 const tab = ref<AdminTab>('overview')
 const busy = ref(false)
 const error = ref('')
 const feedback = ref('')
 
 const overview = ref<any>(null)
+const pricingPlans = ref<any[]>([])
+const epayForm = reactive({
+  enabled: false,
+  gatewayUrl: '',
+  pid: '',
+  key: '',
+  notifyBase: '',
+  enabledTypes: ['alipay', 'wxpay'] as string[],
+  hasSecret: false,
+})
+const epayConfigured = ref(false)
+const paymentOrders = ref<any[]>([])
+const paymentSummary = reactive({ paidCount: 0, totalPaidCents: 0 })
 const users = ref<any[]>([])
 const redeemCodes = ref<any[]>([])
 const licenses = ref<any[]>([])
@@ -73,6 +86,31 @@ async function loadTab(nextTab = tab.value) {
   try {
     if (nextTab === 'overview') {
       overview.value = await request('/api/admin/commercial/overview')
+    } else if (nextTab === 'pricing') {
+      const data = await request('/api/admin/commercial/pricing')
+      pricingPlans.value = (data.plans || []).map((p: any) => ({
+        ...p,
+        monthlyYuan: Number(((p.monthlyPriceCents || 0) / 100).toFixed(2)),
+        yearlyYuan: Number(((p.yearlyPriceCents || 0) / 100).toFixed(2)),
+        featuresText: (p.features || []).join('\n'),
+      }))
+    } else if (nextTab === 'epay') {
+      const [cfgData, orderData] = await Promise.all([
+        request('/api/admin/commercial/epay'),
+        request('/api/admin/commercial/orders'),
+      ])
+      const c = cfgData.config || {}
+      epayForm.enabled = Boolean(c.enabled)
+      epayForm.gatewayUrl = c.gatewayUrl || ''
+      epayForm.pid = c.pid || ''
+      epayForm.key = ''
+      epayForm.notifyBase = c.notifyBase || ''
+      epayForm.enabledTypes = Array.isArray(c.enabledTypes) && c.enabledTypes.length ? [...c.enabledTypes] : ['alipay', 'wxpay']
+      epayForm.hasSecret = Boolean(c.hasSecret)
+      epayConfigured.value = Boolean(cfgData.configured)
+      paymentOrders.value = orderData.orders || []
+      paymentSummary.paidCount = orderData.paidCount || 0
+      paymentSummary.totalPaidCents = orderData.totalPaidCents || 0
     } else if (nextTab === 'users') {
       users.value = await request('/api/admin/commercial/users')
     } else if (nextTab === 'redeem') {
@@ -351,6 +389,79 @@ async function deleteRelayNode(node: any) {
   finally { busy.value = false }
 }
 
+async function savePricing() {
+  busy.value = true; error.value = ''; feedback.value = ''
+  try {
+    const payload = pricingPlans.value.map((p: any, idx: number) => ({
+      code: p.code,
+      name: (p.name || '').trim(),
+      subtitle: (p.subtitle || '').trim(),
+      badge: (p.badge || '').trim(),
+      highlighted: Boolean(p.highlighted),
+      purchasable: p.code === 'free' ? false : Boolean(p.purchasable),
+      contactSales: Boolean(p.contactSales),
+      monthlyPriceCents: p.code === 'free' ? 0 : Math.max(0, Math.round((Number(p.monthlyYuan) || 0) * 100)),
+      yearlyPriceCents: p.code === 'free' ? 0 : Math.max(0, Math.round((Number(p.yearlyYuan) || 0) * 100)),
+      maxServers: Math.max(0, Number(p.maxServers) || 0),
+      maxDevices: Math.max(0, Number(p.maxDevices) || 0),
+      aiQuotaMonthly: Math.max(0, Number(p.aiQuotaMonthly) || 0),
+      entitlements: Array.isArray(p.entitlements) ? p.entitlements : [],
+      features: String(p.featuresText || '').split(/\r?\n/).map((line: string) => line.trim()).filter(Boolean),
+      sortOrder: idx + 1,
+    }))
+    await request('/api/admin/commercial/pricing', 'POST', { plans: payload })
+    await loadTab('pricing')
+    feedback.value = '套餐定价已保存并即时同步到官网定价页与下单流程'
+  } catch (e) { error.value = (e as Error).message }
+  finally { busy.value = false }
+}
+
+function toggleEpayType(type: string) {
+  const idx = epayForm.enabledTypes.indexOf(type)
+  if (idx >= 0) {
+    if (epayForm.enabledTypes.length > 1) epayForm.enabledTypes.splice(idx, 1)
+  } else {
+    epayForm.enabledTypes.push(type)
+  }
+}
+
+async function saveEpay() {
+  busy.value = true; error.value = ''; feedback.value = ''
+  try {
+    const data = await request('/api/admin/commercial/epay', 'POST', {
+      enabled: epayForm.enabled,
+      gatewayUrl: epayForm.gatewayUrl.trim(),
+      pid: epayForm.pid.trim(),
+      key: epayForm.key.trim(),
+      notifyBase: epayForm.notifyBase.trim(),
+      enabledTypes: epayForm.enabledTypes,
+    })
+    epayForm.key = ''
+    epayForm.hasSecret = Boolean(data.config?.hasSecret)
+    epayConfigured.value = Boolean(data.configured)
+    feedback.value = data.configured ? '易支付配置已加密保存并立即生效' : '易支付配置已保存（当前未启用）'
+  } catch (e) { error.value = (e as Error).message }
+  finally { busy.value = false }
+}
+
+function formatCents(cents = 0) {
+  return `¥${((Number(cents) || 0) / 100).toFixed(2)}`
+}
+
+function payTypeLabel(type: string) {
+  if (type === 'alipay') return '支付宝'
+  if (type === 'wxpay') return '微信支付'
+  if (type === 'qqpay') return 'QQ 钱包'
+  return type
+}
+
+function orderStatusLabel(status: string) {
+  if (status === 'paid') return '已支付'
+  if (status === 'pending') return '待支付'
+  if (status === 'closed') return '已关闭'
+  return status || '未知'
+}
+
 watch(() => props.open, (v) => {
   if (v) {
     tab.value = 'overview'
@@ -391,6 +502,14 @@ watch(() => props.open, (v) => {
             </button>
 
             <span class="adm-nav-group">商业与授权</span>
+            <button type="button" :class="{ active: tab === 'pricing' }" @click="switchTab('pricing')">
+              <Icon name="tag" :size="15" />
+              <span>套餐定价</span>
+            </button>
+            <button type="button" :class="{ active: tab === 'epay' }" @click="switchTab('epay')">
+              <Icon name="credit-card" :size="15" />
+              <span>易支付与订单</span>
+            </button>
             <button type="button" :class="{ active: tab === 'users' }" @click="switchTab('users')">
               <Icon name="user" :size="15" />
               <span>用户与套餐</span>
@@ -809,6 +928,134 @@ watch(() => props.open, (v) => {
                 <input v-model="testEmailTo" type="email" placeholder="输入测试收件邮箱，验证发信连通性" style="flex: 1" required>
                 <button type="submit" class="adm-btn-ghost">发送测试邮件</button>
               </form>
+            </div>
+          </div>
+
+          <!-- 9. 套餐定价管理 -->
+          <div v-else-if="tab === 'pricing'" class="adm-panel">
+            <header class="adm-panel-head">
+              <div>
+                <h2>套餐定价与权益配置</h2>
+                <p>统一配置官网定价页价格、周期费用、服务器/设备/AI 额度上限及展示文案，保存后立即生效。</p>
+              </div>
+              <button type="button" class="adm-btn-primary" :disabled="busy" @click="savePricing">保存全部定价</button>
+            </header>
+
+            <div class="adm-pricing-stack">
+              <div v-for="plan in pricingPlans" :key="plan.code" class="adm-card adm-pricing-card">
+                <div class="adm-pricing-head">
+                  <div class="adm-pricing-title">
+                    <span class="adm-plan-code">{{ plan.code.toUpperCase() }}</span>
+                    <strong>{{ plan.name }}</strong>
+                  </div>
+                  <div class="adm-pricing-toggles">
+                    <label class="adm-check">
+                      <input v-model="plan.highlighted" type="checkbox">
+                      <span>官网推荐高亮</span>
+                    </label>
+                    <label v-if="plan.code !== 'free'" class="adm-check">
+                      <input v-model="plan.purchasable" type="checkbox">
+                      <span>开放易支付购买</span>
+                    </label>
+                    <label class="adm-check">
+                      <input v-model="plan.contactSales" type="checkbox">
+                      <span>联系商务/离线授权</span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="adm-form-grid">
+                  <label><span>展示名称</span><input v-model="plan.name" placeholder="例如 专业版 Pro"></label>
+                  <label><span>角标文案（选填）</span><input v-model="plan.badge" placeholder="例如 最受欢迎 / 团队首选"></label>
+                  <label class="span-2"><span>定位副标题</span><input v-model="plan.subtitle" placeholder="一句话说明适用人群"></label>
+                  <label v-if="plan.code !== 'free'"><span>月付价格（元）</span><input v-model.number="plan.monthlyYuan" type="number" step="0.01" min="0"></label>
+                  <label v-if="plan.code !== 'free'"><span>年付价格（元）</span><input v-model.number="plan.yearlyYuan" type="number" step="0.01" min="0"></label>
+                  <label><span>服务器上限（0 为不限）</span><input v-model.number="plan.maxServers" type="number" min="0"></label>
+                  <label><span>设备上限（0 为不限）</span><input v-model.number="plan.maxDevices" type="number" min="0"></label>
+                  <label><span>AI 每月额度（0 为不限）</span><input v-model.number="plan.aiQuotaMonthly" type="number" min="0"></label>
+                  <label class="span-2">
+                    <span>官网定价页特性清单（每行一条）</span>
+                    <textarea v-model="plan.featuresText" rows="3" placeholder="每行填写一条核心特性"></textarea>
+                  </label>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 10. 易支付与订单 -->
+          <div v-else-if="tab === 'epay'" class="adm-panel">
+            <header class="adm-panel-head">
+              <div>
+                <h2>易支付配置与在线订单</h2>
+                <p>对接彩虹易支付标准协议（MD5 验签），用户付款回调后自动升级或顺延套餐有效期。</p>
+              </div>
+              <span class="adm-quota-pill">{{ epayConfigured ? '已启用收款' : '未启用' }}</span>
+            </header>
+
+            <div class="adm-card">
+              <form class="adm-form-grid" @submit.prevent="saveEpay">
+                <label class="span-2 adm-check">
+                  <input v-model="epayForm.enabled" type="checkbox">
+                  <span>启用在线易支付（开启后官网定价页与个人控制台显示在线购买入口）</span>
+                </label>
+                <label>
+                  <span>易支付网关地址</span>
+                  <input v-model="epayForm.gatewayUrl" placeholder="例如 https://pay.example.com">
+                </label>
+                <label>
+                  <span>商户 ID（PID）</span>
+                  <input v-model="epayForm.pid" placeholder="例如 10001">
+                </label>
+                <label>
+                  <span>商户密钥（KEY）{{ epayForm.hasSecret ? '（已加密保存，留空不修改）' : '' }}</span>
+                  <input v-model="epayForm.key" type="password" placeholder="输入商户密钥或留空保持不变">
+                </label>
+                <label>
+                  <span>回调根域名（选填，留空自动识别）</span>
+                  <input v-model="epayForm.notifyBase" placeholder="例如 https://opsdeck.example.com">
+                </label>
+                <div class="span-2 adm-pay-types">
+                  <span class="adm-field-label">启用的支付渠道</span>
+                  <div class="adm-pay-type-row">
+                    <label class="adm-check">
+                      <input type="checkbox" :checked="epayForm.enabledTypes.includes('alipay')" @change="toggleEpayType('alipay')">
+                      <span>支付宝</span>
+                    </label>
+                    <label class="adm-check">
+                      <input type="checkbox" :checked="epayForm.enabledTypes.includes('wxpay')" @change="toggleEpayType('wxpay')">
+                      <span>微信支付</span>
+                    </label>
+                    <label class="adm-check">
+                      <input type="checkbox" :checked="epayForm.enabledTypes.includes('qqpay')" @change="toggleEpayType('qqpay')">
+                      <span>QQ 钱包</span>
+                    </label>
+                  </div>
+                </div>
+                <div class="adm-form-foot span-2">
+                  <small class="adm-hint">异步回调：<code>/api/payment/epay/notify</code> · 同步返回：<code>/api/payment/epay/return</code></small>
+                  <button type="submit" class="adm-btn-primary" :disabled="busy">加密保存易支付配置</button>
+                </div>
+              </form>
+            </div>
+
+            <div class="adm-card">
+              <div class="adm-orders-head">
+                <strong>在线支付订单流水</strong>
+                <span class="adm-hint">已成交 {{ paymentSummary.paidCount }} 笔 · 累计实收 {{ formatCents(paymentSummary.totalPaidCents) }}</span>
+              </div>
+              <div v-if="!paymentOrders.length" class="adm-empty">暂无在线支付订单记录</div>
+              <div v-else class="adm-order-list">
+                <div v-for="ord in paymentOrders" :key="ord.orderNo" class="adm-order-row">
+                  <div class="adm-order-main">
+                    <strong>{{ ord.planName || ord.plan }} · {{ ord.billingCycle === 'yearly' ? '年付' : '月付' }}</strong>
+                    <small>{{ ord.orderNo }} · {{ ord.username || ord.email || ord.userId }} · {{ payTypeLabel(ord.payType) }}</small>
+                  </div>
+                  <div class="adm-order-right">
+                    <strong>{{ formatCents(ord.amountCents) }}</strong>
+                    <span class="adm-order-status" :data-status="ord.status">{{ orderStatusLabel(ord.status) }}</span>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -1337,6 +1584,105 @@ watch(() => props.open, (v) => {
   border: 1px dashed var(--border, rgba(255, 255, 255, 0.12));
   color: var(--muted, #8f9bb6);
   font-size: 13.5px;
+}
+
+.adm-pricing-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.adm-pricing-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.adm-pricing-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.adm-pricing-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.adm-plan-code {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  background: rgba(99, 102, 241, 0.18);
+  color: #a5b4fc;
+}
+.adm-pricing-toggles,
+.adm-pay-type-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.adm-pay-types {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.adm-field-label {
+  font-size: 12.5px;
+  color: var(--muted, #8f9bb6);
+}
+.adm-orders-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+.adm-order-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.adm-order-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+}
+.adm-order-main,
+.adm-order-right {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.adm-order-right {
+  align-items: flex-end;
+}
+.adm-order-main small {
+  color: var(--muted, #8f9bb6);
+  font-size: 12px;
+}
+.adm-order-status {
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.15);
+  color: #cbd5e1;
+}
+.adm-order-status[data-status="paid"] {
+  background: rgba(16, 185, 129, 0.18);
+  color: #34d399;
+}
+.adm-order-status[data-status="pending"] {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fbbf24;
 }
 
 @media (max-width: 860px) {

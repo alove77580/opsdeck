@@ -344,6 +344,7 @@ struct Shared {
     target: RwLock<Option<Target>>,
     local_upstream: RwLock<Option<LocalUpstream>>,
     local_engine: tokio::sync::Mutex<Option<crate::local_engine::LocalEngine>>,
+    license: crate::client_license::LicenseManager,
     active_local_tasks: RwLock<HashSet<String>>,
     pending_report_tasks: tokio::sync::Mutex<HashSet<String>>,
     changes: watch::Sender<u64>,
@@ -384,6 +385,7 @@ pub async fn start(
         .unwrap_or_default();
     set_current_appearance(&config.theme, &config.glass);
     let (changes, _) = watch::channel(0);
+    let license = crate::client_license::LicenseManager::load(&data);
     let state = Arc::new(Shared {
         app,
         origin: origin.clone(),
@@ -396,6 +398,7 @@ pub async fn start(
         target: RwLock::new(None),
         local_upstream: RwLock::new(None),
         local_engine: tokio::sync::Mutex::new(None),
+        license,
         active_local_tasks: RwLock::new(HashSet::new()),
         pending_report_tasks: tokio::sync::Mutex::new(HashSet::new()),
         changes,
@@ -593,12 +596,53 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
             "origin": target.as_ref().map(|item| &item.origin),
             "config": config,
             "desktop": crate::desktop::snapshot(&state.app),
-            "pluginCenter": plugin_snapshot
+            "pluginCenter": plugin_snapshot,
+            "license": state.license.status()
         }))
         .into_response();
     }
+    if path == "/_desktop/license" && request.method() == "GET" {
+        return axum::Json(state.license.status()).into_response();
+    }
     if request.method() != "POST" {
         return error(StatusCode::METHOD_NOT_ALLOWED, "请求方式不支持");
+    }
+    if path == "/_desktop/license/sync" {
+        let bytes = match axum::body::to_bytes(request.into_body(), 65536).await {
+            Ok(bytes) => bytes,
+            Err(_) => return error(StatusCode::BAD_REQUEST, "授权令牌请求体无效"),
+        };
+        let value: serde_json::Value = match serde_json::from_slice(&bytes) {
+            Ok(value) => value,
+            Err(_) => return error(StatusCode::BAD_REQUEST, "授权令牌 JSON 格式无效"),
+        };
+        let token = value.get("token").and_then(|v| v.as_str()).unwrap_or("");
+        let public_key = value.get("publicKey").and_then(|v| v.as_str());
+        let source = value.get("source").and_then(|v| v.as_str());
+        match state.license.sync_token(token, public_key, source) {
+            Ok((_, status)) => {
+                if let Some(local) = state.local_upstream.read().await.clone() {
+                    state
+                        .license
+                        .push_to_local_engine(&state.client, &local.origin, &local.token)
+                        .await;
+                }
+                return axum::Json(status).into_response();
+            }
+            Err(message) => return error(StatusCode::BAD_REQUEST, &message),
+        }
+    }
+    if path == "/_desktop/license/clear" {
+        if let Err(message) = state.license.clear() {
+            return error(StatusCode::INTERNAL_SERVER_ERROR, &message);
+        }
+        if let Some(local) = state.local_upstream.read().await.clone() {
+            state
+                .license
+                .clear_local_engine(&state.client, &local.origin, &local.token)
+                .await;
+        }
+        return axum::Json(state.license.status()).into_response();
     }
     if path == "/_desktop/preferences" {
         let bytes = match axum::body::to_bytes(request.into_body(), 16384).await {
@@ -1078,7 +1122,17 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
         };
         let sources = release_origins(&*state.config.read().await, Some(&target));
         *state.target.write().await = Some(target);
+        let push_local = next_local_upstream.clone();
         *state.local_upstream.write().await = next_local_upstream;
+        if let Some(local) = push_local {
+            let sync_state = state.clone();
+            tauri::async_runtime::spawn(async move {
+                sync_state
+                    .license
+                    .push_to_local_engine(&sync_state.client, &local.origin, &local.token)
+                    .await;
+            });
+        }
         if !local_accelerate_active {
             // 关闭本机直连加速后及时停掉本机引擎，释放内存与端口资源。
             if let Some(mut old_engine) = state.local_engine.lock().await.take() {

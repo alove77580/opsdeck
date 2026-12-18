@@ -201,6 +201,9 @@ func (a *App) aiQuestion(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "请确认提问内容，UTF-8 内容最多 48 KiB")
 		return
 	}
+	if !a.consumeAIQuota(w, u) {
+		return
+	}
 	task, err := a.aiTask(u, in.TaskID)
 	if err != nil {
 		fail(w, 400, err.Error())

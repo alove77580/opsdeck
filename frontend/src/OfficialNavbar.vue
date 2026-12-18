@@ -44,7 +44,7 @@ function goHome(tab: 'home' | 'plugins' = 'home', anchor?: string) {
   navigateOfficial('home', { homeTab: tab, anchor })
 }
 
-function goPage(target: 'console' | 'admin') {
+function goPage(target: 'pricing' | 'console' | 'admin') {
   mobileMenuOpen.value = false
   accountMenuOpen.value = false
   navigateOfficial(target)
@@ -92,6 +92,11 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
           <span>{{ t.nav.plugins }}</span>
           <em v-if="officialPluginsCount" class="yd-nav-count">{{ officialPluginsCount }}</em>
         </button>
+        <a
+          href="/pricing"
+          :class="{ active: officialRoute === 'pricing' }"
+          @click.prevent="goPage('pricing')"
+        >{{ t.nav.langShort === 'EN' ? '定价' : 'Pricing' }}</a>
       </div>
 
       <span class="yd-nav-divider" aria-hidden="true"></span>
@@ -240,6 +245,7 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
         <span>{{ t.nav.plugins }}</span>
         <em v-if="officialPluginsCount" class="yd-nav-count">{{ officialPluginsCount }}</em>
       </button>
+      <a href="/pricing" :class="{ active: officialRoute === 'pricing' }" @click.prevent="goPage('pricing')">{{ t.nav.langShort === 'EN' ? '定价' : 'Pricing' }}</a>
       <a :href="officialGithubMeta.url" target="_blank" rel="noopener noreferrer">
         <Icon name="github" :size="14" />
         <span>GitHub{{ starText ? ` ★ ${starText}` : '' }}</span>
