@@ -42,6 +42,11 @@ impl LocalEngine {
             .env("AUTOSHIP_DATA_DIR", &engine_data_dir)
             .env("AUTOSHIP_EXIT_ON_STDIN_EOF", "1")
             .env("AUTOSHIP_LOCAL_TOKEN", &token)
+            .env(
+                "AUTOSHIP_LICENSE_PUBLIC_KEY_FILE",
+                data_dir.join("license-issuer.pem"),
+            )
+            .env_remove("AUTOSHIP_LICENSE_PUBLIC_KEY")
             .env_remove("AUTOSHIP_ADMIN_PASSWORD")
             .env_remove("AUTOSHIP_ADMIN_PASSWORD_FILE")
             .stdin(Stdio::piped())
@@ -54,9 +59,9 @@ impl LocalEngine {
             command.creation_flags(0x08000000);
         }
 
-        let mut child = command.spawn().map_err(|err| {
-            format!("无法启动本机引擎（{}）：{}", binary.display(), err)
-        })?;
+        let mut child = command
+            .spawn()
+            .map_err(|err| format!("无法启动本机引擎（{}）：{}", binary.display(), err))?;
         let stdin = child.stdin.take();
         let Some(stdout) = child.stdout.take() else {
             let _ = child.kill();
@@ -74,7 +79,8 @@ impl LocalEngine {
                 match reader.read_line(&mut line) {
                     Ok(0) => {
                         if !sent {
-                            let _ = tx.send(Err("本机引擎启动后提前退出，请检查端口或数据目录".into()));
+                            let _ =
+                                tx.send(Err("本机引擎启动后提前退出，请检查端口或数据目录".into()));
                         }
                         break;
                     }
@@ -172,7 +178,11 @@ pub fn generate_local_token() -> Result<String, String> {
 pub fn parse_ready_origin(line: &str) -> Option<String> {
     let rest = line.trim().strip_prefix(READY_PREFIX)?.trim();
     let url = Url::parse(rest).ok()?;
-    if url.scheme() != "http" || url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
+    if url.scheme() != "http"
+        || url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
         return None;
     }
     let host = url.host_str()?;

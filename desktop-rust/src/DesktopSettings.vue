@@ -1278,7 +1278,7 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 12px;
 }
-:global(:root[data-rust-theme=dark]) .relay-panel {
+:global(:root[data-rust-theme=dark] .relay-panel) {
   --rl-bg: rgba(255, 255, 255, 0.035);
   --rl-card-bg: rgba(255, 255, 255, 0.03);
   --rl-drawer-bg: rgba(0, 0, 0, 0.2);

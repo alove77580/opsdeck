@@ -79,18 +79,20 @@ type CaptchaConfig struct {
 
 // UserSubscription 记录云端模式或商业化账号的订阅套餐、额度与权益。
 type UserSubscription struct {
-	UserID          string    `json:"userId"`                    // 对应账号编号
-	Email           string    `json:"email,omitempty"`           // 绑定邮箱快照
-	Plan            string    `json:"plan"`                      // 套餐等级：free / pro / team / enterprise
-	ExpiresAt       *time.Time `json:"expiresAt,omitempty"`      // 订阅到期时间，免费版或永久授权可为空
-	MaxServers      int       `json:"maxServers"`                // 服务器上限（0 或负数表示不限）
-	MaxDevices      int       `json:"maxDevices"`                // 设备上限（0 或负数表示不限）
-	AIQuotaMonthly  int       `json:"aiQuotaMonthly"`            // 每月 AI 额度（0 或负数表示不限）
-	AIUsedThisMonth int       `json:"aiUsedThisMonth,omitempty"` // 本月已用 AI 次数
-	AIUsageMonth    string    `json:"aiUsageMonth,omitempty"`    // 已统计月份 YYYY-MM
-	Entitlements    []string  `json:"entitlements,omitempty"`    // 已开通权益列表
-	Disabled        bool      `json:"disabled,omitempty"`        // 订阅/账号禁用状态
-	UpdatedAt       time.Time `json:"updatedAt,omitempty"`       // 最近更新时间
+	UserID                 string     `json:"userId"`                           // 对应账号编号
+	Email                  string     `json:"email,omitempty"`                  // 绑定邮箱快照
+	Plan                   string     `json:"plan"`                             // 套餐等级：free / pro / team / enterprise
+	ExpiresAt              *time.Time `json:"expiresAt,omitempty"`              // 订阅到期时间，免费版或永久授权可为空
+	BillingPriceCents      int        `json:"billingPriceCents,omitempty"`       // 合并后的计费基准价值，单位分，用于跨套餐价值折算
+	BillingDurationSeconds int64      `json:"billingDurationSeconds,omitempty"` // 价格对应的有效秒数，续期后按剩余价值合并计费基准
+	MaxServers             int        `json:"maxServers"`                       // 服务器上限（0 或负数表示不限）
+	MaxDevices             int        `json:"maxDevices"`                       // 设备上限（0 或负数表示不限）
+	AIQuotaMonthly         int        `json:"aiQuotaMonthly"`                   // 每月 AI 额度（0 或负数表示不限）
+	AIUsedThisMonth        int        `json:"aiUsedThisMonth,omitempty"`        // 本月已用 AI 次数
+	AIUsageMonth           string     `json:"aiUsageMonth,omitempty"`           // 已统计月份 YYYY-MM
+	Entitlements           []string   `json:"entitlements,omitempty"`           // 已开通权益列表
+	Disabled               bool       `json:"disabled,omitempty"`               // 订阅/账号禁用状态
+	UpdatedAt              time.Time  `json:"updatedAt,omitempty"`              // 最近更新时间
 }
 
 // RedeemCode 记录商业管理后台批量生成的套餐兑换码。

@@ -349,6 +349,9 @@ impl DynamicPlugins {
         }
     }
     pub async fn action(&self, act: &str, id: &str, value: &Value) -> Result<(), String> {
+        if matches!(act, "install" | "enable" | "open" | "background" | "update") {
+            crate::gateway::require_plugin_entitlement(&self.app).await?;
+        }
         if act == "refresh" {
             // 通道已持久化切换，刷新结果（含空通道提示）通过 snapshot().marketError 同步给前端。
             let _ = self.refresh().await;
@@ -639,6 +642,7 @@ impl DynamicPlugins {
         window_id: &'a str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
         Box::pin(async move {
+            crate::gateway::require_plugin_entitlement(&self.app).await?;
             let (release, epoch) = {
                 let s = self.state.lock().await;
                 let p = s
@@ -887,6 +891,7 @@ async fn host_call(server: &WindowServer, body: &Value) -> Result<Value, String>
     let method = body["method"].as_str().unwrap_or("");
     let value = &body["value"];
     let permission = method.split('.').next().unwrap_or("");
+    crate::gateway::require_plugin_entitlement(&runtime.app).await?;
     let required = if permission == "window" {
         "windows"
     } else {

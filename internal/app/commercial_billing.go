@@ -14,6 +14,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -363,6 +364,16 @@ func (a *App) publicPricingHTTP(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// licensePublicKeyHTTP 公开发行方验签公钥，客户端通过固定 HTTPS 地址建立信任。
+func (a *App) licensePublicKeyHTTP(w http.ResponseWriter, r *http.Request) {
+	_, _, publicKey, err := a.ensureLicenseKeys()
+	if err != nil {
+		fail(w, 500, "读取授权公钥失败")
+		return
+	}
+	writeJSON(w, 200, map[string]string{"publicKey": publicKey})
+}
+
 func (a *App) adminCommercialGetPricingHTTP(w http.ResponseWriter, r *http.Request) {
 	if _, ok := a.requireCommercialAdmin(w, r); !ok {
 		return
@@ -633,6 +644,11 @@ func (a *App) accountCreateOrderHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := a.now()
+	current := a.effectiveSubscriptionLocked(u, now)
+	if current.Plan != "free" && planRank(current.Plan) > planRank(planCode) && (current.ExpiresAt == nil || current.ExpiresAt.After(now)) {
+		fail(w, 400, "当前高阶套餐尚未到期，请到期后再购买低阶套餐")
+		return
+	}
 	orderNo := fmt.Sprintf("OPSD%s%s", now.UTC().Format("20060102150405"), strings.ToUpper(newID()[:6]))
 	order := PaymentOrder{
 		OrderNo:      orderNo,
@@ -748,35 +764,69 @@ func (a *App) applyPaidOrderLocked(orderIdx int, tradeNo string, now time.Time) 
 	current := a.effectiveSubscriptionLocked(targetUser, now)
 	targetPlan := spec.Code
 	targetSpec := spec
-	if planRank(current.Plan) > planRank(spec.Code) && current.ExpiresAt != nil && current.ExpiresAt.After(now) {
+	priceCents, priceDays := order.AmountCents, order.DurationDays
+	if priceCents <= 0 || priceDays <= 0 || priceDays > 3650 {
+		return errors.New("订单金额或时长无效")
+	}
+	baseTime := now
+	added := time.Duration(priceDays) * 24 * time.Hour
+	active := current.Plan != "free" && (current.ExpiresAt == nil || current.ExpiresAt.After(now))
+	currentCents, currentSeconds := current.BillingPriceCents, current.BillingDurationSeconds
+	if active && (currentCents <= 0 || currentSeconds <= 0) {
+		// 旧订阅缺少成交单价时，使用该套餐月价迁移，不能把低阶剩余天数原样升级。
+		if pricing, ok := a.effectivePricingForLocked(current.Plan); ok {
+			currentCents, currentSeconds = pricing.MonthlyPriceCents, 30*24*3600
+		}
+	}
+	if active && planRank(current.Plan) > planRank(spec.Code) {
 		targetPlan = current.Plan
 		if curSpec, ok := a.effectivePlanSpecLocked(current.Plan); ok {
 			targetSpec = curSpec
 		}
+		if currentCents <= 0 || currentSeconds <= 0 {
+			return errors.New("当前高阶套餐未配置可折算价格，请联系管理员处理订单")
+		}
+		// 处理先下低阶订单、后升级再到账的竞态：按实付价值折算高阶时长。
+		added = time.Duration(float64(time.Second) * float64(order.AmountCents) * float64(currentSeconds) / float64(currentCents))
+	} else if active && current.Plan != spec.Code && current.ExpiresAt != nil && currentCents > 0 && currentSeconds > 0 {
+		// 升级保留旧套餐剩余价值，按新订单成交单价折算，而非保留全部旧天数。
+		remaining := current.ExpiresAt.Sub(now)
+		added += time.Duration(float64(remaining) * float64(currentCents) / float64(currentSeconds) * float64(priceDays*24*3600) / float64(priceCents))
 	}
-	baseTime := now
-	if current.ExpiresAt != nil && current.ExpiresAt.After(now) && current.Plan != "free" {
+	if active && targetPlan == current.Plan && current.ExpiresAt != nil {
 		baseTime = *current.ExpiresAt
 	}
-	newExp := baseTime.Add(time.Duration(order.DurationDays) * 24 * time.Hour)
+	newExp := baseTime.Add(added)
+	billingCents := order.AmountCents
+	if active && current.ExpiresAt != nil && currentCents > 0 && currentSeconds > 0 {
+		// 合并剩余价值与本次实付，避免切换月付/年付后按最后一单高价重估全部存量时长。
+		billingCents += int(math.Floor(current.ExpiresAt.Sub(now).Seconds() * float64(currentCents) / float64(currentSeconds)))
+	}
+	var expiresAt *time.Time = &newExp
+	if active && targetPlan == current.Plan && current.ExpiresAt == nil {
+		// 永久套餐保持永久，不能被普通支付订单改成限时授权。
+		expiresAt = nil
+	}
 	paidAt := now
 	a.store.state.PaymentOrders[orderIdx].Status = "paid"
 	a.store.state.PaymentOrders[orderIdx].TradeNo = tradeNo
 	a.store.state.PaymentOrders[orderIdx].PaidAt = &paidAt
 
 	a.store.state.Subscriptions[targetUser.ID] = UserSubscription{
-		UserID:          targetUser.ID,
-		Email:           targetUser.Email,
-		Plan:            targetPlan,
-		ExpiresAt:       &newExp,
-		MaxServers:      targetSpec.MaxServers,
-		MaxDevices:      targetSpec.MaxDevices,
-		AIQuotaMonthly:  targetSpec.AIQuotaMonthly,
-		AIUsedThisMonth: current.AIUsedThisMonth,
-		AIUsageMonth:    current.AIUsageMonth,
-		Entitlements:    targetSpec.Entitlements,
-		Disabled:        targetUser.Disabled,
-		UpdatedAt:       now,
+		UserID:                 targetUser.ID,
+		Email:                  targetUser.Email,
+		Plan:                   targetPlan,
+		ExpiresAt:              expiresAt,
+		BillingPriceCents:      billingCents,
+		BillingDurationSeconds: int64(newExp.Sub(now).Seconds()),
+		MaxServers:             targetSpec.MaxServers,
+		MaxDevices:             targetSpec.MaxDevices,
+		AIQuotaMonthly:         targetSpec.AIQuotaMonthly,
+		AIUsedThisMonth:        current.AIUsedThisMonth,
+		AIUsageMonth:           current.AIUsageMonth,
+		Entitlements:           targetSpec.Entitlements,
+		Disabled:               targetUser.Disabled,
+		UpdatedAt:              now,
 	}
 	if err := a.store.saveLocked(); err != nil {
 		a.store.state.PaymentOrders[orderIdx] = prevOrder
@@ -908,23 +958,36 @@ type LicenseStatusView struct {
 }
 
 func (a *App) verifyWithInstalledKey(token, pubPEM string) (LicensePayload, string, error) {
-	pubPEM = strings.TrimSpace(pubPEM)
-	if pubPEM == "" {
+	trustedPEM := strings.TrimSpace(os.Getenv("AUTOSHIP_LICENSE_PUBLIC_KEY"))
+	if keyFile := strings.TrimSpace(os.Getenv("AUTOSHIP_LICENSE_PUBLIC_KEY_FILE")); keyFile != "" {
+		raw, err := os.ReadFile(keyFile)
+		if err != nil {
+			return LicensePayload{}, "", errors.New("尚未配置可信授权公钥，请先连接授权发行方")
+		}
+		trustedPEM = strings.TrimSpace(string(raw))
+	}
+	if trustedPEM == "" {
 		_, _, localPEM, err := a.ensureLicenseKeys()
 		if err != nil {
 			return LicensePayload{}, "", errors.New("缺少用于验签的 Ed25519 公钥")
 		}
-		pubPEM = localPEM
+		trustedPEM = localPEM
 	}
-	pub, err := parseEd25519PublicKeyPEM(pubPEM)
+	pub, err := parseEd25519PublicKeyPEM(trustedPEM)
 	if err != nil {
 		return LicensePayload{}, "", err
+	}
+	if strings.TrimSpace(pubPEM) != "" {
+		provided, err := parseEd25519PublicKeyPEM(pubPEM)
+		if err != nil || subtle.ConstantTimeCompare(provided, pub) != 1 {
+			return LicensePayload{}, "", errors.New("授权公钥不属于可信发行方")
+		}
 	}
 	payload, err := verifyLicenseToken(pub, strings.TrimSpace(token))
 	if err != nil {
 		return LicensePayload{}, "", err
 	}
-	return payload, pubPEM, nil
+	return payload, trustedPEM, nil
 }
 
 // evaluateInstalledLicenseLocked 实时验签并评估当前保存的本机/离线授权令牌状态。
@@ -1036,13 +1099,13 @@ func (a *App) licenseActivateHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	src := strings.TrimSpace(in.Source)
-	if src == "" {
-		if payload.Offline {
-			src = "offline"
-		} else {
-			src = "cloud"
-		}
+	src := "cloud"
+	if payload.Offline {
+		src = "offline"
+	}
+	if supplied := strings.TrimSpace(in.Source); supplied != "" && supplied != src {
+		fail(w, 400, "授权类型与签名载荷不一致")
+		return
 	}
 
 	a.store.mu.Lock()

@@ -1,6 +1,9 @@
 // 作者：Lethe；创建日期：2026-12-18。
 // 桌面端 Ed25519 商业授权令牌校验、本地持久化、离线宽限期判断与本机 Sidecar 引擎同步。
-use base64::{engine::general_purpose::{STANDARD as BASE64, URL_SAFE_NO_PAD as BASE64URL}, Engine as _};
+use base64::{
+    engine::general_purpose::{STANDARD as BASE64, URL_SAFE_NO_PAD as BASE64URL},
+    Engine as _,
+};
 use ring::signature::{UnparsedPublicKey, ED25519};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -120,8 +123,11 @@ fn extract_ed25519_raw_public_key(pem_text: &str) -> Result<Vec<u8>, String> {
     let spki = BASE64
         .decode(body)
         .map_err(|_| "Ed25519 公钥 PEM 解码失败".to_owned())?;
-    if spki.len() < 32 {
-        return Err("Ed25519 公钥长度无效".into());
+    const PREFIX: [u8; 12] = [
+        0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+    ];
+    if spki.len() != 44 || !spki.starts_with(&PREFIX) {
+        return Err("Ed25519 公钥格式无效".into());
     }
     Ok(spki[spki.len() - 32..].to_vec())
 }
@@ -155,7 +161,12 @@ pub fn verify_ops1_token(token: &str, public_key_pem: &str) -> Result<LicensePay
         .map_err(|_| "授权令牌载荷 JSON 解析失败".to_owned())
 }
 
-pub fn evaluate_token(token: &str, public_key_pem: &str, source: &str, current_unix: i64) -> LicenseStatus {
+pub fn evaluate_token(
+    token: &str,
+    public_key_pem: &str,
+    source: &str,
+    current_unix: i64,
+) -> LicenseStatus {
     match verify_ops1_token(token, public_key_pem) {
         Ok(payload) => {
             let mut active = true;
@@ -218,53 +229,122 @@ pub fn evaluate_token(token: &str, public_key_pem: &str, source: &str, current_u
 
 pub struct LicenseManager {
     path: PathBuf,
-    stored: RwLock<Option<StoredLicense>>,
+    issuer_path: PathBuf,
+    stored: RwLock<(Option<StoredLicense>, Option<StoredLicense>)>,
 }
 
 impl LicenseManager {
     pub fn load(data_dir: &Path) -> Self {
         let path = data_dir.join("license_state.json");
-        let stored = std::fs::read(&path)
+        let legacy: Option<StoredLicense> = std::fs::read(&path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<StoredLicense>(&bytes).ok());
+        let read_slot = |name: &str| {
+            std::fs::read(data_dir.join(name))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<StoredLicense>(&bytes).ok())
+        };
+        let mut cloud = read_slot("cloud_license_state.json");
+        let mut offline = read_slot("offline_license_state.json");
+        if let Some(old) = legacy {
+            // 老文件只迁移数据，仍须通过独立可信公钥复验，不能从老令牌建立信任。
+            if verify_ops1_token(&old.token, &old.public_key).is_ok_and(|p| p.offline) {
+                if offline.is_none() {
+                    offline = Some(old);
+                }
+            } else if cloud.is_none() {
+                cloud = Some(old);
+            }
+        }
         Self {
             path,
-            stored: RwLock::new(stored),
+            issuer_path: data_dir.join("license-issuer.pem"),
+            stored: RwLock::new((cloud, offline)),
+        }
+    }
+
+    /// 可信公钥仅来自编译期配置或 Rust 网关通过发行方 HTTPS 获取的独立文件。
+    pub fn trusted_key(&self) -> Result<String, String> {
+        if let Some(pem) = option_env!("OPSDECK_LICENSE_PUBLIC_KEY") {
+            extract_ed25519_raw_public_key(pem)?;
+            return Ok(pem.to_owned());
+        }
+        let pem = std::fs::read_to_string(&self.issuer_path)
+            .map_err(|_| "尚未建立发行方信任，请先联网同步一次授权".to_owned())?;
+        extract_ed25519_raw_public_key(&pem)?;
+        Ok(pem)
+    }
+
+    /// 只能由固定发行方 HTTPS 响应调用，严禁将网页传入的公钥交给此方法。
+    pub fn trust_issuer_key(&self, pem: &str) -> Result<(), String> {
+        let raw = extract_ed25519_raw_public_key(pem)?;
+        if let Some(pinned) = option_env!("OPSDECK_LICENSE_PUBLIC_KEY") {
+            if raw != extract_ed25519_raw_public_key(pinned)? {
+                return Err("发行方公钥与内置公钥不一致".into());
+            }
+        }
+        let _guard = self
+            .stored
+            .write()
+            .map_err(|_| "授权状态暂不可用".to_owned())?;
+        let tmp = self.issuer_path.with_extension("tmp");
+        std::fs::write(&tmp, pem)
+            .and_then(|_| std::fs::rename(tmp, &self.issuer_path))
+            .map_err(|_| "保存可信发行方公钥失败".into())
+    }
+
+    fn evaluate_stored(&self, item: &StoredLicense) -> LicenseStatus {
+        match self.trusted_key() {
+            Ok(key) => evaluate_token(&item.token, &key, &item.source, now_unix()),
+            Err(err) => LicenseStatus {
+                status: "invalid".into(),
+                error: Some(err),
+                ..LicenseStatus::none()
+            },
         }
     }
 
     pub fn stored(&self) -> Option<StoredLicense> {
-        self.stored.read().ok().and_then(|g| g.clone())
+        let guard = self.stored.read().ok()?;
+        // 有效企业离线授权优先；云端刷新只更新自己的槽位。
+        guard
+            .1
+            .as_ref()
+            .filter(|item| self.evaluate_stored(item).active)
+            .cloned()
+            .or_else(|| guard.0.clone())
+            .or_else(|| guard.1.clone())
     }
 
     pub fn status(&self) -> LicenseStatus {
         let Some(item) = self.stored() else {
             return LicenseStatus::none();
         };
-        evaluate_token(&item.token, &item.public_key, &item.source, now_unix())
+        self.evaluate_stored(&item)
     }
 
-    /// 验签并持久化授权令牌；若公钥未传则尝试复用上次保存的公钥。
+    /// 使用可信公钥验签并分开保存云端与离线授权，传入公钥仅用于一致性检查。
     pub fn sync_token(
         &self,
         token: &str,
         public_key: Option<&str>,
         source: Option<&str>,
     ) -> Result<(StoredLicense, LicenseStatus), String> {
-        let existing_key = self
-            .stored()
-            .map(|s| s.public_key)
-            .unwrap_or_default();
-        let pub_pem = public_key
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .unwrap_or(existing_key);
-        if pub_pem.is_empty() {
-            return Err("请提供用于验签的 Ed25519 公钥".into());
+        let pub_pem = self.trusted_key()?;
+        self.trust_issuer_key(&pub_pem)?;
+        if let Some(provided) = public_key.filter(|s| !s.trim().is_empty()) {
+            if extract_ed25519_raw_public_key(provided)?
+                != extract_ed25519_raw_public_key(&pub_pem)?
+            {
+                return Err("授权公钥不属于可信发行方".into());
+            }
         }
         let now = now_unix();
-        let src = source.unwrap_or("").trim();
+        let payload = verify_ops1_token(token, &pub_pem)?;
+        let src = if payload.offline { "offline" } else { "cloud" };
+        if source.is_some_and(|s| !s.is_empty() && s != src) {
+            return Err("授权类型与签名载荷不一致".into());
+        }
         let status = evaluate_token(token, &pub_pem, src, now);
         if status.status == "invalid" {
             return Err(status.error.unwrap_or_else(|| "授权令牌校验失败".into()));
@@ -278,26 +358,85 @@ impl LicenseManager {
             source: status.source.clone(),
             updated_at: now,
         };
-        let encoded = serde_json::to_vec_pretty(&next)
-            .map_err(|_| "编码授权状态失败".to_owned())?;
-        let tmp = self.path.with_extension("tmp");
+        let encoded =
+            serde_json::to_vec_pretty(&next).map_err(|_| "编码授权状态失败".to_owned())?;
+        let path = self.path.with_file_name(if payload.offline {
+            "offline_license_state.json"
+        } else {
+            "cloud_license_state.json"
+        });
+        let tmp = path.with_extension("tmp");
+        let mut guard = self
+            .stored
+            .write()
+            .map_err(|_| "授权状态暂不可用".to_owned())?;
         std::fs::write(&tmp, encoded)
-            .and_then(|_| std::fs::rename(&tmp, &self.path))
+            .and_then(|_| std::fs::rename(&tmp, &path))
             .map_err(|_| "保存本机授权文件失败".to_owned())?;
-        if let Ok(mut guard) = self.stored.write() {
-            *guard = Some(next.clone());
+        if payload.offline {
+            guard.1 = Some(next);
+        } else {
+            guard.0 = Some(next);
         }
-        Ok((next, status))
+        drop(guard);
+        let effective = self.stored().ok_or("授权状态暂不可用")?;
+        Ok((effective, self.status()))
     }
 
     pub fn clear(&self) -> Result<(), String> {
-        if self.path.exists() {
-            std::fs::remove_file(&self.path).map_err(|_| "清除本机授权文件失败".to_owned())?;
+        let mut guard = self
+            .stored
+            .write()
+            .map_err(|_| "授权状态暂不可用".to_owned())?;
+        for path in [
+            self.path.clone(),
+            self.path.with_file_name("cloud_license_state.json"),
+            self.path.with_file_name("offline_license_state.json"),
+        ] {
+            if path.exists() {
+                std::fs::remove_file(path).map_err(|_| "清除本机授权文件失败".to_owned())?;
+            }
         }
-        if let Ok(mut guard) = self.stored.write() {
-            *guard = None;
-        }
+        *guard = (None, None);
         Ok(())
+    }
+
+    /// 退出账号只清理云端授权，保留企业离线激活状态。
+    pub fn clear_cloud(&self) -> Result<(), String> {
+        let mut guard = self
+            .stored
+            .write()
+            .map_err(|_| "授权状态暂不可用".to_owned())?;
+        let path = self.path.with_file_name("cloud_license_state.json");
+        // 旧离线存档尚未写入独立槽时，先落盘，避免删除旧文件后重启丢失授权。
+        let offline_path = self.path.with_file_name("offline_license_state.json");
+        if !offline_path.exists() {
+            if let Some(offline) = guard.1.as_ref() {
+                let encoded = serde_json::to_vec_pretty(offline)
+                    .map_err(|_| "编码离线授权失败".to_owned())?;
+                let tmp = offline_path.with_extension("tmp");
+                std::fs::write(&tmp, encoded)
+                    .and_then(|_| std::fs::rename(tmp, &offline_path))
+                    .map_err(|_| "迁移离线授权失败".to_owned())?;
+            }
+        }
+        if path.exists() {
+            std::fs::remove_file(path).map_err(|_| "清除云端授权失败".to_owned())?;
+        }
+        if self.path.exists() {
+            std::fs::remove_file(&self.path).map_err(|_| "清除旧授权文件失败".to_owned())?;
+        }
+        guard.0 = None;
+        Ok(())
+    }
+
+    pub fn require_entitlement(&self, entitlement: &str) -> Result<(), String> {
+        let status = self.status();
+        if status.active && status.entitlements.iter().any(|e| e == entitlement) {
+            Ok(())
+        } else {
+            Err("当前授权未包含官方插件权益，请升级套餐或导入有效企业授权".into())
+        }
     }
 
     /// 将当前已保存的授权令牌推送给本机 Go Sidecar 引擎，使离线及本机直连加速模式同步生效。
@@ -306,10 +445,13 @@ impl LicenseManager {
         client: &reqwest::Client,
         local_origin: &str,
         local_token: &str,
-    ) {
-        let url = format!("{}/api/license/activate", local_origin.trim_end_matches('/'));
+    ) -> Result<(), String> {
+        let url = format!(
+            "{}/api/license/activate",
+            local_origin.trim_end_matches('/')
+        );
         if let Some(item) = self.stored() {
-            let _ = client
+            let response = client
                 .post(&url)
                 .header("X-AutoShip-Local-Token", local_token)
                 .header("X-AutoShip-Request", "1")
@@ -319,8 +461,13 @@ impl LicenseManager {
                     "source": item.source,
                 }))
                 .send()
-                .await;
+                .await
+                .map_err(|_| "同步本机引擎授权失败".to_owned())?;
+            if !response.status().is_success() {
+                return Err("本机引擎拒绝授权，请检查可信公钥配置".into());
+            }
         }
+        Ok(())
     }
 
     pub async fn clear_local_engine(
@@ -329,7 +476,10 @@ impl LicenseManager {
         local_origin: &str,
         local_token: &str,
     ) {
-        let url = format!("{}/api/license/activate", local_origin.trim_end_matches('/'));
+        let url = format!(
+            "{}/api/license/activate",
+            local_origin.trim_end_matches('/')
+        );
         let _ = client
             .delete(&url)
             .header("X-AutoShip-Local-Token", local_token)
@@ -349,7 +499,9 @@ mod tests {
 
     fn make_spki_pem(raw_pub: &[u8]) -> String {
         // 标准 Ed25519 SubjectPublicKeyInfo DER 前缀（12 字节）
-        let mut der = vec![0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00];
+        let mut der = vec![
+            0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+        ];
         der.extend_from_slice(raw_pub);
         format!(
             "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----",
@@ -361,7 +513,12 @@ mod tests {
         let raw = serde_json::to_vec(payload).unwrap();
         let encoded = BASE64URL.encode(raw);
         let sig = kp.sign(encoded.as_bytes());
-        format!("{}{}.{}", LICENSE_PREFIX, encoded, BASE64URL.encode(sig.as_ref()))
+        format!(
+            "{}{}.{}",
+            LICENSE_PREFIX,
+            encoded,
+            BASE64URL.encode(sig.as_ref())
+        )
     }
 
     #[test]

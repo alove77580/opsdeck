@@ -140,7 +140,6 @@ const licenseStatus = ref<any>(null)
 const latestLicenseToken = ref('')
 const latestPublicKey = ref('')
 const offlineTokenInput = ref('')
-const offlinePubKeyInput = ref('')
 const showOfflineImport = ref(false)
 const licenseBusy = ref(false)
 
@@ -190,7 +189,6 @@ async function importOfflineLicense() {
       headers: { 'Content-Type': 'application/json', 'X-AutoShip-Request': '1' },
       body: JSON.stringify({
         token,
-        publicKey: offlinePubKeyInput.value.trim() || latestPublicKey.value || undefined,
         source: 'offline',
       }),
     })
@@ -570,7 +568,7 @@ watch(() => props.open, (v) => {
               </div>
               <form v-if="showOfflineImport" style="display:flex;flex-direction:column;gap:8px;margin-top:12px" @submit.prevent="importOfflineLicense">
                 <textarea v-model="offlineTokenInput" rows="3" placeholder="粘贴管理员签发的 OPS1. 开头企业离线授权令牌" style="width:100%;padding:10px;border-radius:10px;background:rgba(0,0,0,0.25);border:1px solid rgba(255,255,255,0.12);color:inherit;font-family:monospace;font-size:12px" required></textarea>
-                <textarea v-model="offlinePubKeyInput" rows="2" placeholder="可选：粘贴 Ed25519 公钥 PEM（留空自动复用当前云端公钥）" style="width:100%;padding:10px;border-radius:10px;background:rgba(0,0,0,0.25);border:1px solid rgba(255,255,255,0.12);color:inherit;font-family:monospace;font-size:12px"></textarea>
+                <p>授权将使用可信发行方公钥校验。首次导入前请联网同步一次授权。</p>
                 <div style="display:flex;justify-content:flex-end">
                   <button type="submit" class="console-primary" :disabled="licenseBusy || !offlineTokenInput.trim()">
                     {{ licenseBusy ? '验签激活中…' : '验签并激活离线授权' }}

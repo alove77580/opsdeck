@@ -101,7 +101,6 @@ const licenseStatus = ref<any>(null)
 const latestLicenseToken = ref('')
 const latestPublicKey = ref('')
 const offlineTokenInput = ref('')
-const offlinePubKeyInput = ref('')
 const showOfflineImport = ref(false)
 const licenseBusy = ref(false)
 
@@ -308,7 +307,6 @@ async function importOfflineLicense() {
   try {
     const payload = {
       token,
-      publicKey: offlinePubKeyInput.value.trim() || latestPublicKey.value || undefined,
       source: 'offline',
     }
     let res = await fetch('/_desktop/license/sync', {
@@ -819,7 +817,7 @@ watch(() => props.open, (v) => {
                 </div>
                 <form v-if="showOfflineImport" class="offline-form" @submit.prevent="importOfflineLicense">
                   <textarea v-model="offlineTokenInput" rows="3" placeholder="粘贴管理员签发的 OPS1. 开头企业离线授权令牌" required></textarea>
-                  <textarea v-model="offlinePubKeyInput" rows="2" placeholder="可选：粘贴 Ed25519 公钥 PEM（留空自动使用当前云端公钥）"></textarea>
+                  <p>仅接受本实例已信任的发行方签发的离线授权。</p>
                   <div class="offline-foot">
                     <button type="submit" class="console-primary" :disabled="licenseBusy || !offlineTokenInput.trim()">
                       {{ licenseBusy ? '验签激活中...' : '验签并激活离线授权' }}

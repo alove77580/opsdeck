@@ -345,6 +345,7 @@ struct Shared {
     local_upstream: RwLock<Option<LocalUpstream>>,
     local_engine: tokio::sync::Mutex<Option<crate::local_engine::LocalEngine>>,
     license: crate::client_license::LicenseManager,
+    license_operation: tokio::sync::Mutex<()>,
     active_local_tasks: RwLock<HashSet<String>>,
     pending_report_tasks: tokio::sync::Mutex<HashSet<String>>,
     changes: watch::Sender<u64>,
@@ -355,6 +356,21 @@ struct Shared {
 }
 
 impl Shared {
+    // 授权请求固定访问官方发行方，并复用当前中继的 TLS 与域名校验。
+    async fn issuer_get(&self, path: &str) -> reqwest::RequestBuilder {
+        let address = format!("{}{}", OFFICIAL_ENDPOINT.trim_end_matches('/'), path);
+        let (client, relay_port) = self.http_client_for(OFFICIAL_ENDPOINT).await;
+        let (url, host) = relay_port
+            .and_then(|port| crate::relay::rewrite_url_for_relay(&address, port))
+            .map(|(url, host)| (url, Some(host)))
+            .unwrap_or((address, None));
+        let request = client.get(url).timeout(Duration::from_secs(15));
+        match host {
+            Some(host) => request.header(header::HOST, host),
+            None => request,
+        }
+    }
+
     async fn http_client_for(&self, origin: &str) -> (reqwest::Client, Option<u16>) {
         if origin.trim_end_matches('/') == OFFICIAL_ENDPOINT.trim_end_matches('/') {
             if let Some((relay_client, port)) = self.relay.active_client_and_port().await {
@@ -399,6 +415,7 @@ pub async fn start(
         local_upstream: RwLock::new(None),
         local_engine: tokio::sync::Mutex::new(None),
         license,
+        license_operation: tokio::sync::Mutex::new(()),
         active_local_tasks: RwLock::new(HashSet::new()),
         pending_report_tasks: tokio::sync::Mutex::new(HashSet::new()),
         changes,
@@ -608,6 +625,8 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
         return error(StatusCode::METHOD_NOT_ALLOWED, "请求方式不支持");
     }
     if path == "/_desktop/license/sync" {
+        let _license_operation = state.license_operation.lock().await;
+        let session_cookie = business_cookie(request.headers());
         let bytes = match axum::body::to_bytes(request.into_body(), 65536).await {
             Ok(bytes) => bytes,
             Err(_) => return error(StatusCode::BAD_REQUEST, "授权令牌请求体无效"),
@@ -616,16 +635,91 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
             Ok(value) => value,
             Err(_) => return error(StatusCode::BAD_REQUEST, "授权令牌 JSON 格式无效"),
         };
-        let token = value.get("token").and_then(|v| v.as_str()).unwrap_or("");
-        let public_key = value.get("publicKey").and_then(|v| v.as_str());
-        let source = value.get("source").and_then(|v| v.as_str());
-        match state.license.sync_token(token, public_key, source) {
+        let source = value
+            .get("source")
+            .and_then(|v| v.as_str())
+            .unwrap_or("offline");
+        let mut trusted_response = serde_json::Value::Null;
+        if source == "cloud" {
+            if state.config.read().await.service_profile != "official" {
+                return axum::Json(state.license.status()).into_response();
+            }
+            let Some(session_cookie) = session_cookie else {
+                return error(StatusCode::UNAUTHORIZED, "请先登录官方云端账号");
+            };
+            // 云端令牌与公钥直接从固定发行方 HTTPS 获取，不采信网页提交的授权材料。
+            let response = state
+                .issuer_get("/api/account/subscription")
+                .await
+                .header(header::COOKIE, session_cookie)
+                .send()
+                .await;
+            trusted_response = match response {
+                Ok(response) if response.status().is_success() => {
+                    match response.json::<serde_json::Value>().await {
+                        Ok(data) => data,
+                        Err(_) => return error(StatusCode::BAD_GATEWAY, "发行方授权响应无效"),
+                    }
+                }
+                _ => return error(StatusCode::BAD_GATEWAY, "无法从发行方同步授权，请稍后重试"),
+            };
+            let key = trusted_response
+                .get("publicKey")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if let Err(message) = state.license.trust_issuer_key(key) {
+                return error(StatusCode::BAD_REQUEST, &message);
+            }
+        } else if source == "offline" {
+            if state.license.trusted_key().is_err() {
+                let response = state
+                    .issuer_get("/api/license/public-key")
+                    .await
+                    .send()
+                    .await;
+                let data = match response {
+                    Ok(response) if response.status().is_success() => {
+                        response.json::<serde_json::Value>().await.ok()
+                    }
+                    _ => None,
+                };
+                let result = data
+                    .as_ref()
+                    .and_then(|v| v.get("publicKey"))
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "首次导入前需联网获取可信发行方公钥".to_owned())
+                    .and_then(|key| state.license.trust_issuer_key(key));
+                if let Err(message) = result {
+                    return error(StatusCode::BAD_REQUEST, &message);
+                }
+            }
+        } else {
+            return error(StatusCode::BAD_REQUEST, "授权来源无效");
+        }
+        let material = if source == "cloud" {
+            &trusted_response
+        } else {
+            &value
+        };
+        let token = material
+            .get(if source == "cloud" {
+                "licenseToken"
+            } else {
+                "token"
+            })
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let public_key = material.get("publicKey").and_then(|v| v.as_str());
+        match state.license.sync_token(token, public_key, Some(source)) {
             Ok((_, status)) => {
                 if let Some(local) = state.local_upstream.read().await.clone() {
-                    state
+                    if let Err(message) = state
                         .license
                         .push_to_local_engine(&state.client, &local.origin, &local.token)
-                        .await;
+                        .await
+                    {
+                        return error(StatusCode::BAD_GATEWAY, &message);
+                    }
                 }
                 return axum::Json(status).into_response();
             }
@@ -633,6 +727,7 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
         }
     }
     if path == "/_desktop/license/clear" {
+        let _license_operation = state.license_operation.lock().await;
         if let Err(message) = state.license.clear() {
             return error(StatusCode::INTERNAL_SERVER_ERROR, &message);
         }
@@ -640,6 +735,23 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
             state
                 .license
                 .clear_local_engine(&state.client, &local.origin, &local.token)
+                .await;
+        }
+        return axum::Json(state.license.status()).into_response();
+    }
+    if path == "/_desktop/license/clear-cloud" {
+        let _license_operation = state.license_operation.lock().await;
+        if let Err(message) = state.license.clear_cloud() {
+            return error(StatusCode::INTERNAL_SERVER_ERROR, &message);
+        }
+        if let Some(local) = state.local_upstream.read().await.clone() {
+            state
+                .license
+                .clear_local_engine(&state.client, &local.origin, &local.token)
+                .await;
+            let _ = state
+                .license
+                .push_to_local_engine(&state.client, &local.origin, &local.token)
                 .await;
         }
         return axum::Json(state.license.status()).into_response();
@@ -864,7 +976,10 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
             let config = state.config.read().await.clone();
             let origins = release_origins(&config, target.as_ref());
             if origins.is_empty() {
-                return error(StatusCode::BAD_GATEWAY, "请在连接设置中配置远程更新服务地址");
+                return error(
+                    StatusCode::BAD_GATEWAY,
+                    "请在连接设置中配置远程更新服务地址",
+                );
             }
             let version_hint = value
                 .get("value")
@@ -888,12 +1003,11 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
             };
             if action == "update-start" {
                 let app = state.app.clone();
-                let opened = tokio::task::spawn_blocking(move || {
-                    crate::desktop::open_updater_window(&app)
-                })
-                .await
-                .map_err(|_| "无法打开独立更新窗口".to_owned())
-                .and_then(|res| res);
+                let opened =
+                    tokio::task::spawn_blocking(move || crate::desktop::open_updater_window(&app))
+                        .await
+                        .map_err(|_| "无法打开独立更新窗口".to_owned())
+                        .and_then(|res| res);
                 if let Err(msg) = opened {
                     crate::updater::cancel_download(&state.app);
                     return error(StatusCode::INTERNAL_SERVER_ERROR, &msg);
@@ -1017,7 +1131,9 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
                 .and_then(|port| crate::relay::rewrite_url_for_relay(&health_raw, port))
                 .map(|(u, h)| (u, Some(h)))
                 .unwrap_or((health_raw, None));
-            let mut health_req = probe_client.get(&health_url).timeout(Duration::from_millis(3000));
+            let mut health_req = probe_client
+                .get(&health_url)
+                .timeout(Duration::from_millis(3000));
             if let Some(ref h) = health_host {
                 health_req = health_req.header(header::HOST, h);
             }
@@ -1028,10 +1144,14 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
                         if value.get("status").and_then(|value| value.as_str()) == Some("ok") {
                             let page_raw = format!("{origin}/");
                             let (page_url, page_host) = probe_relay_port
-                                .and_then(|port| crate::relay::rewrite_url_for_relay(&page_raw, port))
+                                .and_then(|port| {
+                                    crate::relay::rewrite_url_for_relay(&page_raw, port)
+                                })
                                 .map(|(u, h)| (u, Some(h)))
                                 .unwrap_or((page_raw, None));
-                            let mut page_req = probe_client.get(&page_url).timeout(Duration::from_millis(3000));
+                            let mut page_req = probe_client
+                                .get(&page_url)
+                                .timeout(Duration::from_millis(3000));
                             if let Some(ref h) = page_host {
                                 page_req = page_req.header(header::HOST, h);
                             }
@@ -1127,7 +1247,8 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
         if let Some(local) = push_local {
             let sync_state = state.clone();
             tauri::async_runtime::spawn(async move {
-                sync_state
+                let _license_operation = sync_state.license_operation.lock().await;
+                let _ = sync_state
                     .license
                     .push_to_local_engine(&sync_state.client, &local.origin, &local.token)
                     .await;
@@ -1194,11 +1315,19 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
         };
     }
     let market_window = path.starts_with("/_desktop/window/market/");
-    let label = if market_window { "plugin-market" } else { "main" };
+    let label = if market_window {
+        "plugin-market"
+    } else {
+        "main"
+    };
     let Some(window) = state.app.get_webview_window(label) else {
         return error(StatusCode::SERVICE_UNAVAILABLE, "窗口尚未就绪");
     };
-    let window_path = if market_window { path.replace("/window/market/", "/window/") } else { path.clone() };
+    let window_path = if market_window {
+        path.replace("/window/market/", "/window/")
+    } else {
+        path.clone()
+    };
     let result = match window_path.as_str() {
         "/_desktop/window/minimize" => window.minimize(),
         "/_desktop/window/maximize" => {
@@ -1837,7 +1966,18 @@ fn is_blocked_redirect(status: StatusCode) -> bool {
 
 // 插件会话桥只支持已声明路径的 GET；会话绑定当前后端代次，不能由插件提供或导出。
 struct PluginSession(Arc<Shared>);
+/// 在原生插件入口检查权益，涵盖用户操作、自动启动和插件会话桥。
+pub async fn require_plugin_entitlement(app: &tauri::AppHandle) -> Result<(), String> {
+    let bridge = app
+        .try_state::<PluginSession>()
+        .ok_or("宿主会话尚未初始化")?;
+    if bridge.0.config.read().await.service_profile == "self_hosted" {
+        return Ok(());
+    }
+    bridge.0.license.require_entitlement("plugins.official")
+}
 pub async fn plugin_get(app: &tauri::AppHandle, path: &str) -> Result<serde_json::Value, String> {
+    require_plugin_entitlement(app).await?;
     if !path.starts_with("/api/")
         || path.contains(['\\', '#'])
         || path.contains("..")

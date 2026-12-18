@@ -537,6 +537,10 @@ function enforceServerSetup(navigating = false) {
 }
 // 清除整个账号工作区并关闭终端组件，避免下一位用户看到上一位用户的数据与权限。
 function clearAccount() {
+  lastLicenseSyncAt = 0
+  void fetch('/_desktop/license/clear-cloud', {
+    method: 'POST', headers: { 'X-AutoShip-Request': '1' },
+  }).catch(() => {})
   void window.opsdeckAssistant?.command('reset');
   memoryRequest.value = undefined
   clearNotices()
@@ -601,17 +605,19 @@ async function login() {
 let lastLicenseSyncAt = 0
 async function syncDesktopLicense(force = false) {
   if (!user.value) return
+  const generation = accountGeneration
   const now = Date.now()
   if (!force && lastLicenseSyncAt > 0 && now - lastLicenseSyncAt < 6 * 3600 * 1000) return
   try {
     const data = await api<{ licenseToken?: string; publicKey?: string }>('/api/account/subscription')
+    if (generation !== accountGeneration || !user.value) return
     if (data?.licenseToken && data?.publicKey) {
-      await fetch('/_desktop/license/sync', {
+      const response = await fetch('/_desktop/license/sync', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-AutoShip-Request': '1' },
         body: JSON.stringify({ token: data.licenseToken, publicKey: data.publicKey, source: 'cloud' }),
       })
-      lastLicenseSyncAt = Date.now()
+      if (response.ok && generation === accountGeneration) lastLicenseSyncAt = Date.now()
     }
   } catch { /* 离线或暂未开启云端订阅时静默保留本机已校验授权 */ }
 }

@@ -500,6 +500,7 @@ func (a *App) registerCommercial(m *http.ServeMux) {
 
 	// 本机/离线 License 验签与激活状态
 	m.HandleFunc("GET /api/license/status", a.licenseStatusHTTP)
+	m.HandleFunc("GET /api/license/public-key", a.licensePublicKeyHTTP)
 	m.HandleFunc("POST /api/license/activate", a.licenseActivateHTTP)
 	m.HandleFunc("DELETE /api/license/activate", a.licenseClearHTTP)
 
@@ -1051,15 +1052,14 @@ func (a *App) accountRedeemHTTP(w http.ResponseWriter, r *http.Request) {
 	prevSub, hadPrevSub := a.store.state.Subscriptions[u.ID]
 	current := a.effectiveSubscriptionLocked(u, now)
 
-	// 计算新套餐与到期时间：同级或升级均叠加有效期；若当前套餐更高则保留更高级套餐并顺延时长
+	// 活跃套餐仅允许同级兑换，跨套餐须按支付订单折算价值，不能使用低阶兑换码延长高阶授权。
+	if current.Plan != "free" && current.Plan != spec.Code && (current.ExpiresAt == nil || current.ExpiresAt.After(now)) {
+		fail(w, 400, "当前套餐尚未到期，仅可兑换同级套餐；跨级升级请使用在线购买")
+		return
+	}
+	// 同级叠加有效期，过期套餐从当前时间重新开通。
 	targetPlan := spec.Code
 	targetSpec := spec
-	if planRank(current.Plan) > planRank(spec.Code) && current.ExpiresAt != nil && current.ExpiresAt.After(now) {
-		targetPlan = current.Plan
-		if curSpec, ok := planSpecFor(current.Plan); ok {
-			targetSpec = curSpec
-		}
-	}
 	baseTime := now
 	if current.ExpiresAt != nil && current.ExpiresAt.After(now) && current.Plan != "free" {
 		baseTime = *current.ExpiresAt

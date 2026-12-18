@@ -101,6 +101,8 @@ func (a *App) effectiveEntitlementsLocked(u User, now time.Time) UserSubscriptio
 // requiredEntitlementForRoute 将受控 API 路由映射到所需的商业套餐权益代码。
 func requiredEntitlementForRoute(pattern, perm string) string {
 	switch {
+	case strings.HasPrefix(pattern, "POST /api/ai/"), strings.HasPrefix(pattern, "PUT /api/ai/"):
+		return "ai.gateway"
 	// 发布联动数据库变更
 	case strings.HasPrefix(pattern, "POST /api/database-releases"),
 		strings.HasPrefix(pattern, "POST /api/release-databases/"):
@@ -117,7 +119,13 @@ func requiredEntitlementForRoute(pattern, perm string) string {
 	// 团队审批操作（创建/审批/提交变更）
 	case strings.HasPrefix(pattern, "POST /api/approvals"),
 		strings.HasPrefix(pattern, "PUT /api/approvals"),
-		strings.HasPrefix(pattern, "PATCH /api/approvals"):
+		strings.HasPrefix(pattern, "PATCH /api/approvals"),
+		strings.Contains(pattern, "/api/deadline-requests/"),
+		strings.Contains(pattern, "/api/work-acceptances/"),
+		strings.Contains(pattern, "/approver-transfer"),
+		strings.HasSuffix(pattern, "/deadline-requests"),
+		strings.HasSuffix(pattern, "/deadline-override"),
+		strings.HasSuffix(pattern, "/complete") && perm == "work.complete":
 		return "team.approval"
 	// 团队审计日志
 	case pattern == "GET /api/audit-events":
