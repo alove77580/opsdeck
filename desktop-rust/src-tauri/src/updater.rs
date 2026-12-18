@@ -857,6 +857,22 @@ pub async fn download(
 }
 
 pub fn install(app: &tauri::AppHandle, channel: &str) -> Result<Value, String> {
+    if progress_snapshot(app).phase == "installing" {
+        return Err("安装更新正在进行，请勿重复操作".into());
+    }
+    let result = install_inner(app, channel);
+    if let Err(message) = &result {
+        let mut failed = progress_snapshot(app);
+        failed.phase = "error".into();
+        failed.error = message.clone();
+        failed.message = message.clone();
+        emit_progress(app, failed);
+        crate::desktop::log(app, &format!("安装更新失败：{message}"));
+    }
+    result
+}
+
+fn install_inner(app: &tauri::AppHandle, channel: &str) -> Result<Value, String> {
     let generation = selection(app, channel)?;
     let Some(state) = app.try_state::<UpdaterState>() else {
         return Err("更新模块未初始化".into());
@@ -889,6 +905,8 @@ pub fn install(app: &tauri::AppHandle, channel: &str) -> Result<Value, String> {
     emit_progress(app, installing);
     #[cfg(target_os = "windows")]
     {
+        let executable = std::env::current_exe().map_err(|_| "无法定位当前客户端安装目录")?;
+        start_windows_update(&path, &executable, &manifest)?;
         let current = app.package_info().version.to_string();
         crate::desktop::record_pending_update_notice(
             app,
@@ -899,12 +917,7 @@ pub fn install(app: &tauri::AppHandle, channel: &str) -> Result<Value, String> {
             &manifest.release_url,
             &manifest.releases,
         );
-        // 已安装客户端执行升级时传入 /S 静默覆盖参数：自动关闭当前程序并覆盖原目录，
-        // 不再重复弹出安装目录选择页，也不重复创建桌面图标；仅初次安装走交互向导。
-        Command::new(&path)
-            .arg("/S")
-            .spawn()
-            .map_err(|_| "无法启动安装程序".to_owned())?;
+        // 交接进程已就绪，旧客户端退出后才会启动安装器，避免进程树清理误杀安装器。
         crate::desktop::log(
             app,
             &format!("启动静默覆盖安装升级到 v{}", manifest.version),
@@ -941,6 +954,83 @@ pub fn install(app: &tauri::AppHandle, channel: &str) -> Result<Value, String> {
         let _ = path;
         Err("当前平台不支持自动静默安装".into())
     }
+}
+
+#[cfg(target_os = "windows")]
+fn start_windows_update(
+    installer: &Path,
+    executable: &Path,
+    manifest: &ReleaseManifest,
+) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    let install_directory = executable.parent().ok_or("当前客户端安装目录无效")?;
+    let cache = installer.parent().ok_or("安装包缓存目录无效")?;
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let script = cache.join(format!("install-{id}.ps1"));
+    let config = cache.join(format!("install-{id}.json"));
+    let ready = cache.join(format!("install-{id}.ready"));
+    let file = update_file(manifest)?;
+    let body = json!({
+        "processId": std::process::id(),
+        "installerPath": installer,
+        "installDirectory": install_directory,
+        "executablePath": executable,
+        "targetVersion": manifest.version,
+        "size": file.size,
+        "sha512": file.sha512,
+        "readyPath": ready,
+        "logPath": cache.join("windows-update.log")
+    });
+    let result = (|| {
+        fs::write(&script, include_str!("windows-update.ps1"))
+            .map_err(|_| "无法写入更新交接脚本")?;
+        fs::write(
+            &config,
+            serde_json::to_vec(&body).map_err(|_| "无法编码更新配置")?,
+        )
+        .map_err(|_| "无法写入更新配置")?;
+        let powershell = PathBuf::from(std::env::var_os("SystemRoot").ok_or("无法定位系统目录")?)
+            .join("System32/WindowsPowerShell/v1.0/powershell.exe");
+        let mut child = Command::new(powershell)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Hidden",
+                "-File",
+            ])
+            .arg(&script)
+            .arg("-ConfigPath")
+            .arg(&config)
+            .creation_flags(0x08000000)
+            .spawn()
+            .map_err(|err| format!("无法启动更新交接进程：{err}"))?;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(8) {
+            if ready.is_file() {
+                return Ok(());
+            }
+            if child
+                .try_wait()
+                .map_err(|_| "无法检查更新交接进程")?
+                .is_some()
+            {
+                return Err("更新交接进程提前退出，请查看更新目录中的 windows-update.log".into());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        Err("更新交接进程未就绪，请重试".into())
+    })();
+    if result.is_err() {
+        for path in [&script, &config, &ready] {
+            let _ = fs::remove_file(path);
+        }
+    }
+    result
 }
 
 /// 在解压暂存目录中查找唯一一个顶层 `.app` 应用包（忽略 `__MACOSX` 等系统辅助目录）。

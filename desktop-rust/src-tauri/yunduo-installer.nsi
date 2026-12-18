@@ -7,6 +7,7 @@
 Unicode true
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
+!include "FileFunc.nsh"
 
 !ifndef APP_VERSION
   !define APP_VERSION "0.2.0"
@@ -51,6 +52,13 @@ Var IsUpgrade
 
 Function .onInit
   StrCpy $IsUpgrade "0"
+  ; 自动更新已通过 /D 指定真实安装目录，不能再被旧注册表路径覆盖。
+  ${GetOptions} $CMDLINE "/UPDATE" $0
+  ${IfNot} ${Errors}
+    StrCpy $IsUpgrade "1"
+    SetSilent silent
+    Return
+  ${EndIf}
   ReadRegStr $0 HKCU "Software\Yunduo" "InstallDir"
   ${If} $0 != ""
     ${If} ${FileExists} "$0\yunduo.exe"
@@ -66,8 +74,9 @@ Section "云舵主程序" SecMain
   SetShellVarContext current
 
   ; 1. 结束可能运行中的旧版 OpsDeck、旧版云舵及本机引擎进程
-  nsExec::ExecToLog 'taskkill /F /IM OpsDeck.exe /T'
-  nsExec::ExecToLog 'taskkill /F /IM yunduo.exe /T'
+  ; 不结束进程树，避免误杀旧客户端刚刚启动的安装器。
+  nsExec::ExecToLog 'taskkill /F /IM OpsDeck.exe'
+  nsExec::ExecToLog 'taskkill /F /IM yunduo.exe'
   nsExec::ExecToLog 'taskkill /F /IM autoship-engine.exe /T'
   Sleep 400
 
@@ -141,7 +150,7 @@ SectionEnd
 
 Section "Uninstall"
   SetShellVarContext current
-  nsExec::ExecToLog 'taskkill /F /IM yunduo.exe /T'
+  nsExec::ExecToLog 'taskkill /F /IM yunduo.exe'
   nsExec::ExecToLog 'taskkill /F /IM autoship-engine.exe /T'
   Sleep 300
   Delete "$DESKTOP\云舵.lnk"

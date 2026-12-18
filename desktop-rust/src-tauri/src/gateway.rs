@@ -1046,9 +1046,15 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
             };
         }
         if action == "update-install" {
-            return match crate::updater::install(&state.app, &update_channel) {
-                Ok(val) => axum::Json(val).into_response(),
-                Err(msg) => error(StatusCode::BAD_REQUEST, &msg),
+            let app = state.app.clone();
+            return match tokio::task::spawn_blocking(move || {
+                crate::updater::install(&app, &update_channel)
+            })
+            .await
+            {
+                Ok(Ok(val)) => axum::Json(val).into_response(),
+                Ok(Err(msg)) => error(StatusCode::BAD_REQUEST, &msg),
+                Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "安装更新任务未完成"),
             };
         }
         let app = state.app.clone();
