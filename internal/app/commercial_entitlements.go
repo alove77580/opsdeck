@@ -182,11 +182,9 @@ func (a *App) consumeAIQuota(w http.ResponseWriter, u User) bool {
 		return true
 	}
 	eff := a.effectiveEntitlementsLocked(u, now)
-	// 企业版或明确配置 AIQuotaMonthly <= 0 且具备 ai.gateway 权益时视为不限额度
-	unlimited := eff.AIQuotaMonthly <= 0 && hasEntitlement(eff.Entitlements, "ai.gateway")
-	if !unlimited && eff.AIQuotaMonthly <= 0 && !hasEntitlement(eff.Entitlements, "ai.gateway") {
-		fail(w, http.StatusForbidden, "当前套餐未包含小柚 AI 调用额度，请升级套餐后使用")
-		return false
+	// 当前 AI 采用用户自有 API Key 模式，默认不设平台 AI 月额度（AIQuotaMonthly <= 0 时不拦截）
+	if eff.AIQuotaMonthly <= 0 {
+		return true
 	}
 
 	if a.store.state.Subscriptions == nil {
@@ -200,7 +198,7 @@ func (a *App) consumeAIQuota(w http.ResponseWriter, u User) bool {
 		rec.AIUsageMonth = monthKey
 		rec.AIUsedThisMonth = 0
 	}
-	if !unlimited && eff.AIQuotaMonthly > 0 && rec.AIUsedThisMonth >= eff.AIQuotaMonthly {
+	if eff.AIQuotaMonthly > 0 && rec.AIUsedThisMonth >= eff.AIQuotaMonthly {
 		fail(w, http.StatusTooManyRequests, fmt.Sprintf("本月 AI 诊断额度已用完（%d/%d），请升级套餐获取更多额度", rec.AIUsedThisMonth, eff.AIQuotaMonthly))
 		return false
 	}

@@ -67,7 +67,7 @@ func planCatalog() []PlanSpec {
 			Name:           "免费版",
 			MaxServers:     5,
 			MaxDevices:     2,
-			AIQuotaMonthly: 20,
+			AIQuotaMonthly: 0,
 			Entitlements:   []string{"core.release", "local.accelerate"},
 		},
 		{
@@ -75,7 +75,7 @@ func planCatalog() []PlanSpec {
 			Name:           "专业版 Pro",
 			MaxServers:     100,
 			MaxDevices:     5,
-			AIQuotaMonthly: 500,
+			AIQuotaMonthly: 0,
 			Entitlements:   []string{"core.release", "local.accelerate", "plugins.official", "db.workspace", "ai.gateway", "sync.cloud"},
 		},
 		{
@@ -83,7 +83,7 @@ func planCatalog() []PlanSpec {
 			Name:           "团队版 Team",
 			MaxServers:     500,
 			MaxDevices:     20,
-			AIQuotaMonthly: 2000,
+			AIQuotaMonthly: 0,
 			Entitlements:   []string{"core.release", "local.accelerate", "plugins.official", "db.workspace", "db.release_link", "ai.gateway", "sync.cloud", "team.approval", "team.audit"},
 		},
 		{

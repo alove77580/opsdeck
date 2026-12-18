@@ -10,6 +10,7 @@ import Icon from './Icon.vue'
 import { desktopRequest } from './desktopClient'
 import { setPerformanceMode } from './performanceMode'
 const native = ref(false)
+const statusReady = ref(false)
 const failure = ref('')
 function theme(event: Event) {
   const value = (event as CustomEvent).detail
@@ -29,6 +30,8 @@ onMounted(async () => {
   } catch {
     // 浏览器预览复用本机外观选择，不连接业务服务器。
     try { theme(new CustomEvent('theme', { detail: JSON.parse(localStorage.getItem('opsdeck-rust-appearance') || '{}') })) } catch { /* 外观记录损坏时使用默认配色。 */ }
+  } finally {
+    statusReady.value = true
   }
 })
 onUnmounted(() => window.removeEventListener('yunduo:theme-sync', theme))
@@ -40,7 +43,7 @@ onUnmounted(() => window.removeEventListener('yunduo:theme-sync', theme))
       <div class="desktop-title" @pointerdown="event => { if (event.button === 0) void windowAction('drag') }" @dblclick="windowAction('maximize')"><span class="desktop-app-mark"><Icon name="package" :size="19" /></span><strong>插件市场</strong></div>
       <WindowControls @action="windowAction" />
     </header>
-    <main class="desktop-market-content"><p v-if="failure" role="alert">{{ failure }}</p><DesktopPlugins :native="native" /></main>
+    <main class="desktop-market-content"><p v-if="failure" role="alert">{{ failure }}</p><DesktopPlugins v-if="statusReady" :native="native" /></main>
     <StarSupport /><DesktopDialogHost /><DesktopSelectHost />
   </div>
 </template>

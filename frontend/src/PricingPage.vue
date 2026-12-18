@@ -67,7 +67,7 @@ const faqs = computed(() => isEn.value ? [
   },
   {
     q: 'Can I stack renewals or upgrade mid-cycle?',
-    a: 'Yes. Renewing or redeeming extends your expiration date seamlessly, and upgrading immediately unlocks higher server, device, and AI quotas.',
+    a: 'Yes. Renewing or redeeming extends your expiration date seamlessly, and upgrading immediately unlocks higher server and device quotas.',
   },
 ] : [
   {
@@ -80,7 +80,7 @@ const faqs = computed(() => isEn.value ? [
   },
   {
     q: '续费或从专业版升级到团队版怎么计算时长？',
-    a: '同级续费直接从当前到期时间顺延；升级更高套餐立即解锁更高服务器、设备与 AI 额度并顺延有效期，不会浪费已有时长。',
+    a: '同级续费直接从当前到期时间顺延；升级更高套餐立即解锁更高服务器与设备上限并顺延有效期，不会浪费已有时长。',
   },
 ])
 
@@ -263,10 +263,6 @@ onMounted(() => {
               <small>{{ isEn ? 'Devices' : '设备上限' }}</small>
               <strong>{{ formatLimit(p.maxDevices, isEn ? '' : '台') }}</strong>
             </div>
-            <div>
-              <small>{{ isEn ? 'AI / mo' : 'AI 月额度' }}</small>
-              <strong>{{ formatLimit(p.aiQuotaMonthly, isEn ? '' : '次') }}</strong>
-            </div>
           </div>
 
           <button
@@ -317,10 +313,6 @@ onMounted(() => {
               <tr>
                 <td>{{ isEn ? 'Active Devices' : '多端登录设备上限' }}</td>
                 <td v-for="p in plans" :key="p.code">{{ formatLimit(p.maxDevices, isEn ? '' : '台') }}</td>
-              </tr>
-              <tr>
-                <td>{{ isEn ? 'Monthly AI Quota' : '小柚 AI 每月额度' }}</td>
-                <td v-for="p in plans" :key="p.code">{{ formatLimit(p.aiQuotaMonthly, isEn ? '' : '次') }}</td>
               </tr>
               <tr v-for="row in comparisonRows" :key="row.key">
                 <td>{{ row.label }}</td>
@@ -554,7 +546,7 @@ onMounted(() => {
 
 .pr-quotas {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
   padding: 10px;
   border-radius: 14px;

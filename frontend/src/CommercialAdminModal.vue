@@ -404,7 +404,7 @@ async function savePricing() {
       yearlyPriceCents: p.code === 'free' ? 0 : Math.max(0, Math.round((Number(p.yearlyYuan) || 0) * 100)),
       maxServers: Math.max(0, Number(p.maxServers) || 0),
       maxDevices: Math.max(0, Number(p.maxDevices) || 0),
-      aiQuotaMonthly: Math.max(0, Number(p.aiQuotaMonthly) || 0),
+      aiQuotaMonthly: 0,
       entitlements: Array.isArray(p.entitlements) ? p.entitlements : [],
       features: String(p.featuresText || '').split(/\r?\n/).map((line: string) => line.trim()).filter(Boolean),
       sortOrder: idx + 1,
@@ -936,7 +936,7 @@ watch(() => props.open, (v) => {
             <header class="adm-panel-head">
               <div>
                 <h2>套餐定价与权益配置</h2>
-                <p>统一配置官网定价页价格、周期费用、服务器/设备/AI 额度上限及展示文案，保存后立即生效。</p>
+                <p>统一配置官网定价页价格、周期费用、服务器/设备上限及展示文案，保存后立即生效。</p>
               </div>
               <button type="button" class="adm-btn-primary" :disabled="busy" @click="savePricing">保存全部定价</button>
             </header>
@@ -972,7 +972,6 @@ watch(() => props.open, (v) => {
                   <label v-if="plan.code !== 'free'"><span>年付价格（元）</span><input v-model.number="plan.yearlyYuan" type="number" step="0.01" min="0"></label>
                   <label><span>服务器上限（0 为不限）</span><input v-model.number="plan.maxServers" type="number" min="0"></label>
                   <label><span>设备上限（0 为不限）</span><input v-model.number="plan.maxDevices" type="number" min="0"></label>
-                  <label><span>AI 每月额度（0 为不限）</span><input v-model.number="plan.aiQuotaMonthly" type="number" min="0"></label>
                   <label class="span-2">
                     <span>官网定价页特性清单（每行一条）</span>
                     <textarea v-model="plan.featuresText" rows="3" placeholder="每行填写一条核心特性"></textarea>

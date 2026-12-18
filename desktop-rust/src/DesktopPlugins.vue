@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 作者：Lethe；创建日期：2026-12-11。
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import Icon from './Icon.vue'
 import { desktopAction } from './desktopClient'
 
@@ -139,11 +139,19 @@ async function confirmUninstall() {
   await callPlugin('uninstall', { id: item.id, clearData: clearDataOnUninstall.value })
 }
 
-onMounted(async () => {
+async function syncPlugins() {
   await callPlugin('list')
   if (props.native && !center.value.plugins.length) {
     await callPlugin('refresh')
   }
+}
+
+watch(() => props.native, (ready) => {
+  if (ready) void syncPlugins()
+})
+
+onMounted(() => {
+  void syncPlugins()
 })
 </script>
 
