@@ -639,6 +639,19 @@ button:active:not(:disabled) { transform: scale(.985); }
 .title-close:hover { background: rgb(239 68 68 / .85); border-color: rgb(255 255 255 / .25); color: #ffffff; }
 .title-divider { height: 14px; width: 1px; background: var(--border); margin: 0 6px; }
 
+/* 窗口按钮使用统一绘图坐标，避免文字字形的基线与视觉重量不一致。 */
+.desktop-window-controls { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.desktop-window-controls .window-control { width: 42px; min-width: 42px; height: 34px; padding: 0; border-radius: 7px; }
+.window-control svg { display: block; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.25; stroke-linecap: square; stroke-linejoin: miter; }
+.window-control:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+.desktop-market-window { display: flex; flex-direction: column; height: 100dvh; padding-top: var(--desktop-height); }
+.desktop-market-content { flex: 1; min-height: 0; overflow: auto; padding: 28px 32px 40px; }
+.desktop-market-content > .plugin-center { max-width: 1120px; margin: 0 auto; }
+.desktop-star-prompt { position: fixed; z-index: 140; right: 24px; bottom: 24px; width: min(380px, calc(100vw - 48px)); padding: 20px; border: 1px solid var(--border); border-radius: 16px; background: var(--glass-solid); color: var(--text-1); box-shadow: 0 12px 40px rgb(0 0 0 / .18); }
+.desktop-star-prompt strong { display: block; font-size: 14px; }
+.desktop-star-prompt p { margin: 10px 0 16px; color: var(--text-2); font-size: 12px; line-height: 1.7; }
+.desktop-star-prompt > div { display: flex; justify-content: flex-end; gap: 8px; }
+
 /* ========== 连接引导与收起状态 ========== */
 .desktop-loading { height: 100dvh; display: grid; place-items: center; color: var(--glass-muted); }
 
@@ -1297,7 +1310,7 @@ button:active:not(:disabled) { transform: scale(.985); }
 
 /* iOS 风格液态开关（仅作用于 .settings-row / .plugin-bg-row / .ui-switch，避免误伤确认复选框） */
 .desktop-settings-full .settings-row input[type=checkbox],
-.desktop-settings-full .plugin-bg-row input[type=checkbox],
+.plugin-center .plugin-bg-row input[type=checkbox],
 .desktop-settings-full input[type=checkbox].ui-switch {
   appearance: none;
   -webkit-appearance: none;
@@ -1313,7 +1326,7 @@ button:active:not(:disabled) { transform: scale(.985); }
   transition: background-color 180ms ease, border-color 180ms ease;
 }
 .desktop-settings-full .settings-row input[type=checkbox]::after,
-.desktop-settings-full .plugin-bg-row input[type=checkbox]::after,
+.plugin-center .plugin-bg-row input[type=checkbox]::after,
 .desktop-settings-full input[type=checkbox].ui-switch::after {
   content: "";
   position: absolute;
@@ -1327,13 +1340,13 @@ button:active:not(:disabled) { transform: scale(.985); }
   transition: transform 180ms cubic-bezier(.2, .9, .3, 1);
 }
 .desktop-settings-full .settings-row input[type=checkbox]:checked,
-.desktop-settings-full .plugin-bg-row input[type=checkbox]:checked,
+.plugin-center .plugin-bg-row input[type=checkbox]:checked,
 .desktop-settings-full input[type=checkbox].ui-switch:checked {
   background: linear-gradient(180deg, #38a1ff, #007aff);
   border-color: rgb(255 255 255 / .34);
 }
 .desktop-settings-full .settings-row input[type=checkbox]:checked::after,
-.desktop-settings-full .plugin-bg-row input[type=checkbox]:checked::after,
+.plugin-center .plugin-bg-row input[type=checkbox]:checked::after,
 .desktop-settings-full input[type=checkbox].ui-switch:checked::after { transform: translateX(18px); }
 
 .settings-button-row { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }

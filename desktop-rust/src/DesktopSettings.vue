@@ -2,8 +2,7 @@
 // 作者：Lethe；创建日期：2026-12-11。
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import Icon from './Icon.vue'
-import DesktopPlugins from './DesktopPlugins.vue'
-import { desktopAction, openExternalUrl, type DesktopPreferences } from './desktopClient'
+import { desktopAction, openExternalUrl, PROJECT_GITHUB_URL, type DesktopPreferences } from './desktopClient'
 import { desktopConfirm } from './desktopDialogs'
 import { isBackgroundInactive, onBackgroundActivityChange } from './backgroundActivity'
 
@@ -43,7 +42,6 @@ const tabs = [
   { id: 'general', label: '通用', icon: 'settings' },
   { id: 'notifications', label: '通知', icon: 'bell' },
   { id: 'connection', label: '连接', icon: 'globe' },
-  { id: 'plugins', label: '插件', icon: 'package' },
   { id: 'performance', label: '性能', icon: 'activity' },
   { id: 'storage', label: '存储', icon: 'folder' },
   { id: 'updates', label: '更新', icon: 'refresh' },
@@ -1130,11 +1128,6 @@ onUnmounted(() => {
             </div>
           </section>
 
-          <!-- 插件市场 -->
-          <section class="settings-continuous-section" data-settings-section="plugins">
-            <DesktopPlugins :native="native" />
-          </section>
-
           <!-- 性能 -->
           <section class="settings-continuous-section" data-settings-section="performance">
             <div class="settings-section-heading first">
@@ -1367,11 +1360,13 @@ onUnmounted(() => {
                 <div><dt>客户端版本</dt><dd>v{{ version || updateInfo?.current || '0.2.6' }}</dd></div>
                 <div><dt>桌面架构</dt><dd>Rust · Tauri 2</dd></div>
                 <div><dt>作者</dt><dd>Lethe</dd></div>
-                <div><dt>GitHub</dt><dd><a href="https://github.com/alove77580/opsdeck" target="_blank" rel="noopener noreferrer" @click.prevent="openExternalUrl('https://github.com/alove77580/opsdeck')">github.com/alove77580/opsdeck</a></dd></div>
+                <div><dt>GitHub</dt><dd><a href="https://github.com/alove77580/opsdeck" target="_blank" rel="noopener noreferrer" @click.prevent="openExternalUrl(PROJECT_GITHUB_URL)">github.com/alove77580/opsdeck</a></dd></div>
                 <div><dt>个人网站</dt><dd><a href="https://github.com/alove77580/opsdeck" target="_blank" rel="noopener noreferrer" @click.prevent="openExternalUrl('https://github.com/alove77580/opsdeck')">opsdeck.dev</a></dd></div>
                 <div><dt>连接状态</dt><dd>{{ connected ? '服务已连接' : '自动检测内外网连接' }}</dd></div>
               </dl>
+              <p class="settings-origin" style="margin-top:18px">如果云舵帮到了你，欢迎在 GitHub 点一颗 Star，支持我们持续完善。</p>
               <div class="settings-button-row" style="margin-top:14px">
+                <button type="button" class="desktop-primary" @click="openExternalUrl(PROJECT_GITHUB_URL)">去 GitHub 点 Star ↗</button>
                 <button type="button" class="desktop-secondary" @click="emit('show-update-notes', { mode: 'history' })">查看更新内容</button>
               </div>
             </div>

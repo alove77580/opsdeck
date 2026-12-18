@@ -110,7 +110,7 @@ const primaryItems = [
   { action: 'open', label: '打开云舵工作台', icon: 'compass', tone: 'blue' },
   { action: 'assistant', label: '打开小柚聊天', icon: 'sparkles', tone: 'violet' },
   { action: 'inbox', label: '我的通知', icon: 'bell', tone: 'amber', badge: 'unread' },
-  { action: 'plugins', label: '插件市场', icon: 'package', tone: 'indigo', badge: 'updates' },
+  { action: 'plugin-market', label: '插件市场', icon: 'package', tone: 'indigo', badge: 'updates' },
   { action: 'settings', label: '桌面设置', icon: 'settings', tone: 'slate' },
   { action: 'check-update', label: '检查软件更新', icon: 'refresh', tone: 'emerald' }
 ] as const

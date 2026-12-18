@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod desktop;
+mod star_support;
 mod distribution;
 mod dynamic_plugins;
 mod floating;
@@ -68,9 +69,16 @@ fn main() {
                 !preferences.start_hidden,
             )?;
             desktop::install_tray(app.handle(), gateway.origin.clone())?;
+            star_support::start(app.handle());
             Ok(())
         })
         .on_window_event(move |window, event| {
+            if ["main", "plugin-market"].contains(&window.label()) && matches!(event, WindowEvent::Resized(_)) {
+                if let Some(webview) = window.get_webview_window(window.label()) {
+                    let maximized = window.is_maximized().unwrap_or(false);
+                    let _ = webview.eval(format!("window.dispatchEvent(new CustomEvent('yunduo:window-state', {{ detail: {{ maximized: {maximized} }} }}))"));
+                }
+            }
             if window.label() == "tray" && matches!(event, WindowEvent::Focused(false)) {
                 let _ = window.hide();
                 desktop::schedule_tray_cleanup(window.app_handle());

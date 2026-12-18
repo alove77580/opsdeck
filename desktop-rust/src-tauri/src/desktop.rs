@@ -83,6 +83,7 @@ pub struct DesktopState {
     base_data: PathBuf,
     data: PathBuf,
     gateway_origin: Mutex<String>,
+    market_open: Mutex<()>,
     prefs: Mutex<Preferences>,
     warning: Mutex<String>,
     unread: std::sync::atomic::AtomicUsize,
@@ -119,6 +120,7 @@ pub fn init(app: &tauri::AppHandle, base_data: PathBuf, data: PathBuf) {
         base_data,
         data,
         gateway_origin: Mutex::new(String::new()),
+        market_open: Mutex::new(()),
         prefs: Mutex::new(prefs.clone()),
         warning: Mutex::new(String::new()),
         unread: std::sync::atomic::AtomicUsize::new(0),
@@ -519,6 +521,37 @@ pub fn gateway_origin(app: &tauri::AppHandle) -> Option<String> {
     }
 }
 
+/// 插件市场使用固定窗口标识，所有入口复用同一个窗口，不唤起主工作台。
+pub fn open_plugin_market(app: &tauri::AppHandle) -> Result<(), String> {
+    let state = app.state::<DesktopState>();
+    let _guard = state.market_open.recover_lock();
+    if let Some(window) = app.get_webview_window("plugin-market") {
+        let _ = window.unminimize();
+        window.show().map_err(|_| "无法显示插件市场")?;
+        return window.set_focus().map_err(|_| "无法聚焦插件市场".into());
+    }
+    let origin = gateway_origin(app).ok_or("本机桌面服务尚未就绪")?;
+    let allowed_origin = origin.clone();
+    let entry = format!("{origin}/?desktopMarket=1");
+    let window = WebviewWindowBuilder::new(
+        app,
+        "plugin-market",
+        WebviewUrl::External(entry.parse().map_err(|_| "插件市场地址无效")?),
+    )
+    .title("云舵 · 插件市场")
+    .inner_size(1080.0, 760.0)
+    .min_inner_size(760.0, 540.0)
+    .center()
+    .prevent_overflow()
+    .decorations(false)
+    .initialization_script(&crate::gateway::appearance_sync_script())
+    .on_navigation(move |url| url.origin().ascii_serialization() == allowed_origin)
+    .build()
+    .map_err(|_| "无法创建插件市场窗口")?;
+    let _ = window.set_zoom(preferences(app).zoom_factor);
+    window.set_focus().map_err(|_| "无法聚焦插件市场".into())
+}
+
 /// 统一构建主工作台窗口，供首次启动与取消更新后返回主界面复用。
 pub fn create_main_window(
     app: &tauri::AppHandle,
@@ -680,12 +713,12 @@ pub fn install_tray(app: &tauri::AppHandle, origin: String) -> tauri::Result<()>
         use tauri::menu::{Menu, MenuItem};
         let open = MenuItem::with_id(app, "open", "打开云舵", true, None::<&str>)?;
         let settings = MenuItem::with_id(app, "settings", "桌面设置", true, None::<&str>)?;
+        let market = MenuItem::with_id(app, "plugin-market", "插件市场", true, None::<&str>)?;
         let quit = MenuItem::with_id(app, "quit", "退出云舵", true, None::<&str>)?;
         builder
-            .menu(&Menu::with_items(app, &[&open, &settings, &quit])?)
+            .menu(&Menu::with_items(app, &[&open, &market, &settings, &quit])?)
             .on_menu_event(|app, event| {
-                show(app);
-                send(app, event.id.as_ref(), Value::Null);
+                let _ = action(app, event.id.as_ref(), Value::Null);
             })
     };
     builder
@@ -1566,7 +1599,8 @@ pub fn action(app: &tauri::AppHandle, action: &str, value: Value) -> Result<Valu
             suspend_background(app);
         }
         "trim-memory" => trim_process_working_set(),
-        "settings" | "plugins" | "assistant" | "inbox" | "quit" | "memory" | "reset"
+        "plugins" | "plugin-market" => open_plugin_market(app)?,
+        "settings" | "assistant" | "inbox" | "quit" | "memory" | "reset"
         | "check-update" | "local" | "local-accelerate" | "auto" | "lan" | "wan" => {
             show(app);
             send(app, action, value);

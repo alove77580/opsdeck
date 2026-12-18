@@ -1139,10 +1139,13 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
             Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "更新窗口操作未完成"),
         };
     }
-    let Some(window) = state.app.get_webview_window("main") else {
+    let market_window = path.starts_with("/_desktop/window/market/");
+    let label = if market_window { "plugin-market" } else { "main" };
+    let Some(window) = state.app.get_webview_window(label) else {
         return error(StatusCode::SERVICE_UNAVAILABLE, "窗口尚未就绪");
     };
-    let result = match path.as_str() {
+    let window_path = if market_window { path.replace("/window/market/", "/window/") } else { path.clone() };
+    let result = match window_path.as_str() {
         "/_desktop/window/minimize" => window.minimize(),
         "/_desktop/window/maximize" => {
             if window.is_maximized().unwrap_or(false) {
@@ -1152,6 +1155,7 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
             }
         }
         "/_desktop/window/drag" => window.start_dragging(),
+        "/_desktop/window/close" if market_window => window.close(),
         "/_desktop/window/close" => crate::desktop::close_to_tray(&state.app),
         _ => return error(StatusCode::NOT_FOUND, "桌面操作不存在"),
     };

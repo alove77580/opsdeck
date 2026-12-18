@@ -1,4 +1,5 @@
 // 作者：Lethe；创建日期：2026-12-11。
+export const PROJECT_GITHUB_URL = 'https://github.com/alove77580/opsdeck'
 export const defaultDesktopPreferences = {
   openAtLogin: false, startHidden: false, closeAction: 'tray', globalShortcut: 'CommandOrControl+Alt+O',
   notifications: true, sound: true, soundName: 'system', trayBlink: true, taskbarFlash: true, showUnreadCount: true,
