@@ -1171,20 +1171,27 @@ watch(() => props.open, (v) => {
   gap: 2px;
 }
 .adm-nav-group {
-  padding: 8px 10px 4px;
+  margin-top: 12px;
+  padding: 6px 10px 4px;
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.05em;
   color: var(--muted, #8f9bb6);
   opacity: 0.8;
 }
+.adm-nav-group:first-child {
+  margin-top: 0;
+}
 .adm-nav button,
 .adm-sidebar-foot button {
   width: 100%;
   display: flex;
   align-items: center;
+  justify-content: flex-start;
   gap: 9px;
+  min-height: 38px;
   padding: 9px 10px;
+  line-height: 20px;
   border: 0;
   border-radius: 10px;
   background: transparent;
@@ -1194,6 +1201,15 @@ watch(() => props.open, (v) => {
   cursor: pointer;
   text-align: left;
   transition: background 0.16s ease, color 0.16s ease;
+}
+.adm-nav button > svg,
+.adm-sidebar-foot button > svg {
+  flex: 0 0 15px;
+}
+.adm-nav button > span,
+.adm-sidebar-foot button > span {
+  min-width: 0;
+  flex: 1;
 }
 .adm-nav button:hover,
 .adm-sidebar-foot button:hover {
@@ -1207,6 +1223,9 @@ watch(() => props.open, (v) => {
 }
 .adm-count {
   margin-left: auto;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
   font-style: normal;
   font-size: 11px;
   padding: 1px 7px;
