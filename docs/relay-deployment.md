@@ -43,12 +43,19 @@ curl -fsSL https://raw.githubusercontent.com/alove77580/opsdeck/main/scripts/ins
   --control https://opsdeck.itzkb.cn \
   --node-id <YOUR_NODE_ID> \
   --token <YOUR_NODE_TOKEN> \
+  --host <RELAY_PUBLIC_IPV4> \
   --port 18443 \
   --target-sni opsdeck.itzkb.cn \
   --upstream <ORIGIN_HOST_OR_IP>:443 \
   --quota-gb 200 \
   --reset-day 1
 ```
+
+> **重要提示（官网套 CDN / EdgeOne 时必看）**：  
+> 当官网域名 `opsdeck.itzkb.cn` 前面挂了 CDN / EdgeOne 时，控制面直接看到的请求源 IP 会是轮换的 CDN 边缘节点 IP，而不是中继服务器真实 IP。因此：
+> - **强烈建议显式传入 `--host <中继服务器真实公网IPv4>`**，将公网 IP 固化到 `/etc/opsdeck-relay.env` 的 `OPSDECK_RELAY_HOST`；
+> - 若未传 `--host`，新版 `install-relay.sh` 和 `opsdeck-relay` 启动时也会自动探测本机公网 IPv4 上报；
+> - 若已部署节点在后台看到 IP 漂移成 CDN 节点 IP，只需修改 `/etc/opsdeck-relay.env` 中的 `OPSDECK_RELAY_HOST=<真实公网IP>` 并执行 `sudo systemctl restart opsdeck-relay` 即可立即恢复。
 
 > 说明：一键脚本默认优先通过 `https://gh-proxy.com/` 下载 GitHub Releases 中 `relay-latest` 标签的对应架构二进制，失败时自动回退直连 GitHub。
 
@@ -59,7 +66,7 @@ curl -fsSL https://raw.githubusercontent.com/alove77580/opsdeck/main/scripts/ins
 | `--node-id` | 是 | - | 控制面分配的节点 ID（如 `rly_xxxxxxxxxxxx`） |
 | `--token` | 是 | - | 控制面签发的节点认证令牌 |
 | `--control` | 否 | `https://opsdeck.itzkb.cn` | 控制面地址（用于心跳上报） |
-| `--host` | 否 | 留空自动识别 | 可选，显式指定对外广播的公网 IP |
+| `--host` | 推荐 | 自动探测 | 中继服务器真实公网 IPv4（官网套 CDN/EdgeOne 时务必固定，避免上报成 CDN 边缘 IP） |
 | `--port` | 否 | `18443` | 中继监听 TCP 端口（`1024-65535`） |
 | `--target-sni` | 否 | `opsdeck.itzkb.cn` | 唯一允许透传的 TLS SNI 域名 |
 | `--upstream` | 否 | `opsdeck.itzkb.cn:443` | 固定上游源站地址（若官网域名套了 CDN，应填源站真实 `IP:443`） |
@@ -116,7 +123,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' \
 
 如果你是正在协助用户部署中继节点的 AI 助手，请严格按以下顺序执行：
 
-1. **确认必要凭证**：向用户索取控制面生成的 `--node-id`、`--token`（或整条一键安装命令），**不要自行编造令牌，也不要在日志或仓库中持久化保存令牌**。
+1. **确认必要凭证与公网 IP**：向用户索取控制面生成的 `--node-id`、`--token`（或整条一键安装命令），并在目标机器确认真实公网 IPv4 传入 `--host`（写入 `/etc/opsdeck-relay.env` 的 `OPSDECK_RELAY_HOST`），**不要自行编造令牌，也不要在日志或仓库中持久化保存令牌**。
 2. **确认不干扰已有服务**：检查目标端口（默认 `18443`）未被占用（`ss -tlnp | grep :18443`），不得重启服务器上的其他业务服务。
 3. **执行一键脚本**：使用 `scripts/install-relay.sh` 安装并启动 `opsdeck-relay.service`。
 4. **放行端口**：如本机启用了 `ufw` 或 `firewalld`，仅放行中继 TCP 端口；并提醒用户在云厂商控制台安全组放行同一端口。

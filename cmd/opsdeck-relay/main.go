@@ -337,9 +337,43 @@ func (rt *relayRuntime) handleConn(client net.Conn) {
 	wg.Wait()
 }
 
+func detectPublicIPv4(client *http.Client) string {
+	endpoints := []string{
+		"https://api.ipify.org",
+		"https://ifconfig.me/ip",
+		"https://icanhazip.com",
+	}
+	for _, ep := range endpoints {
+		req, err := http.NewRequest(http.MethodGet, ep, nil)
+		if err != nil {
+			continue
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			continue
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 128))
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			continue
+		}
+		candidate := strings.TrimSpace(string(body))
+		if ip := net.ParseIP(candidate); ip != nil && ip.To4() != nil && !ip.IsPrivate() && !ip.IsLoopback() && !ip.IsUnspecified() && !ip.IsLinkLocalUnicast() {
+			return ip.To4().String()
+		}
+	}
+	return ""
+}
+
 func (rt *relayRuntime) sendHeartbeat(ctx context.Context, client *http.Client) {
 	if rt.cfg.ControlURL == "" || rt.cfg.NodeID == "" || rt.cfg.Token == "" {
 		return
+	}
+	if strings.TrimSpace(rt.cfg.AdvertiseHost) == "" {
+		if detected := detectPublicIPv4(client); detected != "" {
+			rt.cfg.AdvertiseHost = detected
+			log.Printf("[opsdeck-relay] 已自动探测对外公网 IPv4: %s", detected)
+		}
 	}
 	now := time.Now()
 	rt.rotatePeriodIfNeeded(now)

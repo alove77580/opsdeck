@@ -86,13 +86,13 @@ impl RelayPool {
         Self::default()
     }
 
-    pub async fn active_client(&self) -> Option<reqwest::Client> {
+    pub async fn active_client_and_port(&self) -> Option<(reqwest::Client, u16)> {
         self.inner
             .read()
             .await
             .active
             .as_ref()
-            .map(|item| item.client.clone())
+            .map(|item| (item.client.clone(), item.port))
     }
 
     pub async fn active_addr(&self) -> Option<SocketAddr> {
@@ -154,10 +154,10 @@ impl RelayPool {
             }));
         }
 
-        // 2. 并发测速每个候选官方中继（真实端到端 TLS 校验官方域名证书）
+        // 2. 并发测速每个候选官方中继（真实端到端 TLS 校验官方域名证书，显式走中继高位端口）
         for node in nodes {
             let host_clone = official_host.clone();
-            let health_url = format!("{}/healthz", official_origin.trim_end_matches('/'));
+            let base_health_url = format!("{}/healthz", official_origin.trim_end_matches('/'));
             tasks.push(tokio::spawn(async move {
                 let start = Instant::now();
                 let resolved = resolve_relay_addr(&node.host, node.port).await;
@@ -174,11 +174,20 @@ impl RelayPool {
                         None,
                     );
                 };
-                let ok = match build_relay_client(&host_clone, addr) {
-                    Ok(client) => {
-                        probe_healthz(&client, &health_url, Duration::from_millis(2500)).await
+                let ok = match (
+                    build_relay_client(&host_clone, addr),
+                    rewrite_url_for_relay(&base_health_url, node.port),
+                ) {
+                    (Ok(client), Some((relay_url, host_hdr))) => {
+                        probe_healthz_with_host(
+                            &client,
+                            &relay_url,
+                            Some(&host_hdr),
+                            Duration::from_millis(2500),
+                        )
+                        .await
                     }
-                    Err(_) => false,
+                    _ => false,
                 };
                 (
                     RelayProbeResult {
@@ -343,8 +352,33 @@ fn build_relay_client(official_host: &str, relay_addr: SocketAddr) -> Result<req
         .build()
 }
 
+/// 将官方 HTTPS URL 改写为显式携带中继高位端口的地址，同时返回原始 Host 头（不带高位端口），
+/// 确保 reqwest 精确拨号至中继端口且上游 Nginx/OpenResty 仍按官方域名匹配虚拟主机。
+pub fn rewrite_url_for_relay(raw_url: &str, relay_port: u16) -> Option<(String, String)> {
+    let mut url = Url::parse(raw_url).ok()?;
+    if url.scheme() != "https" {
+        return None;
+    }
+    let host = url.host_str()?.to_ascii_lowercase();
+    url.set_port(Some(relay_port)).ok()?;
+    Some((url.into(), host))
+}
+
 async fn probe_healthz(client: &reqwest::Client, url: &str, timeout: Duration) -> bool {
-    let Ok(resp) = client.get(url).timeout(timeout).send().await else {
+    probe_healthz_with_host(client, url, None, timeout).await
+}
+
+async fn probe_healthz_with_host(
+    client: &reqwest::Client,
+    url: &str,
+    host_header: Option<&str>,
+    timeout: Duration,
+) -> bool {
+    let mut req = client.get(url).timeout(timeout);
+    if let Some(host) = host_header {
+        req = req.header(reqwest::header::HOST, host);
+    }
+    let Ok(resp) = req.send().await else {
         return false;
     };
     if !resp.status().is_success() {
@@ -477,5 +511,13 @@ mod tests {
             },
         ];
         assert_eq!(choose_best_route(&probes).as_deref(), Some("rly_hk"));
+    }
+
+    #[test]
+    fn rewrites_official_https_url_to_explicit_relay_port() {
+        let (url, host) =
+            rewrite_url_for_relay("https://opsdeck.itzkb.cn/api/me?x=1", 28443).unwrap();
+        assert_eq!(url, "https://opsdeck.itzkb.cn:28443/api/me?x=1");
+        assert_eq!(host, "opsdeck.itzkb.cn");
     }
 }

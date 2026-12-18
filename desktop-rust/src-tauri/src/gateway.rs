@@ -354,13 +354,13 @@ struct Shared {
 }
 
 impl Shared {
-    async fn http_client_for(&self, origin: &str) -> (reqwest::Client, bool) {
+    async fn http_client_for(&self, origin: &str) -> (reqwest::Client, Option<u16>) {
         if origin.trim_end_matches('/') == OFFICIAL_ENDPOINT.trim_end_matches('/') {
-            if let Some(relay_client) = self.relay.active_client().await {
-                return (relay_client, true);
+            if let Some((relay_client, port)) = self.relay.active_client_and_port().await {
+                return (relay_client, Some(port));
             }
         }
-        (self.client.clone(), false)
+        (self.client.clone(), None)
     }
 }
 
@@ -929,21 +929,31 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
             let Ok(origin) = checked_origin(value) else {
                 continue;
             };
-            let (probe_client, _) = state.http_client_for(&origin).await;
-            let health = probe_client
-                .get(format!("{origin}/healthz"))
-                .timeout(Duration::from_millis(3000))
-                .send()
-                .await;
+            let (probe_client, probe_relay_port) = state.http_client_for(&origin).await;
+            let health_raw = format!("{origin}/healthz");
+            let (health_url, health_host) = probe_relay_port
+                .and_then(|port| crate::relay::rewrite_url_for_relay(&health_raw, port))
+                .map(|(u, h)| (u, Some(h)))
+                .unwrap_or((health_raw, None));
+            let mut health_req = probe_client.get(&health_url).timeout(Duration::from_millis(3000));
+            if let Some(ref h) = health_host {
+                health_req = health_req.header(header::HOST, h);
+            }
+            let health = health_req.send().await;
             if let Ok(response) = health {
                 if response.status().is_success() {
                     if let Ok(value) = response.json::<serde_json::Value>().await {
                         if value.get("status").and_then(|value| value.as_str()) == Some("ok") {
-                            let page = probe_client
-                                .get(format!("{origin}/"))
-                                .timeout(Duration::from_millis(3000))
-                                .send()
-                                .await;
+                            let page_raw = format!("{origin}/");
+                            let (page_url, page_host) = probe_relay_port
+                                .and_then(|port| crate::relay::rewrite_url_for_relay(&page_raw, port))
+                                .map(|(u, h)| (u, Some(h)))
+                                .unwrap_or((page_raw, None));
+                            let mut page_req = probe_client.get(&page_url).timeout(Duration::from_millis(3000));
+                            if let Some(ref h) = page_host {
+                                page_req = page_req.header(header::HOST, h);
+                            }
+                            let page = page_req.send().await;
                             if let Ok(page) = page {
                                 if page.status().is_success() {
                                     if let Ok(text) = page.text().await {
@@ -1595,9 +1605,22 @@ async fn proxy_inner(
         Some(bytes) => reqwest::Body::from(bytes),
         None => reqwest::Body::wrap_stream(body.into_data_stream()),
     };
-    let (http_client, via_relay) = state.http_client_for(&upstream_target.origin).await;
+    let (http_client, relay_port) = state.http_client_for(&upstream_target.origin).await;
+    let via_relay = relay_port.is_some();
+    let final_address = if let Some(port) = relay_port {
+        if let Some((rewritten, host_hdr)) = crate::relay::rewrite_url_for_relay(&address, port) {
+            if let Ok(hv) = HeaderValue::from_str(&host_hdr) {
+                headers.insert(header::HOST, hv);
+            }
+            rewritten
+        } else {
+            address
+        }
+    } else {
+        address
+    };
     let response = http_client
-        .request(parts.method, address)
+        .request(parts.method, final_address)
         .headers(headers)
         .body(req_body)
         .send()

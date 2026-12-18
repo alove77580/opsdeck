@@ -216,14 +216,18 @@ func relayUpstreamAddr() string {
 	return relayOriginHost() + ":443"
 }
 
-func relayInstallCommand(controlOrigin, nodeID, token string, port int, quotaGB int64, resetDay int) string {
+func relayInstallCommand(controlOrigin, nodeID, token, host string, port int, quotaGB int64, resetDay int) string {
 	base := strings.TrimRight(controlOrigin, "/")
 	if base == "" {
 		base = "https://" + relayOriginHost()
 	}
+	hostArg := ""
+	if strings.TrimSpace(host) != "" {
+		hostArg = fmt.Sprintf(" --host %s", strings.TrimSpace(host))
+	}
 	return fmt.Sprintf(
-		"curl -fsSL https://raw.githubusercontent.com/alove77580/opsdeck/main/scripts/install-relay.sh | sudo bash -s -- --control %s --node-id %s --token %s --port %d --target-sni %s --upstream %s --quota-gb %d --reset-day %d",
-		base, nodeID, token, port, relayOriginHost(), relayUpstreamAddr(), quotaGB, resetDay,
+		"curl -fsSL https://raw.githubusercontent.com/alove77580/opsdeck/main/scripts/install-relay.sh | sudo bash -s -- --control %s --node-id %s --token %s%s --port %d --target-sni %s --upstream %s --quota-gb %d --reset-day %d",
+		base, nodeID, token, hostArg, port, relayOriginHost(), relayUpstreamAddr(), quotaGB, resetDay,
 	)
 }
 
@@ -493,7 +497,7 @@ func (a *App) adminRelaysHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{
 			"node":           adminView,
 			"token":          token,
-			"installCommand": relayInstallCommand(controlOrigin, node.ID, token, node.Port, node.MonthlyQuotaGB, node.ResetDay),
+			"installCommand": relayInstallCommand(controlOrigin, node.ID, token, node.Host, node.Port, node.MonthlyQuotaGB, node.ResetDay),
 		})
 		return
 	}
@@ -619,7 +623,7 @@ func (a *App) adminRelayItemHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			node.TokenHash = hashRelayToken(tok)
 			newToken = tok
-			installCmd = relayInstallCommand("https://"+relayOriginHost(), node.ID, newToken, node.Port, node.MonthlyQuotaGB, node.ResetDay)
+			installCmd = relayInstallCommand("https://"+relayOriginHost(), node.ID, newToken, node.Host, node.Port, node.MonthlyQuotaGB, node.ResetDay)
 		}
 		if err := a.persistRelaysLocked(s); err != nil {
 			*node = backup

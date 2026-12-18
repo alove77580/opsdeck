@@ -36,6 +36,23 @@ if [[ -z "$NODE_ID" || -z "$TOKEN" ]]; then
   exit 1
 fi
 
+# 当官网前挂有 CDN/EdgeOne 时，控制面看到的回源 IP 是 CDN 边缘节点，
+# 因此安装时若未显式传入 --host，自动探测本机真实公网 IPv4 并固化到环境文件。
+if [[ -z "$HOST" ]]; then
+  for probe in "https://api.ipify.org" "https://ifconfig.me/ip" "https://icanhazip.com"; do
+    CANDIDATE="$(curl -4fsS --max-time 5 "$probe" 2>/dev/null | tr -d '[:space:]' || true)"
+    if [[ "$CANDIDATE" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+      HOST="$CANDIDATE"
+      break
+    fi
+  done
+  if [[ -n "$HOST" ]]; then
+    echo "已自动探测本机公网 IPv4：${HOST}"
+  else
+    echo "警告：未能自动探测公网 IPv4，请手动编辑 /etc/opsdeck-relay.env 填写 OPSDECK_RELAY_HOST 并重启服务。" >&2
+  fi
+fi
+
 ARCH="$(uname -m)"
 case "$ARCH" in
   x86_64|amd64) GOARCH="amd64" ;;
