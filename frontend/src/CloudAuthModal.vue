@@ -106,6 +106,7 @@ async function mountTurnstile() {
     await loadTurnstileScript()
     await nextTick()
     if (!turnstileEl.value || !window.turnstile) return
+    turnstileEl.value.innerHTML = ''
     turnstileWidgetId = window.turnstile.render(turnstileEl.value, {
       sitekey: effectiveSiteKey.value,
       theme: props.theme === 'light' ? 'light' : 'dark',
@@ -125,13 +126,19 @@ async function mountTurnstile() {
   }
 }
 
-async function refreshCaptcha() {
+async function refreshCaptcha(forceRemount = false) {
   captchaCode.value = ''
   if (effectiveCaptchaProvider.value === 'off') return
   if (effectiveCaptchaProvider.value === 'turnstile') {
-    if (turnstileWidgetId && window.turnstile) {
+    await nextTick()
+    const hasWidgetDom = Boolean(turnstileEl.value && turnstileEl.value.childElementCount > 0)
+    if (!forceRemount && turnstileWidgetId && hasWidgetDom && window.turnstile) {
       turnstileToken.value = ''
-      window.turnstile.reset(turnstileWidgetId)
+      try {
+        window.turnstile.reset(turnstileWidgetId)
+      } catch {
+        await mountTurnstile()
+      }
     } else {
       await mountTurnstile()
     }
@@ -202,7 +209,7 @@ watch(() => props.open, (v) => {
     feedback.value = ''
     if (props.captchaProvider) effectiveCaptchaProvider.value = props.captchaProvider
     if (props.turnstileSiteKey) effectiveSiteKey.value = props.turnstileSiteKey
-    void refreshCaptcha()
+    void refreshCaptcha(true)
   } else {
     cleanupTurnstile()
   }
@@ -213,10 +220,14 @@ watch(() => props.initialMode, (m) => {
 })
 
 function switchMode(next: 'login' | 'register' | 'reset') {
+  if (mode.value === next) return
   mode.value = next
   error.value = ''
   feedback.value = ''
-  void refreshCaptcha()
+  // 切换 Tab 时仅在尚未拿到有效 Turnstile token 或使用图形验证码时刷新，避免重复打断已通过的验证
+  if (effectiveCaptchaProvider.value === 'builtin' || !turnstileToken.value) {
+    void refreshCaptcha()
+  }
 }
 
 function startCooldown(seconds = 60) {
@@ -399,37 +410,6 @@ onUnmounted(() => {
               <span>{{ t.passwordLabel }}</span>
               <input v-model="form.password" type="password" autocomplete="current-password" :placeholder="t.passwordPlaceholder" required>
             </label>
-
-            <!-- 登录人机验证 -->
-            <div v-if="effectiveCaptchaProvider === 'builtin'" class="cloud-field">
-              <span>{{ t.captchaLabel }}</span>
-              <div class="cloud-captcha-row">
-                <input
-                  v-model="captchaCode"
-                  type="text"
-                  maxlength="6"
-                  autocomplete="off"
-                  :placeholder="t.captchaPlaceholder"
-                  required
-                >
-                <button
-                  type="button"
-                  class="cloud-captcha-img-btn"
-                  :title="t.captchaRefresh"
-                  :disabled="captchaLoading"
-                  @click="refreshCaptcha"
-                >
-                  <img v-if="captchaImage" :src="captchaImage" alt="captcha">
-                  <span v-else>…</span>
-                </button>
-              </div>
-            </div>
-            <div v-else-if="effectiveCaptchaProvider === 'turnstile'" class="cloud-field">
-              <span>{{ t.turnstileLabel }}</span>
-              <div ref="turnstileEl" class="cloud-turnstile-box"></div>
-              <small v-if="turnstileError" class="cloud-turnstile-err">{{ turnstileError }}</small>
-            </div>
-
             <label class="cloud-check">
               <input v-model="form.remember" type="checkbox">
               <span>{{ t.rememberMe }}</span>
@@ -440,36 +420,6 @@ onUnmounted(() => {
             <div v-if="smtpConfigured === false" class="cloud-warn">
               {{ t.smtpWarn }}
             </div>
-
-            <!-- 注册/重置发码前人机验证 -->
-            <div v-if="effectiveCaptchaProvider === 'builtin'" class="cloud-field">
-              <span>{{ t.captchaLabel }}</span>
-              <div class="cloud-captcha-row">
-                <input
-                  v-model="captchaCode"
-                  type="text"
-                  maxlength="6"
-                  autocomplete="off"
-                  :placeholder="t.captchaPlaceholder"
-                >
-                <button
-                  type="button"
-                  class="cloud-captcha-img-btn"
-                  :title="t.captchaRefresh"
-                  :disabled="captchaLoading"
-                  @click="refreshCaptcha"
-                >
-                  <img v-if="captchaImage" :src="captchaImage" alt="captcha">
-                  <span v-else>…</span>
-                </button>
-              </div>
-            </div>
-            <div v-else-if="effectiveCaptchaProvider === 'turnstile'" class="cloud-field">
-              <span>{{ t.turnstileLabel }}</span>
-              <div ref="turnstileEl" class="cloud-turnstile-box"></div>
-              <small v-if="turnstileError" class="cloud-turnstile-err">{{ turnstileError }}</small>
-            </div>
-
             <label class="cloud-field">
               <span>{{ t.emailLabel }}</span>
               <div class="cloud-code-row">
@@ -504,6 +454,36 @@ onUnmounted(() => {
               <input v-model="form.confirmPassword" type="password" autocomplete="new-password" minlength="12" :placeholder="t.confirmPassPlaceholder" required>
             </label>
           </template>
+
+          <!-- 共享人机验证区域：统一固定在表单最下方、提交按钮正上方，切换 Tab 不销毁 DOM -->
+          <div v-if="effectiveCaptchaProvider === 'builtin'" class="cloud-field">
+            <span>{{ t.captchaLabel }}</span>
+            <div class="cloud-captcha-row">
+              <input
+                v-model="captchaCode"
+                type="text"
+                maxlength="6"
+                autocomplete="off"
+                :placeholder="t.captchaPlaceholder"
+                :required="mode === 'login'"
+              >
+              <button
+                type="button"
+                class="cloud-captcha-img-btn"
+                :title="t.captchaRefresh"
+                :disabled="captchaLoading"
+                @click="refreshCaptcha()"
+              >
+                <img v-if="captchaImage" :src="captchaImage" alt="captcha">
+                <span v-else>…</span>
+              </button>
+            </div>
+          </div>
+          <div v-else-if="effectiveCaptchaProvider === 'turnstile'" class="cloud-field">
+            <span>{{ t.turnstileLabel }}</span>
+            <div ref="turnstileEl" class="cloud-turnstile-box"></div>
+            <small v-if="turnstileError" class="cloud-turnstile-err">{{ turnstileError }}</small>
+          </div>
 
           <p v-if="error" class="cloud-error" role="alert">{{ error }}</p>
           <p v-if="feedback" class="cloud-ok">{{ feedback }}</p>
