@@ -970,8 +970,11 @@ watch(() => props.open, (v) => {
   width: 100%;
   display: flex;
   align-items: center;
+  justify-content: flex-start;
   gap: 10px;
+  min-height: 38px;
   padding: 9px 12px;
+  line-height: 20px;
   border: 0;
   border-radius: 11px;
   background: transparent;
@@ -981,6 +984,17 @@ watch(() => props.open, (v) => {
   cursor: pointer;
   text-align: left;
   transition: background-color 0.2s ease, color 0.2s ease;
+}
+.sidebar-nav button > svg,
+.sidebar-footer-links a > svg,
+.sidebar-footer-links button > svg {
+  flex: 0 0 15px;
+}
+.sidebar-nav button > span,
+.sidebar-footer-links a > span,
+.sidebar-footer-links button > span {
+  min-width: 0;
+  flex: 1;
 }
 .sidebar-nav button:hover,
 .sidebar-footer-links a:hover,
@@ -995,6 +1009,8 @@ watch(() => props.open, (v) => {
 }
 .sidebar-count {
   margin-left: auto;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
   font-style: normal;
   font-size: 11px;
   min-width: 20px;
