@@ -653,21 +653,105 @@ onUnmounted(() => { stopAuthPoll(); disposed = true; disposeSpotlight?.(); clear
     </main>
     <div v-else-if="ready && connected && businessMounted" class="rust-business"><BusinessApp ref="business" :official-cloud="config.service_profile === 'official'" @reauthorize="officialSessionCleared(); beginOfficialLogin()" /></div>
     <main v-else-if="ready && native && !setupCompleted" class="connection-state onboarding-stage">
-      <div class="onboarding-card official-login-card">
-        <div class="onboarding-head"><div class="connection-state-mark"><Icon name="compass" :size="30" /></div><h1>{{ authStage === 'waiting' ? '正在浏览器中完成授权…' : '欢迎使用云舵' }}</h1><p>{{ authStage === 'waiting' ? '授权完成后将自动返回；若未唤起客户端，可粘贴一次性授权码。' : '选择你的工作台连接方式' }}</p></div>
+      <div class="onboarding-card" :class="{ 'official-login-card': authStage === 'waiting' }">
+        <div class="onboarding-head">
+          <div class="connection-state-mark"><Icon name="compass" :size="30" /></div>
+          <h1>{{ authStage === 'waiting' ? '正在浏览器中完成授权…' : '欢迎使用云舵 OpsDeck · 选择服务模式' }}</h1>
+          <p>{{ authStage === 'waiting' ? '授权完成后将自动返回；若未唤起客户端，可粘贴一次性授权码。' : '你可以随时在右上角「设置 → 连接」中切换官方云端服务与私有自托管部署。' }}</p>
+        </div>
         <template v-if="authStage === 'waiting'">
-          <div class="onboarding-actions"><button class="desktop-primary" :disabled="authBusy" @click="openExternalUrl(authorizationUrl)">重新打开浏览器</button><button class="desktop-secondary" :disabled="authBusy" @click="cancelOfficialLogin()">取消</button></div>
-          <details class="official-manual-code"><summary>兜底：粘贴一次性授权码</summary><form class="onboarding-selfhosted-form" @submit.prevent="exchangeOfficialCode(manualCode)"><label class="onboarding-field"><span>一次性授权码</span><input v-model.trim="manualCode" autocomplete="off" spellcheck="false" placeholder="粘贴官网提供的授权码或完整回调链接" :disabled="authBusy" /></label><button class="desktop-primary" :disabled="authBusy || !manualCode">{{ authBusy ? '正在验证…' : '确认授权' }}</button></form></details>
+          <div class="onboarding-actions">
+            <button type="button" class="desktop-primary" :disabled="authBusy" @click="openExternalUrl(authorizationUrl)">重新打开浏览器</button>
+            <button type="button" class="desktop-secondary" :disabled="authBusy" @click="cancelOfficialLogin()">取消</button>
+          </div>
+          <details class="official-manual-code">
+            <summary>兜底：粘贴一次性授权码</summary>
+            <form class="onboarding-selfhosted-form" @submit.prevent="exchangeOfficialCode(manualCode)">
+              <label class="onboarding-field">
+                <span>一次性授权码</span>
+                <input v-model.trim="manualCode" autocomplete="off" spellcheck="false" placeholder="粘贴官网提供的授权码或完整回调链接" :disabled="authBusy" />
+              </label>
+              <button type="submit" class="desktop-primary" :disabled="authBusy || !manualCode">{{ authBusy ? '正在验证…' : '确认授权' }}</button>
+            </form>
+          </details>
         </template>
         <template v-else>
-          <div class="official-entry-actions"><button class="desktop-primary" :disabled="authBusy || pending" @click="beginOfficialLogin()">登录云舵官方云端</button><button class="desktop-secondary" :disabled="authBusy || pending" @click="selfHostedEntry = !selfHostedEntry; config.service_profile = 'self_hosted'; failure = ''">连接自建服务器</button></div>
-          <form v-if="selfHostedEntry" class="onboarding-selfhosted-form" @submit.prevent="completeSetup()">
-            <label class="onboarding-field"><span>自建服务器地址</span><input v-model.trim="config.lan" type="url" required placeholder="例如 https://ops.example.com" :disabled="pending" /></label>
-            <label class="onboarding-field"><span>备用地址（可选）</span><input v-model.trim="config.wan" type="url" placeholder="公司外网地址" :disabled="pending" /></label>
-            <p>连接后使用该实例的账号密码登录。</p><button class="desktop-primary" :disabled="pending" @click="config.mode = 'auto'">{{ pending ? '正在连接…' : '连接并继续登录' }}</button>
-          </form>
+          <div class="onboarding-grid">
+            <button
+              type="button"
+              class="onboarding-option"
+              :class="{ selected: config.service_profile === 'official' }"
+              @click="config.service_profile = 'official'; selfHostedEntry = false; failure = ''"
+            >
+              <div class="onboarding-option-top">
+                <span class="onboarding-icon"><Icon name="sparkles" :size="18" /></span>
+                <strong>官方云端服务</strong>
+                <span class="onboarding-badge">推荐</span>
+              </div>
+              <p>无需自建后端，开箱即用。点击下方按钮将打开官网浏览器登录并授权，授权后自动返回选择个人空间或组织。</p>
+              <small class="onboarding-endpoint">服务入口：{{ officialEndpoint || '官方云端端点' }}</small>
+            </button>
+            <button
+              type="button"
+              class="onboarding-option"
+              :class="{ selected: config.service_profile === 'self_hosted' }"
+              @click="config.service_profile = 'self_hosted'; selfHostedEntry = true; failure = ''"
+            >
+              <div class="onboarding-option-top">
+                <span class="onboarding-icon"><Icon name="server" :size="18" /></span>
+                <strong>私有 / 自托管部署</strong>
+              </div>
+              <p>适合公司内网或团队自建后端，支持内网/外网自动切换，并可按需开启本机直连加速。</p>
+              <small class="onboarding-endpoint">自定义内网与外网服务地址</small>
+            </button>
+          </div>
+          <div v-if="config.service_profile === 'self_hosted'" class="onboarding-selfhosted-form">
+            <label class="onboarding-field">
+              <span>内网地址</span>
+              <input v-model.trim="config.lan" type="url" placeholder="例如 http://192.168.1.10:8088" :disabled="pending">
+            </label>
+            <label class="onboarding-field">
+              <span>外网地址</span>
+              <input v-model.trim="config.wan" type="url" placeholder="例如 https://ops.example.com" :disabled="pending">
+            </label>
+            <div class="onboarding-row">
+              <label class="onboarding-field">
+                <span>连接通道</span>
+                <select v-model="config.mode" :disabled="pending">
+                  <option value="auto">自动（内网优先）</option>
+                  <option value="lan">仅内网</option>
+                  <option value="wan">仅外网</option>
+                </select>
+              </label>
+              <label class="onboarding-check">
+                <input v-model="config.local_accelerate" type="checkbox" :disabled="pending">
+                <span>开启本机直连加速（大文件/SSH 走本机直连）</span>
+              </label>
+            </div>
+          </div>
+          <p v-if="failure" class="onboarding-error" role="alert">{{ failure }}</p>
+          <div class="onboarding-actions">
+            <button
+              v-if="config.service_profile === 'official'"
+              type="button"
+              class="desktop-primary"
+              :disabled="authBusy || pending"
+              @click="beginOfficialLogin()"
+            >
+              {{ authBusy ? '正在打开浏览器…' : '前往官网登录并授权客户端' }}
+            </button>
+            <button
+              v-else
+              type="button"
+              class="desktop-primary"
+              :disabled="pending"
+              @click="completeSetup()"
+            >
+              {{ pending ? '正在连接服务…' : '连接私有服务并开始使用' }}
+            </button>
+          </div>
         </template>
-        <p v-if="failure" class="onboarding-error" role="alert">{{ failure }}</p>
+        <p v-if="authStage === 'waiting' && failure" class="onboarding-error" role="alert">{{ failure }}</p>
       </div>
     </main>
     <main v-else class="connection-state" :aria-busy="!ready || pending"><div class="connection-state-mark" :class="{ checking: !ready || pending }"><Icon :name="failure ? 'globe' : 'compass'" :size="32" /></div><h1>{{ connected ? '工作区已收起' : failure ? '暂时无法连接远程服务' : '正在连接远程服务…' }}</h1><template v-if="connected"><p>后台消息仍在同步，打开工作区后继续使用。</p><button class="desktop-secondary" @click="businessMounted = true">打开工作区</button></template><template v-else><p v-if="failure" role="alert">{{ failure }}</p><p v-else>{{ config.service_profile === 'official' ? '正在连接官方云端服务并启动本机加速引擎' : '正在自动检测远程工作台内外网通道' }}</p><template v-if="failure"><div class="settings-button-row"><button class="desktop-primary" :disabled="pending" @click="connect()">重试连接</button><button class="desktop-secondary" :disabled="pending" @click="openSettings('connection')">连接设置</button></div><small>也可在右上角设置中切换官方云端服务或检查私有地址</small></template></template></main>
@@ -697,8 +781,6 @@ onUnmounted(() => { stopAuthPoll(); disposed = true; disposeSpotlight?.(); clear
 
 <style scoped>
 .official-login-card{max-width:600px;width:min(600px,calc(100vw - 48px))}
-.official-entry-actions{display:flex;flex-direction:column;gap:12px;max-width:360px;margin:28px auto 8px}
-.official-entry-actions button{min-height:46px}
 .official-manual-code{margin-top:28px;text-align:left;color:var(--text-2)}
 .official-manual-code summary{cursor:pointer;padding:10px 0;font-size:13px}
 .workspace-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;max-height:48vh;overflow:auto;margin:24px 0}
