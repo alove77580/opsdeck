@@ -381,9 +381,9 @@ onMounted(() => {
 .pr-stage {
   position: relative;
   z-index: 1;
-  max-width: 1180px;
+  width: min(var(--yd-page-max, 1320px), calc(100% - var(--yd-page-gutter, 24px) * 2));
   margin: 0 auto;
-  padding: 120px 24px 80px;
+  padding: 120px 0 80px;
   display: flex;
   flex-direction: column;
   gap: 52px;

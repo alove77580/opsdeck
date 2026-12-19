@@ -30,7 +30,9 @@ const emit = defineEmits<{
 const t = computed(() => messages.value)
 const accountMenuOpen = ref(false)
 const mobileMenuOpen = ref(false)
+const isScrolled = ref(false)
 const accountMenuRef = ref<HTMLElement | null>(null)
+const navWrapRef = ref<HTMLElement | null>(null)
 
 const starText = computed(() => formatStarCount(officialGithubMeta.value.stars))
 const planBadgeText = computed(() => {
@@ -57,19 +59,33 @@ async function handleLogout() {
 }
 
 function onDocClick(e: MouseEvent) {
-  if (!accountMenuOpen.value) return
-  if (accountMenuRef.value && !accountMenuRef.value.contains(e.target as Node)) {
+  const target = e.target as Node | null
+  if (accountMenuOpen.value && accountMenuRef.value && target && !accountMenuRef.value.contains(target)) {
     accountMenuOpen.value = false
+  }
+  if (mobileMenuOpen.value && navWrapRef.value && target && !navWrapRef.value.contains(target)) {
+    mobileMenuOpen.value = false
   }
 }
 
-onMounted(() => document.addEventListener('click', onDocClick))
-onUnmounted(() => document.removeEventListener('click', onDocClick))
+function onScroll() {
+  isScrolled.value = window.scrollY > 24
+}
+
+onMounted(() => {
+  onScroll()
+  document.addEventListener('click', onDocClick)
+  window.addEventListener('scroll', onScroll, { passive: true })
+})
+onUnmounted(() => {
+  document.removeEventListener('click', onDocClick)
+  window.removeEventListener('scroll', onScroll)
+})
 </script>
 
 <template>
-  <header class="yd-nav-wrap">
-    <nav class="yd-nav" :aria-label="t.nav.aria" @keydown.esc="accountMenuOpen = false; mobileMenuOpen = false">
+  <header ref="navWrapRef" class="yd-nav-wrap" :class="{ scrolled: isScrolled }" @keydown.esc="accountMenuOpen = false; mobileMenuOpen = false">
+    <nav class="yd-nav" :aria-label="t.nav.aria">
       <a class="yd-brand" href="/" @click.prevent="goHome('home')">
         <span class="yd-brand-dot"><Icon name="compass" :size="15" /></span>
         <strong>{{ t.brand }}</strong>
@@ -96,10 +112,8 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
           href="/pricing"
           :class="{ active: officialRoute === 'pricing' }"
           @click.prevent="goPage('pricing')"
-        >{{ t.nav.langShort === 'EN' ? '定价' : 'Pricing' }}</a>
+        >{{ t.nav.pricing }}</a>
       </div>
-
-      <span class="yd-nav-divider" aria-hidden="true"></span>
 
       <div class="yd-nav-utils">
         <!-- GitHub 星标实时徽章 -->
@@ -245,7 +259,7 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
         <span>{{ t.nav.plugins }}</span>
         <em v-if="officialPluginsCount" class="yd-nav-count">{{ officialPluginsCount }}</em>
       </button>
-      <a href="/pricing" :class="{ active: officialRoute === 'pricing' }" @click.prevent="goPage('pricing')">{{ t.nav.langShort === 'EN' ? '定价' : 'Pricing' }}</a>
+      <a href="/pricing" :class="{ active: officialRoute === 'pricing' }" @click.prevent="goPage('pricing')">{{ t.nav.pricing }}</a>
       <a :href="officialGithubMeta.url" target="_blank" rel="noopener noreferrer">
         <Icon name="github" :size="14" />
         <span>GitHub{{ starText ? ` ★ ${starText}` : '' }}</span>
@@ -255,6 +269,12 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
         <a v-if="officialCanAdmin" href="/admin" :class="{ active: officialRoute === 'admin' }" @click.prevent="goPage('admin')">{{ t.nav.admin }}</a>
         <a href="/web" @click.prevent="mobileMenuOpen = false; emit('enterWeb')">{{ t.nav.enterWorkbench }}</a>
         <button type="button" class="yd-drawer-danger" @click="handleLogout">{{ t.nav.logout }}</button>
+      </template>
+      <template v-else>
+        <button type="button" class="yd-drawer-primary" @click="mobileMenuOpen = false; openOfficialAuth('login')">
+          <span>{{ officialCloudInfo.registrationEnabled ? t.nav.loginRegister : t.nav.loginOnly }}</span>
+          <Icon name="arrow" :size="13" />
+        </button>
       </template>
     </div>
   </header>
@@ -270,38 +290,51 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 0 16px;
+  padding: 0 var(--yd-page-gutter, 24px);
   pointer-events: none;
+  transition: top 0.28s var(--ease);
+}
+.yd-nav-wrap.scrolled {
+  top: 10px;
 }
 .yd-nav {
   pointer-events: auto;
-  display: flex;
+  width: min(var(--yd-page-max, 1320px), 100%);
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  gap: 8px;
-  padding: 6px 8px 6px 14px;
+  gap: 16px;
+  padding: 7px 10px 7px 16px;
   border-radius: 999px;
   background: var(--nav-bg);
   border: 1px solid var(--nav-border);
   backdrop-filter: blur(22px) saturate(160%);
   -webkit-backdrop-filter: blur(22px) saturate(160%);
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.28);
-  max-width: min(1160px, 100%);
+  box-shadow: 0 10px 36px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  transition: background-color 0.28s var(--ease), border-color 0.28s var(--ease), box-shadow 0.28s var(--ease), padding 0.28s var(--ease);
+  box-sizing: border-box;
+}
+.yd-nav-wrap.scrolled .yd-nav {
+  padding: 6px 10px 6px 16px;
+  background: var(--nav-bg-scrolled, var(--nav-bg));
+  border-color: var(--border-strong, var(--nav-border));
+  box-shadow: 0 16px 44px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 .yd-brand {
+  justify-self: start;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   text-decoration: none;
   color: var(--text);
-  font-size: 14.5px;
+  font-size: 15px;
   font-weight: 700;
   letter-spacing: -0.02em;
-  margin-right: 4px;
   white-space: nowrap;
 }
 .yd-brand-dot {
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   border-radius: 9px;
   display: grid;
   place-items: center;
@@ -310,22 +343,23 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
   box-shadow: 0 4px 12px color-mix(in srgb, var(--accent) 40%, transparent);
 }
 .yd-nav-links {
+  justify-self: center;
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
 }
 .yd-nav-links a,
 .yd-nav-tab {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 6px 12px;
+  gap: 6px;
+  padding: 7px 14px;
   border-radius: 999px;
   border: 0;
   background: transparent;
   color: var(--muted);
   text-decoration: none;
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
@@ -339,7 +373,7 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
 .yd-nav-links a.active,
 .yd-nav-tab.active {
   color: var(--text);
-  background: var(--card-hover);
+  background: color-mix(in srgb, var(--accent) 16%, var(--card-hover));
   font-weight: 600;
 }
 .yd-nav-count {
@@ -351,13 +385,8 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
   color: var(--accent);
   font-weight: 700;
 }
-.yd-nav-divider {
-  width: 1px;
-  height: 18px;
-  background: var(--border);
-  margin: 0 2px;
-}
 .yd-nav-utils {
+  justify-self: end;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -601,16 +630,69 @@ onUnmounted(() => document.removeEventListener('click', onDocClick))
 .yd-mobile-drawer button:hover {
   background: var(--card-hover);
 }
+.yd-drawer-primary {
+  justify-content: center;
+  background: var(--text) !important;
+  color: var(--bg) !important;
+  font-weight: 600 !important;
+  margin-top: 4px;
+}
 .yd-drawer-danger { color: #f87171 !important; }
 
-@media (max-width: 900px) {
+@media (max-width: 1480px) {
+  /* 1280/1440px 下英文长文案 + Enterprise 登录态右侧较宽，改用 flex 保证间距均衡不挤偏 */
+  .yd-nav {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+  }
+}
+
+@media (max-width: 1240px) {
+  .yd-nav {
+    gap: 10px;
+  }
+  .yd-nav-links a,
+  .yd-nav-tab {
+    padding: 6px 10px;
+    font-size: 13px;
+  }
+  .yd-nav-plan-chip {
+    display: none;
+  }
+  .yd-user-name {
+    max-width: 82px;
+  }
+}
+
+@media (max-width: 1080px) {
+  .yd-gh-pill {
+    display: none;
+  }
+}
+
+@media (max-width: 960px) {
   .yd-nav-links,
-  .yd-nav-divider,
   .yd-gh-pill {
     display: none;
   }
   .yd-mobile-toggle {
     display: inline-flex;
+  }
+}
+
+@media (max-width: 640px) {
+  .yd-user-name,
+  .yd-nav-plan-chip,
+  .yd-chevron-icon {
+    display: none;
+  }
+  .yd-nav-user {
+    padding: 3px;
+  }
+  /* 手机端“进入工作台 / 登录注册”统一收进抽屉，避免 320~375px 宽屏/英文文案挤出胶囊 */
+  .yd-nav-cta {
+    display: none;
   }
 }
 </style>

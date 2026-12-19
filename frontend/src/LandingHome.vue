@@ -107,6 +107,7 @@ const authModalMode = ref<'login' | 'register' | 'reset'>('login')
 const accountMenuOpen = ref(false)
 const mobileMenuOpen = ref(false)
 const accountMenuRef = ref<HTMLElement | null>(null)
+const navWrapRef = ref<HTMLElement | null>(null)
 const loggingOut = ref(false)
 
 const planBadgeText = computed(() => {
@@ -207,10 +208,12 @@ async function logoutAccount() {
 }
 
 function handleDocumentClick(e: MouseEvent) {
-  if (!accountMenuOpen.value) return
   const target = e.target as Node | null
-  if (accountMenuRef.value && target && !accountMenuRef.value.contains(target)) {
+  if (accountMenuOpen.value && accountMenuRef.value && target && !accountMenuRef.value.contains(target)) {
     accountMenuOpen.value = false
+  }
+  if (mobileMenuOpen.value && navWrapRef.value && target && !navWrapRef.value.contains(target)) {
+    mobileMenuOpen.value = false
   }
 }
 
@@ -243,7 +246,7 @@ function toggleTheme(event?: MouseEvent) {
   const next = theme.value === 'dark' ? 'light' : 'dark'
   themeWaveTransition(event, () => {
     theme.value = next
-    try { localStorage.setItem('yunduo-landing-theme', theme.value) } catch { /* 忽略存储异常 */ }
+    try { localStorage.setItem('opsdeck.landing.theme', theme.value) } catch { /* 忽略存储异常 */ }
   })
 }
 
@@ -343,8 +346,8 @@ onUnmounted(() => {
     </div>
 
     <!-- 居中悬浮毛玻璃胶囊导航（壳层模式下由 OfficialNavbar 全局托管，避免重复渲染） -->
-    <header v-if="!embeddedInShell" class="yd-nav-wrap">
-      <nav class="yd-nav" :aria-label="t.nav.aria" @keydown.esc="accountMenuOpen = false; mobileMenuOpen = false">
+    <header v-if="!embeddedInShell" ref="navWrapRef" class="yd-nav-wrap" @keydown.esc="accountMenuOpen = false; mobileMenuOpen = false">
+      <nav class="yd-nav" :aria-label="t.nav.aria">
         <a class="yd-brand" href="#top" @click.prevent="openTab('home')">
           <span class="yd-brand-dot"><Icon name="compass" :size="15" /></span>
           <strong>{{ t.brand }}</strong>
@@ -506,6 +509,12 @@ onUnmounted(() => {
           <a href="/web" @click.prevent="mobileMenuOpen = false; emit('enterWeb')">{{ t.nav.enterWorkbench }}</a>
           <button type="button" class="yd-drawer-danger" @click="logoutAccount">{{ t.nav.logout }}</button>
         </template>
+        <template v-else>
+          <button type="button" class="yd-drawer-primary" @click="openAuthModal('login')">
+            <span>{{ cloudInfo.registrationEnabled ? t.nav.loginRegister : t.nav.loginOnly }}</span>
+            <Icon name="arrow" :size="13" />
+          </button>
+        </template>
       </div>
     </header>
 
@@ -527,7 +536,7 @@ onUnmounted(() => {
               </a>
               <h1>
                 {{ t.hero.titleLine1 }}<br>
-                {{ t.hero.titleLine2 }}
+                <span class="yd-hero-accent">{{ t.hero.titleLine2 }}</span>
               </h1>
               <p class="yd-lead">{{ t.hero.lead }}</p>
 
@@ -591,6 +600,36 @@ onUnmounted(() => {
                   <small>{{ t.hero.videoPlaySub }}</small>
                 </button>
               </div>
+            </div>
+          </div>
+
+          <!-- 轻量信任指标条 -->
+          <div class="yd-trust-strip" role="list">
+            <div class="yd-trust-item" role="listitem">
+              <strong>Windows / macOS</strong>
+              <span>{{ t.hero.trustPlatforms }}</span>
+            </div>
+            <span class="yd-trust-sep" aria-hidden="true"></span>
+            <div class="yd-trust-item" role="listitem">
+              <strong>{{ githubMeta.license || 'MIT' }}</strong>
+              <span>{{ t.hero.trustLicense }}</span>
+            </div>
+            <span class="yd-trust-sep" aria-hidden="true"></span>
+            <div class="yd-trust-item" role="listitem">
+              <strong>{{ (!pluginsLoading && !pluginsError) ? plugins.length : '—' }}</strong>
+              <span>{{ t.hero.trustPlugins }}</span>
+            </div>
+            <template v-if="starText">
+              <span class="yd-trust-sep" aria-hidden="true"></span>
+              <div class="yd-trust-item" role="listitem">
+                <strong>★ {{ starText }}</strong>
+                <span>{{ t.hero.trustStars }}</span>
+              </div>
+            </template>
+            <span class="yd-trust-sep" aria-hidden="true"></span>
+            <div class="yd-trust-item" role="listitem">
+              <strong>{{ t.hero.trustRollbackVal }}</strong>
+              <span>{{ t.hero.trustRollback }}</span>
             </div>
           </div>
         </section>
@@ -926,12 +965,27 @@ onUnmounted(() => {
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
   --mono: "JetBrains Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
 
+  --yd-page-gutter: 24px;
+  --yd-page-max: 1320px;
+
   min-height: 100vh;
   background: var(--bg);
   color: var(--text);
   position: relative;
-  overflow-x: hidden;
+  overflow-x: clip;
   transition: background-color 0.45s var(--ease), color 0.45s var(--ease);
+}
+@media (min-width: 1441px) {
+  .yd-landing {
+    --yd-page-gutter: 32px;
+    --yd-page-max: 1440px;
+  }
+}
+@media (min-width: 1920px) {
+  .yd-landing {
+    --yd-page-gutter: 48px;
+    --yd-page-max: 1560px;
+  }
 }
 .yd-landing.in-shell {
   background: transparent;
@@ -1296,6 +1350,13 @@ onUnmounted(() => {
 .yd-mobile-drawer button.active {
   background: var(--card-hover);
 }
+.yd-drawer-primary {
+  justify-content: center;
+  background: var(--text) !important;
+  color: var(--bg) !important;
+  font-weight: 600 !important;
+  margin-top: 4px;
+}
 .yd-drawer-danger {
   color: #f87171 !important;
 }
@@ -1304,18 +1365,18 @@ onUnmounted(() => {
 .yd-container {
   position: relative;
   z-index: 1;
-  width: min(1100px, 100% - 40px);
+  width: min(var(--yd-page-max), calc(100% - var(--yd-page-gutter) * 2));
   margin: 0 auto;
 }
 
 /* 首屏 */
 .yd-hero {
-  padding: 132px 0 64px;
+  padding: 132px 0 44px;
 }
 .yd-hero-grid {
   display: grid;
-  grid-template-columns: 1.08fr 1fr;
-  gap: 44px;
+  grid-template-columns: 1fr 1.16fr;
+  gap: clamp(32px, 4vw, 64px);
   align-items: center;
 }
 .yd-badge {
@@ -1343,18 +1404,61 @@ onUnmounted(() => {
   background: var(--accent-3);
 }
 .yd-hero h1 {
-  margin: 22px 0 18px;
-  font-size: clamp(32px, 4vw, 46px);
-  line-height: 1.2;
-  letter-spacing: -0.025em;
-  font-weight: 700;
+  margin: 22px 0 20px;
+  font-size: clamp(34px, 4vw, 54px);
+  line-height: 1.15;
+  letter-spacing: -0.03em;
+  font-weight: 760;
+}
+.yd-hero-accent {
+  background: linear-gradient(110deg, var(--text) 12%, var(--accent) 62%, var(--accent-2));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }
 .yd-lead {
-  font-size: 15.5px;
+  font-size: 16px;
   line-height: 1.75;
   color: var(--muted);
-  margin: 0 0 28px;
-  max-width: 520px;
+  margin: 0 0 30px;
+  max-width: 560px;
+}
+
+/* 轻量信任指标条 */
+.yd-trust-strip {
+  margin-top: 44px;
+  padding: 16px 24px;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--card) 92%, transparent);
+  backdrop-filter: blur(12px);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.yd-trust-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 110px;
+}
+.yd-trust-item strong {
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+.yd-trust-item span {
+  font-size: 12px;
+  color: var(--muted);
+}
+.yd-trust-sep {
+  width: 1px;
+  height: 28px;
+  background: var(--border);
 }
 .yd-cta-group {
   display: flex;
@@ -1422,11 +1526,20 @@ onUnmounted(() => {
 
 /* 视频卡片 */
 .yd-video-card {
-  border-radius: var(--radius);
-  border: 1px solid var(--border);
+  position: relative;
+  border-radius: calc(var(--radius) + 2px);
+  border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--border));
   background: var(--card);
-  box-shadow: var(--shadow);
+  box-shadow:
+    0 24px 60px -18px rgba(0, 0, 0, 0.55),
+    0 0 0 1px rgba(255, 255, 255, 0.04) inset,
+    0 0 48px -18px color-mix(in srgb, var(--accent) 32%, transparent);
   overflow: hidden;
+  transition: transform 0.35s var(--ease), border-color 0.35s var(--ease), box-shadow 0.35s var(--ease);
+}
+.yd-video-card:hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--accent) 38%, var(--border));
 }
 .yd-video-bar {
   display: flex;
@@ -1537,7 +1650,7 @@ onUnmounted(() => {
 .yd-seg { display: inline-flex; padding: 3px; border-radius: 10px; border: 1px solid var(--border); background: var(--card); }
 .yd-seg button { border: 0; background: transparent; color: var(--muted); font-size: 13px; padding: 5px 12px; border-radius: 7px; cursor: pointer; }
 .yd-seg button.active { background: var(--text); color: var(--bg); font-weight: 600; }
-.yd-plugin-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.yd-plugin-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
 .yd-plugin-card { cursor: pointer; display: flex; flex-direction: column; gap: 12px; }
 .yd-plugin-head { display: flex; align-items: center; gap: 12px; }
 .yd-plugin-avatar { width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center; background: color-mix(in srgb, var(--accent-2) 18%, transparent); color: var(--accent-2); font-weight: 700; font-size: 15px; flex-shrink: 0; }
@@ -1675,22 +1788,56 @@ onUnmounted(() => {
 .yd-plan-tag[data-plan="team"] { background: rgba(139, 92, 246, 0.24); color: #c4b5fd; }
 .yd-plan-tag[data-plan="enterprise"] { background: rgba(245, 158, 11, 0.24); color: #fcd34d; }
 
+@media (max-width: 1279px) {
+  .yd-feature-grid,
+  .yd-plugin-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 960px) {
   .yd-nav-links,
   .yd-nav-divider,
-  .yd-gh-pill {
+  .yd-nav .yd-gh-pill {
     display: none;
   }
   .yd-mobile-toggle {
     display: inline-flex !important;
   }
-  .yd-hero-grid,
+  .yd-hero-grid {
+    grid-template-columns: 1fr;
+  }
+  .yd-footer-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .yd-hero { padding-top: 118px; }
+  .yd-trust-sep { display: none; }
+}
+
+@media (max-width: 720px) {
+  .yd-landing { --yd-page-gutter: 16px; }
   .yd-feature-grid,
   .yd-plugin-grid,
   .yd-dl-grid,
   .yd-footer-grid {
     grid-template-columns: 1fr;
   }
-  .yd-hero { padding-top: 120px; }
+  .yd-trust-strip {
+    padding: 14px 16px;
+    gap: 14px 20px;
+    justify-content: flex-start;
+  }
+}
+
+@media (max-width: 640px) {
+  .yd-nav .yd-user-name,
+  .yd-nav .yd-nav-plan-chip,
+  .yd-nav .yd-chevron-icon,
+  .yd-nav .yd-nav-cta {
+    display: none;
+  }
+  .yd-nav .yd-nav-user {
+    padding: 3px !important;
+  }
 }
 </style>

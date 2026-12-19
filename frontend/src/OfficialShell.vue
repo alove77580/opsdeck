@@ -171,10 +171,17 @@ onUnmounted(() => {
   --border: rgba(255, 255, 255, 0.09);
   --border-strong: rgba(255, 255, 255, 0.16);
   --nav-bg: rgba(16, 19, 27, 0.72);
-  --nav-border: rgba(255, 255, 255, 0.11);
+  --nav-bg-scrolled: rgba(14, 17, 24, 0.88);
+  --nav-border: rgba(255, 255, 255, 0.12);
   --accent: #8fb3ff;
   --accent-2: #b59cff;
+  --accent-3: #7fd6c2;
+  --shadow: 0 12px 42px -14px rgba(0, 0, 0, 0.55);
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* 全站统一响应式宽度与边距基准 */
+  --yd-page-gutter: 24px;
+  --yd-page-max: 1320px;
 
   position: relative;
   min-height: 100vh;
@@ -184,19 +191,36 @@ onUnmounted(() => {
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
 }
 
+@media (min-width: 1441px) {
+  .yd-shell {
+    --yd-page-gutter: 32px;
+    --yd-page-max: 1440px;
+  }
+}
+
+@media (min-width: 1920px) {
+  .yd-shell {
+    --yd-page-gutter: 48px;
+    --yd-page-max: 1560px;
+  }
+}
+
 .yd-shell[data-theme="light"] {
   --bg: #f7f7f4;
   --bg-soft: #efefea;
   --text: #141821;
   --muted: #5d6474;
   --card: rgba(255, 255, 255, 0.74);
-  --card-hover: rgba(255, 255, 255, 0.92);
+  --card-hover: rgba(255, 255, 255, 0.94);
   --border: rgba(20, 24, 33, 0.09);
   --border-strong: rgba(20, 24, 33, 0.16);
-  --nav-bg: rgba(255, 255, 255, 0.8);
-  --nav-border: rgba(20, 24, 33, 0.1);
-  --accent: #2563eb;
-  --accent-2: #7c3aed;
+  --nav-bg: rgba(255, 255, 255, 0.76);
+  --nav-bg-scrolled: rgba(255, 255, 255, 0.92);
+  --nav-border: rgba(20, 24, 33, 0.11);
+  --accent: #3d6fe0;
+  --accent-2: #7a5ae0;
+  --accent-3: #1f9c83;
+  --shadow: 0 12px 36px -16px rgba(30, 40, 60, 0.16);
 }
 
 .yd-bg {
@@ -219,9 +243,12 @@ onUnmounted(() => {
 .yd-grain {
   position: absolute;
   inset: 0;
-  opacity: 0.025;
-  background-image: radial-gradient(rgba(255, 255, 255, 0.8) 1px, transparent 0);
+  opacity: 0.032;
+  background-image: radial-gradient(var(--text) 1px, transparent 0);
   background-size: 24px 24px;
+}
+.yd-shell[data-theme="light"] .yd-grain {
+  opacity: 0.04;
 }
 
 .yd-account-stage {
@@ -235,10 +262,9 @@ onUnmounted(() => {
 
 .yd-account-main {
   flex: 1;
-  width: 100%;
-  max-width: 1120px;
+  width: min(var(--yd-page-max), calc(100% - var(--yd-page-gutter) * 2));
   margin: 0 auto;
-  padding: 12px 24px 48px;
+  padding: 12px 0 48px;
   box-sizing: border-box;
 }
 
@@ -307,7 +333,8 @@ onUnmounted(() => {
 }
 
 @media (max-width: 720px) {
+  .yd-shell { --yd-page-gutter: 16px; }
   .yd-account-stage { padding-top: 84px; }
-  .yd-account-main { padding: 8px 16px 36px; }
+  .yd-account-main { padding: 8px 0 36px; }
 }
 </style>
