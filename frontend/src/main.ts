@@ -13,6 +13,9 @@ import './glass/glass.css'
 import './glass/glass.js'
 
 function shouldEnterWebApp() {
+  // 邀请与桌面授权必须优先保留官网页面，避免桌面环境标识或查询参数改变入口。
+  const officialPath = location.pathname.replace(/\/$/, '')
+  if (/^\/invite\/[^/]+$/.test(officialPath) || officialPath === '/desktop/authorize') return false
   // 私有部署由服务端标记直接进入工作台，保留旧桌面根地址连接及原查询参数。
   if (document.querySelector('meta[name="opsdeck-workspace-only"]')?.getAttribute('content') === 'true') return true
   if (desktopEnvironment(navigator).desktop) return true

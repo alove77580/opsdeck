@@ -79,6 +79,7 @@ import { taskDuration, taskWaitingDuration, taskExecutionDuration, useTaskClock 
 import { taskStatusHint } from './taskProgress'
 import SpringModal from './SpringModal.vue'
 import ServerSwitch from './ServerSwitch.vue'
+import WorkspaceSwitcher, { type WorkspaceItem } from './WorkspaceSwitcher.vue'
 import ColorLog from './ColorLog.vue'
 import { createLogStream } from './logStream'
 import { limitLogText } from './logBuffer'
@@ -99,6 +100,8 @@ import { answerProductionPrompt, configureProductionSafety, productionPrompt, re
 import type { Artifact, Container, Discovery, ManualSiteBinding, Server, ServerEnvironment, Site, Task, User, MyNotification, ReleaseDatabaseDraft } from './types'
 
 const user = ref<User | null>(null)
+const activeWorkspaceGeneration = ref(0)
+const workspaceChanging = ref(false)
 const ready = ref(false)
 const taskNow = useTaskClock(() => !!user.value && tasks.value.some(t => ['running', 'queued'].includes(t.status)))
 const page = ref('overview')
@@ -539,6 +542,38 @@ async function reload() {
   enforceServerSetup()
   await Promise.all([refreshTaskDetail(), taskHistory.refresh()])
 }
+// 切换数据工作空间时关闭旧连接与弹窗，旧请求和子组件缓存不得跨工作空间复用。
+async function handleWorkspaceChanged(_selected: WorkspaceItem) {
+  const generation = ++accountGeneration
+  activeWorkspaceGeneration.value++
+  resetApiSession(); ++discoveryGeneration
+  workspaceChanging.value = true
+  stopTour(); disconnectLogs(); resetProductionSafety(); cancelJarReuse(); closeDialogs()
+  detailController?.abort(); detailGeneration++; taskDetail.value = null
+  clearNotices(); dismissFlight(); dismissCompanion(); emitDesktopUnreadSync(0, [], true)
+  clearAuthorization()
+  servers.value = []; artifacts.value = []; tasks.value = []; serversLoaded.value = false
+  serverId.value = ''; discovered.value = null; discovering.value = false; discoveryStale.value = false; discoveryError.value = ''
+  serverSwitchOpen.value = false; switchingServer.value = false; switchDestination.value = null
+  busy.value = ''; busyOwner = undefined; testingServerId.value = ''; query.value = ''
+  myNotifications.value = []; notificationsReady.value = false
+  aiOpen.value = false; aiTaskId.value = ''; aiRecordId.value = ''; memoryRequest.value = undefined; assistantOpen.value = false
+  logText.value = ''; logFiles.value = []; logFile.value = ''; logContainer.value = ''
+  serverForm.password = ''; serverForm.privateKey = ''; serverForm.passphrase = ''
+  databaseVisited.value = false; terminalVisited.value = false; databaseReleaseUnsaved.value = false
+  projectPath.value = ['projects']; workspace.value = 'release'; page.value = 'overview'
+  try {
+    await nextTick()
+    await loadAuthorization()
+    if (generation !== accountGeneration || !user.value) return
+    firstWorkspace()
+    await reload()
+    if (generation !== accountGeneration || !user.value) return
+    if (can('server.view')) void loadResources()
+  } catch (error) {
+    if (generation === accountGeneration && user.value) toast((error as Error).message, true)
+  } finally { if (generation === accountGeneration) workspaceChanging.value = false }
+}
 // 没有服务器时只进入添加入口，不能将空占位项当成一个可切换的环境。
 function enforceServerSetup(navigating = false) {
   // 仅在发布运维工作区且账号可配置服务器时引导添加；项目进度、系统管理及其深链不受影响。
@@ -561,6 +596,7 @@ function clearAccount() {
   clearAuthorization()
   stopTour()
   ++accountGeneration; resetApiSession(); ++discoveryGeneration
+  workspaceChanging.value = false
   detailController?.abort(); detailGeneration++; taskDetail.value = null
   loginButton.value?.reset()
   assistantOpen.value = false; assistantModePrompt.value = false; assistantPreferencesReady.value = false; assistantSaving.value = false; serversLoaded.value = false; showAssistant.value = true; assistantAppearance.value = 'default'; assistantSettings.value = { ...defaultAssistantSettings }; passwordVisible.value = false; resetProductionSafety(); cancelJarReuse(); disconnectLogs(); closeDialogs(); aiOpen.value = false; aiTaskId.value = ''; aiRecordId.value = ''; myNotifications.value = []; notificationsReady.value = false
@@ -1098,7 +1134,7 @@ onMounted(async () => {
 onUnmounted(() => { disposeSpotlight?.(); window.removeEventListener('hashchange', readHash); window.removeEventListener('keydown', handleGlobalKeydown); stopTour(); window.removeEventListener('autoship-forbidden', forbidden); clearTimeout(forbiddenTimer); window.removeEventListener('autoship-session-expired', sessionExpired); window.removeEventListener('storage', sessionChanged); resetProductionSafety(); clearTimeout(noticeTimer); disconnectLogs() })
 const serverPagination = usePagination(servers, () => JSON.stringify([user.value?.id, page.value]))
 const sitePagination = usePagination(sites, () => JSON.stringify([user.value?.id, serverId.value, query.value, primarySitesOnly.value, page.value]))
-const taskHistory = useTaskHistory(() => ({ account: user.value?.id || '', active: page.value === 'history' && can('task.view'), server: serverId.value, query: query.value }), toast)
+const taskHistory = useTaskHistory(() => ({ account: user.value ? `${user.value.id}:${activeWorkspaceGeneration.value}` : '', active: page.value === 'history' && can('task.view'), server: serverId.value, query: query.value }), toast)
 const historyPagination = taskHistory.state
 // 活动任务维持原有刷新时效，空闲与后台降低请求频率；返回页面立即校验账号。
 useSerialPoll(pollSession, () => document.hidden ? 15000 : tasks.value.some(task => ['running', 'queued'].includes(task.status)) || taskOpen.value ? 3000 : 10000)
@@ -1146,9 +1182,10 @@ useSerialPoll(pollSession, () => document.hidden ? 15000 : tasks.value.some(task
       <p class="login-footer login-rise" style="--i:6"><span class="login-status" aria-hidden="true"></span>已连接服务 · 云舵</p>
     </div>
   </div>
-  <div v-else class="app-shell" :class="{ 'production-environment': workspace === 'release' && page !== 'database-releases' && current?.production, 'nav-collapsed': navCollapsed }" :inert="switchingServer" :aria-busy="switchingServer">
+  <div v-else class="app-shell" :class="{ 'production-environment': workspace === 'release' && page !== 'database-releases' && current?.production, 'nav-collapsed': navCollapsed }" :inert="switchingServer || workspaceChanging" :aria-busy="switchingServer || workspaceChanging">
     <div class="workspace-bar">
       <strong class="workspace-brand"><span class="workspace-logo" aria-hidden="true"><Icon name="box" :size="15" /></span>云舵</strong>
+      <WorkspaceSwitcher :key="user.id" :disabled="!!busy || switchingServer || workspaceChanging || !!productionPrompt" @changed="handleWorkspaceChanged" />
       <nav ref="workspaceTabsRef" class="workspace-tabs mercury-tabs" aria-label="工作区切换">
         <span class="mercury-pill" :style="mercuryStyle" aria-hidden="true"></span>
         <button v-for="ws in authz.data?.workspaces || []" :key="ws.code" :aria-pressed="workspace === ws.code" :disabled="switchingServer || !!productionPrompt" @click="switchWorkspace(ws.code as Workspace)"><Icon :name="ws.icon" :size="16" /><span>{{ ws.label }}</span></button>
@@ -1166,7 +1203,7 @@ useSerialPoll(pollSession, () => document.hidden ? 15000 : tasks.value.some(task
         </div>
         <span v-if="workspace === 'release' && page !== 'database-releases' && current && (discovering || discoveryStale || !discovered)" class="discovery-status" role="status">{{ discoveryText }}</span>
         <button data-tour="rediscover" type="button" v-show="workspace === 'release' && page !== 'database-releases'" class="bar-icon rediscover-trigger" :class="{ 'is-refreshing': discovering }" :disabled="!current || !!busy || discovering" :title="discovering ? '正在重新发现资源' : `重新发现资源（${discoveryText}）`" :aria-label="discovering ? '正在重新发现资源' : '重新发现资源'" @click="discover"><Icon name="refresh" :size="17" /></button>
-        <ReleaseInbox :key="user.id" :user="user" :items="myNotifications" :loaded="notificationsReady" :assistant-open="assistantOpen" @changed="myNotifications = $event" @open-task="openTask" @open-ai="openAIRecord" @open-work="id => navigate(`work/${id}`)" @open-project="id => navigate(`projects/${id}`)" @notify="toast" />
+        <ReleaseInbox :key="[user.id, activeWorkspaceGeneration].join(':')" :user="user" :items="myNotifications" :loaded="notificationsReady" :assistant-open="assistantOpen" @changed="myNotifications = $event" @open-task="openTask" @open-ai="openAIRecord" @open-work="id => navigate(`work/${id}`)" @open-project="id => navigate(`projects/${id}`)" @notify="toast" />
         <div ref="accountMenu" class="account-menu">
           <button type="button" class="account-trigger" aria-haspopup="menu" :aria-expanded="accountMenuOpen" :title="(user.name || user.username) + ' · ' + roleName()" @click="accountMenuOpen = !accountMenuOpen"><PlanAvatar :avatar="user.avatar" :name="user.name || user.username" :plan="user.plan" :size="24" /><span class="account-name">{{ user.name || user.username }}</span><Icon name="chevron-down" :size="14" /></button>
           <div v-if="accountMenuOpen" class="account-dropdown" role="menu">
@@ -1194,7 +1231,7 @@ useSerialPoll(pollSession, () => document.hidden ? 15000 : tasks.value.some(task
       </nav>
       <button type="button" class="nav-collapse" :aria-label="navCollapsed ? '展开侧栏' : '收起侧栏'" :title="navCollapsed ? '展开侧栏' : '收起侧栏'" @click="navCollapsed = !navCollapsed"><Icon name="panel-left" :size="16" /><span>收起侧栏</span></button>
     </aside>
-    <main class="main" :class="{ 'tools-main': !hasSidebar, 'terminal-main': workspace === 'terminal' }">
+    <main :key="activeWorkspaceGeneration" class="main" :class="{ 'tools-main': !hasSidebar, 'terminal-main': workspace === 'terminal' }">
       <!-- 生产环境保持持续可见的细条提示；将“减少二次确认”收拢于横幅右侧，语义合一并释放顶栏空间。 -->
       <div v-if="workspace === 'release' && page !== 'database-releases' && current?.production" class="production-banner" role="note"><Icon name="shield" :size="14" /><strong>生产环境 · {{ current.name }}</strong><span>{{ reducedProductionServer === serverId ? '已减少重复提醒；恢复、删除、清理及权限修改仍需确认。' : '发布、脚本执行与远程修改将额外确认。' }}</span><label class="ui-switch-label production-banner-toggle" title="仅本次页面会话、当前服务器生效。恢复、删除、清理和权限修改仍需确认。"><input type="checkbox" role="switch" class="ui-switch ui-switch-sm ui-switch-warn" :checked="reducedProductionServer === serverId" :disabled="!!busy || !!productionPrompt" @change="reducedProductionServer = ($event.target as HTMLInputElement).checked ? serverId : ''" /><span>减少二次确认</span></label></div>
       <div class="opsdeck-body" :class="{ 'with-terminal': terminalVisible && canTerminal, 'full-terminal': workspace === 'terminal' }">
@@ -1276,7 +1313,7 @@ useSerialPoll(pollSession, () => document.hidden ? 15000 : tasks.value.some(task
   <SpringModal :open="releaseOpen" :locked="!!busy" @close="releaseOpen = false" @closed="release = null"><form v-if="release" class="modal release-modal" @submit.prevent="advanceRelease"><div class="modal-heading"><h2>发布到 {{ release.site?.note || release.site?.name || release.container?.name }}</h2><button type="button" class="icon-button" aria-label="关闭" :disabled="!!busy" @click="releaseOpen = false"><Icon name="close" /></button></div><div class="release-target"><Icon :name="release.kind === 'site' ? 'globe' : 'box'" /><div><strong>{{ current?.name }} <span v-if="current?.production" class="badge production-badge">生产环境</span></strong><code>{{ release.site?.realPath || release.container?.jarPath }}</code></div></div><ol class="release-steps" aria-label="发布步骤"><li v-for="(label, i) in ['选择安装包', '核对目标', '确认发布']" :key="label" :class="{ active: releaseStep === i + 1 }" :aria-current="releaseStep === i + 1 ? 'step' : undefined"><span>{{ i + 1 }}</span>{{ label }}</li></ol><div v-show="releaseStep === 1"><UploadBox :kind="release.kind" :disabled="!!busy" @busy="setUploadBusy" @uploaded="uploaded" /><p class="muted upload-hint">上传不会立即发布。{{ release.kind === 'jar' ? '匹配当前容器的最新 JAR 会自动选中，确认后再发布。' : '校验通过后自动选中安装包，再点击下方“备份并发布”。' }}</p><p v-if="release.kind === 'jar' && !installChoices.length" class="muted">暂无与 {{ release.container?.name }} 对应的 JAR，请上传该服务的安装包。</p><label>{{ release.kind === 'jar' ? '对应容器的最新 JAR' : '或选择已有安装包' }}<select v-model="releaseForm.artifactId" :disabled="!!busy" :required="releaseStep === 1"><option value="">选择已上传安装包</option><option v-for="a in installChoices" :key="a.id" :value="a.id">{{ a.id === installChoices[0]?.id ? "【最新上传】" : "" }}{{ time(a.created) }} · {{ a.name }} · {{ bytes(a.size) }} · #{{ a.id.slice(0, 8) }}</option></select></label><div v-if="selectedArtifact" class="selected-artifact"><div><strong>{{ selectedArtifact.name }}</strong><span v-if="selectedArtifact.id === installChoices[0]?.id" class="badge green">最新上传</span><span v-else class="badge neutral">历史安装包</span></div><dl><dt>上传时间</dt><dd>{{ time(selectedArtifact.created) }}</dd><dt>大小</dt><dd>{{ bytes(selectedArtifact.size) }}</dd><dt>包编号</dt><dd><code>{{ selectedArtifact.id.slice(0, 8) }}</code></dd><dt>校验码</dt><dd><code :title="selectedArtifact.sha256">{{ selectedArtifact.sha256.slice(0, 16) }}…</code></dd></dl></div></div><div v-show="releaseStep === 2"><div v-if="release.site && release.site.shared.length > 1" class="warning"><strong>此目录被多个网站共用</strong><p>此次发布同时影响：{{ release.site.shared.join('、') }}</p><label class="checkbox"><input v-model="releaseForm.sharedConfirmed" type="checkbox" :required="releaseStep === 2" /><span>我已确认全部受影响的网站</span></label></div><template v-if="release.kind === 'jar' && release.container"><label class="checkbox"><input v-model="releaseForm.externalUpload" type="checkbox" :disabled="!!busy" /><span>已确认使用对象存储或不需要本地上传目录</span></label><label v-if="!releaseForm.externalUpload">运行时上传目录<input v-model.trim="releaseForm.uploadDir" :required="releaseStep === 2 && !!selectedArtifact?.uploadDirs?.length" placeholder="例如 /opt/upFiles；不使用本地上传可留空" :disabled="!!busy" /></label><p v-if="selectedArtifact?.uploadDirs?.length" class="muted">JAR 配置候选：{{ selectedArtifact.uploadDirs.join('、') }}。请核对当前启用配置和环境变量覆盖后的实际目录。</p><DirectoryMounts :key="serverId + '/' + release.container.name" :server-id="serverId" :container="release.container" :admin="admin" :upload-dir="releaseForm.externalUpload ? '' : releaseForm.uploadDir" :busy="!!busy" @ready="value => releaseMountReady = value" /></template><ReleaseDatabaseForm :key="releaseSeq" :busy="!!busy" @change="releaseDatabaseChanged" /></div><section v-if="releaseStep === 3" class="release-review"><h3>核对本次发布</h3><ReleaseSchedulePicker v-model="releaseForm.scheduledFor" :disabled="!!busy" :local-mode="!!user?.localMode" :has-database="!!releaseDatabase" /><dl><dt>目标服务器</dt><dd>{{ current?.name }}</dd><dt>发布目标</dt><dd>{{ release.site?.note || release.site?.name || release.container?.name }}</dd><dt>安装包</dt><dd>{{ selectedArtifact?.name }} · {{ bytes(selectedArtifact?.size || 0) }}<br /><code>{{ selectedArtifact?.sha256 }}</code></dd><dt>目标路径</dt><dd><code>{{ release.site?.realPath || release.container?.jarPath }}</code></dd><dt v-if="release.site">影响网站</dt><dd v-if="release.site">{{ release.site.shared.join('、') || release.site.name }}</dd><dt v-if="release.kind === 'jar'">上传目录</dt><dd v-if="release.kind === 'jar'">{{ releaseForm.externalUpload ? '使用对象存储或无需本地目录' : releaseForm.uploadDir || '未设置' }}</dd><dt>数据库变更</dt><dd v-if="releaseDatabase">{{ releaseDatabase.connectionName }} · {{ releaseDatabase.database ? releaseDatabase.database + " / " : "" }}{{ releaseDatabase.schema }}<span v-if="releaseDatabase.production" class="badge production-badge">生产库</span><br />{{ releaseDatabase.statements }} 条语句，{{ releaseDatabase.phase === 'before' ? '应用切换前' : '发布验证通过后' }}执行；{{ releaseDatabase.noBackup ? '不备份任何表' : '先备份 ' + releaseDatabase.tables.map(t => t.table).join('、') }}{{ releaseDatabase.rollbackSql.trim() ? '；已提供回滚脚本' : '' }}</dd><dd v-else>无</dd></dl></section><div class="release-summary"><Icon name="shield" :size="18" /><span>{{ release.kind === 'jar' && !releaseDatabase ? '按服务器并发额度执行。' : '按服务器队列依次执行。' }}先备份旧版，再{{ release.kind === 'site' ? '替换前端目录' : '构建镜像并重建选中容器' }}。失败后尝试恢复旧版。</span></div><div class="modal-footer release-footer"><button v-if="releaseStep > 1" type="button" class="secondary step-back" :disabled="!!busy" @click="releaseStep--">上一步</button><button type="button" class="secondary" :disabled="!!busy" @click="releaseOpen = false">取消</button><button v-if="releaseStep < 3" type="submit" class="primary" :disabled="!!busy || !selectedArtifact || (releaseStep === 2 && ((release.kind === 'jar' && !releaseMountReady) || (release.site && release.site.shared.length > 1 && !releaseForm.sharedConfirmed) || !releaseDatabaseReady))">{{ releaseStep === 1 ? '下一步：核对目标' : '下一步：确认发布' }}<Icon name="arrow" :size="16" /></button><button v-else type="submit" class="primary" :disabled="!!busy || !selectedArtifact || (release.kind === 'jar' && !releaseMountReady) || !releaseDatabaseReady">{{ releaseForm.scheduledFor ? '创建定时发布' : '备份并发布' }}<Icon name="arrow" :size="16" /></button></div></form></SpringModal>
   <SpringModal :open="noteOpen" :locked="!!busy" @close="noteOpen = false" @closed="noteSite = null"><form v-if="noteSite" class="modal" @submit.prevent="saveNote"><div class="modal-heading"><h2>网站备注</h2><button type="button" class="icon-button" aria-label="关闭" :disabled="!!busy" @click="noteOpen = false"><Icon name="close" /></button></div><p><strong>{{ noteSite.name }}</strong></p><p class="muted">{{ noteSite.domains.join('、') }}</p><label>备注<textarea v-model="siteNote" maxlength="200" rows="3" placeholder="例如：培训系统管理后台" :disabled="!!busy" /></label><p class="muted">仅保存在 OpsDeck 中，不修改服务器配置。留空保存可清除备注。</p><div class="modal-footer"><button type="button" class="secondary" :disabled="!!busy" @click="noteOpen = false">取消</button><button class="primary" :disabled="!!busy">保存备注</button></div></form></SpringModal>
   <SpringModal :open="assistantModePrompt && !!user" :locked="assistantSaving" @close="assistantModePrompt = false"><div class="modal"><div class="modal-heading"><h2>桌宠已关闭，小柚还可以留在页面里</h2><button class="icon-button" aria-label="关闭" @click="assistantModePrompt = false"><Icon name="close" /></button></div><p>选择“仅在页面显示”后，小柚和网页版一样，只在 OpsDeck 页面里悬浮和聊天。之后可在头像菜单重新开启桌面桌宠。</p><div class="modal-footer"><button class="secondary" :disabled="assistantSaving" @click="setPageAssistant(false)">隐藏页面悬浮入口</button><button class="primary" :disabled="assistantSaving" @click="setPageAssistant(true)">仅在页面显示</button></div></div></SpringModal>
-  <component :is="desktopAssistant ? DesktopAssistantProxy : FloatingAssistant" v-if="user && assistantPreferencesReady" :inline-mode="!desktopPetEnabled" :companion-enabled="companionEnabled" :server-id="serverId" ref="assistantRef" :key="user.id" :user="user" :show-assistant="showAssistant" :appearance="assistantAppearance" :settings="assistantSettings" :companion="companionCue" @remember-record="(id: string) => openMemory(id)" @open-memory="(id: string) => openMemory(undefined, id)" @dismiss-companion="dismissCompanion" @inspect-task="openTask" @analyze-task="(id: string) => { dismissCompanion(); void openAIQuestion(id) }" @open-change="assistantOpen = $event" @use-sql="insertAssistantSQL" @use-command="insertAssistantCommand" @changed="reloadAINotifications" />
+  <component :is="desktopAssistant ? DesktopAssistantProxy : FloatingAssistant" v-if="user && assistantPreferencesReady" :inline-mode="!desktopPetEnabled" :companion-enabled="companionEnabled" :server-id="serverId" ref="assistantRef" :key="[user.id, activeWorkspaceGeneration].join(':')" :user="user" :show-assistant="showAssistant" :appearance="assistantAppearance" :settings="assistantSettings" :companion="companionCue" @remember-record="(id: string) => openMemory(id)" @open-memory="(id: string) => openMemory(undefined, id)" @dismiss-companion="dismissCompanion" @inspect-task="openTask" @analyze-task="(id: string) => { dismissCompanion(); void openAIQuestion(id) }" @open-change="assistantOpen = $event" @use-sql="insertAssistantSQL" @use-command="insertAssistantCommand" @changed="reloadAINotifications" />
   <AIAskDialog :open="aiOpen" :task-id="aiTaskId || undefined" :record-id="aiRecordId || undefined" @close="aiOpen = false" @changed="reloadAINotifications" />
   <TaskDialog v-if="chosenTask" :key="chosenTask.id" :task="chosenTask" :can-schedule="(user?.id === chosenTask.actorId || authz.data?.super) && can(chosenTask.kind === 'site' ? 'site.release' : 'container.release')" @schedule-changed="reload" :open="taskOpen" :can-write="canAny('backup.restore', 'task.resolve')" :busy="!!busy" @close="taskOpen = false" @closed="taskId = ''" @resolve-remote="resolveRemote" :can-resolve-database="!!(user?.id === chosenTask.actorId || authz.data?.super) && can('task.resolve') && can('database.release')" @resolve-database="resolveDatabase" @inspect="inspect" @rollback="rollback" @ask="t => openAIQuestion(t.id)" :admin="can('backup.delete')" @restore-database="restoreDatabase" @drop-database-backups="dropDatabaseBackups" />
   <JarReuseDialog />

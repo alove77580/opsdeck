@@ -446,14 +446,14 @@ func (a *App) saveMenuPreferences(w http.ResponseWriter, r *http.Request) {
 
 // MyAuthorization 是当前账号的授权摘要，不返回他人授权或机密。
 type MyAuthorization struct {
-	User              UserOption  `json:"user"`              // 当前账号
-	Roles             []RoleBrief `json:"roles"`             // 有效角色
-	Super             bool        `json:"super"`             // 是否超级管理员
-	Permissions       []string    `json:"permissions"`       // 具备的能力（不含数据范围）
-	Workspaces        []Workspace `json:"workspaces"`        // 可访问的顶部工作区
-	Menus             []MenuItem  `json:"menus"`             // 可访问菜单
-	PermissionVersion string      `json:"permissionVersion"` // 权限版本标识，变化时前端刷新菜单与缓存
-	ServerScope       string      `json:"serverScope"`       // 服务器可访问摘要：all、partial、none
+	User              UserOption            `json:"user"`              // 当前账号
+	Roles             []RoleBrief           `json:"roles"`             // 有效角色
+	Super             bool                  `json:"super"`             // 是否超级管理员
+	Permissions       []string              `json:"permissions"`       // 具备的能力（不含数据范围）
+	Workspaces        []NavigationWorkspace `json:"workspaces"`        // 可访问的顶部工作区
+	Menus             []MenuItem            `json:"menus"`             // 可访问菜单
+	PermissionVersion string                `json:"permissionVersion"` // 权限版本标识，变化时前端刷新菜单与缓存
+	ServerScope       string                `json:"serverScope"`       // 服务器可访问摘要：all、partial、none
 }
 
 func (a *App) myAuthorization(w http.ResponseWriter, r *http.Request) {
@@ -491,7 +491,7 @@ func (a *App) myAuthorization(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if out.Workspaces == nil {
-		out.Workspaces = []Workspace{}
+		out.Workspaces = []NavigationWorkspace{}
 	}
 	out.PermissionVersion = a.permissionVersion(r, u.ID, z)
 	out.ServerScope = "none"

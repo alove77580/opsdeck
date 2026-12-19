@@ -38,7 +38,9 @@ type attempt struct {
 	Since time.Time
 }
 type App struct {
-	points *pointsState // 积分规则与账本状态
+	workspaces   *workspaceState                 // 组织与邀请元数据
+	desktopCodes map[string]desktopAuthorization // 一次性桌面授权码，由会话锁保护
+	points       *pointsState                    // 积分规则与账本状态
 
 	distribution *distributionState            // GitHub 发布目录与加速线路缓存
 	relay        *relayState                   // 官方多中继池注册与发现状态
@@ -95,6 +97,10 @@ func New(dir, webDir string) (*App, error) {
 		return nil, err
 	}
 	if err = a.recoverPointsTransaction(); err != nil {
+		_ = a.collab.close()
+		return nil, err
+	}
+	if err = a.initWorkspaces(); err != nil {
 		_ = a.collab.close()
 		return nil, err
 	}
@@ -194,11 +200,16 @@ func (a *App) user(r *http.Request) (User, bool) {
 	if internal {
 		s.User.ID = actor
 	} else {
-		cookie, err := r.Cookie("autoship_session")
-		if err != nil {
+		token := ""
+		if header := r.Header.Get("Authorization"); strings.HasPrefix(header, "Bearer ") {
+			token = strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
+		} else if cookie, err := r.Cookie("autoship_session"); err == nil {
+			token = cookie.Value
+		}
+		if token == "" {
 			return User{}, false
 		}
-		key := sessionKey(cookie.Value)
+		key := sessionKey(token)
 		a.mu.Lock()
 		var exists bool
 		s, exists = a.sessions[key]
@@ -262,6 +273,9 @@ func (a *App) newHandler() http.Handler {
 	a.registerCommercial(m)
 	a.registerDAU(m)
 	a.registerOAuthAndProfile(m)
+	a.registerWorkspace(m)
+	a.registerDesktopAuth(m)
+	a.registerAnnouncementsAndRelayPing(m)
 	rt("GET /api/my-notifications", "", a.listMyNotifications)
 	rt("POST /api/my-notifications", "", a.updateMyNotifications)
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
@@ -361,6 +375,7 @@ func (a *App) newHandler() http.Handler {
 	rt("POST /api/servers/{id}/jar-reuse-check", "container.release", a.jarReuseCheckHTTP)
 	rt("GET /api/servers", "server.view", a.listServers)
 	rt("POST /api/servers", "server.manage", a.saveServer)
+	rt("DELETE /api/servers/{id}", "server.manage", a.deleteWorkspaceServerHTTP)
 	rt("POST /api/servers/probe", "server.manage", a.probe)
 	rt("POST /api/servers/{id}/test-connection", "server.test", a.testServerConnection)
 	rt("POST /api/servers/{id}/discover", "server.view", a.discoverHTTP)
@@ -391,6 +406,7 @@ func (a *App) newHandler() http.Handler {
 	m.HandleFunc("GET /api/local-sync/credentials-status", a.localCredentialsStatusHTTP)
 	rt("POST /api/tasks/report-local", "", a.reportLocalTaskHTTP)
 	rt("POST /api/releases", "", a.releaseHTTP)
+	rt("POST /api/tasks", "", a.releaseHTTP)
 	rt("POST /api/tasks/{id}/schedule", "task.view", a.scheduleReleaseHTTP)
 	rt("POST /api/tasks/{id}/sync-remote", "task.view", a.syncRemoteTaskHTTP)
 	rt("GET /api/tasks", "task.view", a.listTasks)
@@ -616,6 +632,7 @@ func (a *App) saveServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s := in.Server
+	s.WorkspaceID = requestWorkspaceID(r)
 	// 新增服务器需要“全部服务器”范围；修改已有服务器需要覆盖该服务器的授权。
 	if z, e := a.authzFor(r, u.ID); e != nil || (s.ID == "" && !z.canAllResources("server", "server.manage")) || (s.ID != "" && !z.canServer("server.manage", s.ID)) {
 		fail(w, 403, "当前账号没有该服务器的配置权限")
@@ -718,12 +735,28 @@ func (a *App) saveServer(w http.ResponseWriter, r *http.Request) {
 	}
 	// 新增服务器时校验当前账号套餐的服务器数量上限
 	if s.ID == "" && a.shouldEnforceQuotaLocked(u.ID) {
+		if isCloudMode() {
+			if ws, ok := r.Context().Value(workspaceContextKey{}).(Workspace); ok && ws.Type == "org" {
+				for _, owner := range a.store.state.Users {
+					if owner.ID == ws.OwnerUserID {
+						u = owner
+						break
+					}
+				}
+			}
+		}
 		sub := a.effectiveEntitlementsLocked(u, a.now())
-		if sub.MaxServers > 0 && len(a.store.state.Servers) >= sub.MaxServers {
+		usedServers := 0
+		for _, existing := range a.store.state.Servers {
+			if resourceBelongsToWorkspace(existing.WorkspaceID, s.WorkspaceID) {
+				usedServers++
+			}
+		}
+		if sub.MaxServers > 0 && usedServers >= sub.MaxServers {
 			writeJSON(w, 403, map[string]any{
-				"error":      fmt.Sprintf("已达到当前套餐服务器上限（%d/%d 台），请升级会员套餐以添加更多服务器", len(a.store.state.Servers), sub.MaxServers),
+				"error":      fmt.Sprintf("已达到当前套餐服务器上限（%d/%d 台），请升级会员套餐以添加更多服务器", usedServers, sub.MaxServers),
 				"code":       "SERVER_LIMIT_REACHED",
-				"used":       len(a.store.state.Servers),
+				"used":       usedServers,
 				"maxServers": sub.MaxServers,
 				"plan":       sub.Plan,
 			})
@@ -918,7 +951,12 @@ func (a *App) listArtifacts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.store.mu.RLock()
-	out := append([]Artifact{}, a.store.state.Artifacts...)
+	out := []Artifact{}
+	for _, item := range a.store.state.Artifacts {
+		if resourceBelongsToWorkspace(item.WorkspaceID, requestWorkspaceID(r)) {
+			out = append(out, item)
+		}
+	}
 	for i := range out {
 		out[i].ProtectedReason = a.artifactProtectedLocked(out[i].ID)
 	}
@@ -972,7 +1010,7 @@ func (a *App) upload(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "仅支持 .zip 和 .jar")
 		return
 	}
-	artifact := Artifact{ID: newID(), Name: name, Kind: kind, Created: time.Now()}
+	artifact := Artifact{WorkspaceID: requestWorkspaceID(r), ID: newID(), Name: name, Kind: kind, Created: time.Now()}
 	filename := filepath.Join(a.store.dir, "uploads", artifact.ID)
 	f, err := os.OpenFile(filename, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
@@ -1064,7 +1102,7 @@ func (a *App) releaseHTTP(w http.ResponseWriter, r *http.Request) {
 	a.store.mu.RLock()
 	var artifact Artifact
 	for _, x := range a.store.state.Artifacts {
-		if x.ID == in.ArtifactID {
+		if x.ID == in.ArtifactID && resourceBelongsToWorkspace(x.WorkspaceID, requestWorkspaceID(r)) {
 			artifact = x
 			break
 		}
@@ -1074,6 +1112,10 @@ func (a *App) releaseHTTP(w http.ResponseWriter, r *http.Request) {
 		artifact.UploadDirs = jarUploadDirs(filepath.Join(a.store.dir, "uploads", artifact.ID))
 	}
 	if artifact.ID == "" || artifact.Kind != in.Kind {
+		if isCloudMode() && artifact.ID == "" {
+			fail(w, 404, "安装包不存在或无权访问")
+			return
+		}
 		fail(w, 400, "安装包不存在或类型不匹配")
 		return
 	}
@@ -1158,7 +1200,7 @@ func (a *App) releaseHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "没有可用备份目录")
 		return
 	}
-	t := Task{ID: newID(), ServerID: s.ID, ServerName: s.Name, Kind: in.Kind, Target: in.Target, TargetName: targetName, ArtifactID: artifact.ID, ReuseTaskID: in.ReuseTaskID, Status: "queued", Actor: u.Username, ActorID: u.ID, Created: time.Now(), Events: []Event{{At: time.Now(), Message: "已进入服务器发布队列，按提交顺序执行；关闭浏览器不影响排队"}}}
+	t := Task{ID: newID(), WorkspaceID: s.WorkspaceID, ServerID: s.ID, ServerName: s.Name, Kind: in.Kind, Target: in.Target, TargetName: targetName, ArtifactID: artifact.ID, ReuseTaskID: in.ReuseTaskID, Status: "queued", Actor: u.Username, ActorID: u.ID, Created: time.Now(), Events: []Event{{At: time.Now(), Message: "已进入服务器发布队列，按提交顺序执行；关闭浏览器不影响排队"}}}
 	if container != nil {
 		a.store.mu.RLock()
 		t.DirectoryMounts = append([]DirectoryMount(nil), a.store.state.ServiceMounts[s.ID][container.Name]...)

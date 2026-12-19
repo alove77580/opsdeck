@@ -109,7 +109,15 @@ func (a *App) releaseDatabaseAllowed(u User, item DatabaseConnection) bool {
 	if item.ReadOnly {
 		return false
 	}
-	z, err := a.loadAuthz(context.Background(), u.ID)
+	var z *authz
+	var err error
+	if isCloudMode() {
+		r, _ := http.NewRequest("GET", "http://localhost/", nil)
+		r.Header.Set("X-OpsDeck-Workspace", item.WorkspaceID)
+		z, err = a.authzFor(r, u.ID)
+	} else {
+		z, err = a.loadAuthz(context.Background(), u.ID)
+	}
 	if err != nil || !z.canDatabase("database.release", item.ID) {
 		return false
 	}
@@ -421,6 +429,22 @@ func (a *App) releaseDatabaseCheck(w http.ResponseWriter, r *http.Request) {
 
 // prepareReleaseDatabase 在提交发布时完成全部只读校验，返回任务快照与脚本正文。
 func (a *App) prepareReleaseDatabase(ctx context.Context, u User, in *releaseDatabaseInput) (*ReleaseDatabase, string, string, error) {
+	if isCloudMode() {
+		if ws, ok := ctx.Value(workspaceContextKey{}).(Workspace); ok {
+			a.store.mu.RLock()
+			allowed := false
+			for _, v := range a.store.state.Databases {
+				if v.ID == in.ConnectionID && resourceBelongsToWorkspace(v.WorkspaceID, ws.ID) {
+					allowed = true
+					break
+				}
+			}
+			a.store.mu.RUnlock()
+			if !allowed {
+				return nil, "", "", newStatusError(404, "数据库连接不存在或不属于当前工作区")
+			}
+		}
+	}
 	if in.Phase != "before" && in.Phase != "after" {
 		return nil, "", "", newStatusError(400, "请选择数据库变更的执行时机")
 	}

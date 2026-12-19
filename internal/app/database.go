@@ -27,6 +27,8 @@ import (
 
 // DatabaseConnection 只保存连接元数据；认证密码保存在加密字段中。
 type DatabaseConnection struct {
+	WorkspaceID string `json:"workspaceId,omitempty"` // 资源所属工作区
+
 	ID                string `json:"id"`                  // 连接唯一编号
 	Revision          string `json:"revision"`            // 连接配置版本，防止对变更后的目标提交旧数据
 	Name              string `json:"name"`                // 显示名称
@@ -181,7 +183,7 @@ func (a *App) databaseSave(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "请填写有效的 SSH 地址、端口、用户名和已核对的主机指纹")
 		return
 	}
-	item := DatabaseConnection{ID: input.ID, Name: input.Name, Driver: input.Driver, Host: input.Host, Port: input.Port, Database: input.Database, Username: input.Username, TLS: input.TLS, ReadOnly: input.ReadOnly, Production: input.Production, ReleaseLinked: input.ReleaseLinked, SSHEnabled: input.SSHEnabled, SSHHost: input.SSHHost, SSHPort: input.SSHPort, SSHUsername: input.SSHUsername, SSHFingerprint: input.SSHFingerprint}
+	item := DatabaseConnection{WorkspaceID: requestWorkspaceID(r), ID: input.ID, Name: input.Name, Driver: input.Driver, Host: input.Host, Port: input.Port, Database: input.Database, Username: input.Username, TLS: input.TLS, ReadOnly: input.ReadOnly, Production: input.Production, ReleaseLinked: input.ReleaseLinked, SSHEnabled: input.SSHEnabled, SSHHost: input.SSHHost, SSHPort: input.SSHPort, SSHUsername: input.SSHUsername, SSHFingerprint: input.SSHFingerprint}
 	a.store.mu.Lock()
 	defer a.store.mu.Unlock()
 	index := -1

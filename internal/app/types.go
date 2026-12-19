@@ -11,6 +11,8 @@ type ManualSiteBinding struct {
 }
 
 type Server struct {
+	WorkspaceID string `json:"workspaceId,omitempty"` // 资源所属工作区
+
 	JarConcurrency int `json:"jarConcurrency"` // JAR 发布并发上限；零表示自动推荐，手动范围为一至十六
 
 	ID               string              `json:"id"`                         // 资源唯一编号；服务器、账号、安装包和任务使用随机编号
@@ -79,6 +81,10 @@ type CaptchaConfig struct {
 
 // UserSubscription 记录云端模式或商业化账号的订阅套餐、额度与权益。
 type UserSubscription struct {
+	MaxCreateOrgs int `json:"maxCreateOrgs"` // 可创建组织上限，零表示不限
+	MaxJoinOrgs   int `json:"maxJoinOrgs"`   // 可加入组织上限，零表示不限
+	MaxOrgMembers int `json:"maxOrgMembers"` // 每个组织成员上限，零表示不限
+
 	BonusServers           int        `json:"bonusServers,omitempty"`          // 永久额外服务器数
 	BonusDevices           int        `json:"bonusDevices,omitempty"`          // 永久额外在线设备数
 	PremiumRelayExpiresAt  *time.Time `json:"premiumRelayExpiresAt,omitempty"` // 优质中继自动连接到期时间
@@ -132,6 +138,10 @@ type IssuedLicense struct {
 
 // PlanPricingConfig 记录商业管理后台可配置的套餐定价、配额、权益与官网展示文案。
 type PlanPricingConfig struct {
+	MaxCreateOrgs int `json:"maxCreateOrgs"` // 可创建组织上限，零表示不限
+	MaxJoinOrgs   int `json:"maxJoinOrgs"`   // 可加入组织上限，零表示不限
+	MaxOrgMembers int `json:"maxOrgMembers"` // 每个组织成员上限，零表示不限
+
 	Code              string   `json:"code"`                   // 套餐标识：free / pro / team / enterprise
 	Name              string   `json:"name"`                   // 套餐展示名称
 	Subtitle          string   `json:"subtitle,omitempty"`     // 套餐定位副标题
@@ -277,6 +287,8 @@ type Discovery struct {
 	At         time.Time           `json:"at"`         // 事件或发现完成时间
 }
 type Artifact struct {
+	WorkspaceID string `json:"workspaceId,omitempty"` // 资源所属工作区
+
 	ProtectedReason string    `json:"protectedReason,omitempty"` // 列表展示的使用中保护原因，不作为持久状态
 	UploadDirs      []string  `json:"uploadDirs,omitempty"`      // 从 JAR 配置识别的上传目录候选，仍需核对运行时覆盖配置
 	ID              string    `json:"id"`                        // 资源唯一编号；服务器、账号、安装包和任务使用随机编号
@@ -305,6 +317,8 @@ type ScheduledReleasePlan struct {
 	RemoteSyncError string         `json:"remoteSyncError,omitempty"` // 最近一次远端同步失败原因
 }
 type Task struct {
+	WorkspaceID string `json:"workspaceId,omitempty"` // 资源所属工作区
+
 	RequestDigest string                `json:"requestDigest,omitempty"` // 独立 SQL 任务的原始请求摘要，用于重试去重，不含脚本或凭据原文
 	LogSummary    *TaskLogSummary       `json:"logSummary,omitempty"`    // 完成任务的日志摘要，完整日志保存在独立审计文件中
 	ScheduledFor  *time.Time            `json:"scheduledFor,omitempty"`  // 计划发布时间，使用带时区的绝对时间
@@ -368,20 +382,21 @@ type BackupPolicy struct {
 	LastError     string     `json:"lastError,omitempty"`   // 最近一次清理失败原因，不包含认证资料
 }
 type State struct {
-	Databases              []DatabaseConnection        `json:"databases,omitempty"`              // 数据库连接配置，密码加密保存
-	AIMemories             []AIMemory                  `json:"aiMemories,omitempty"`             // 按账号隔离的候选与已确认长期记忆
-	AIMemorySettings       map[string]AIMemorySettings `json:"aiMemorySettings,omitempty"`       // 按账号保存提取和召回开关
-	AIImages               map[string]AIStoredImage    `json:"aiImages,omitempty"`               // 按账号保存聊天图片的元数据，文件单独存放
-	AIConversations        []AIConversation            `json:"aiConversations,omitempty"`        // 按账号隔离的连续聊天会话，历史问答可迁入
-	AIPreferences          map[string]AIPreference     `json:"aiPreferences,omitempty"`          // 按账号保存悬浮助手是否显示
-	NoticeStates           map[string]NoticeState      `json:"noticeStates,omitempty"`           // 按账号编号保存通知已读和清空状态，不删除发布或 AI 历史
-	AIConfig               AIConfig                    `json:"aiConfig"`                         // 旧版全局配置，仅保留兼容存档，不作为账号调用的后备配置
-	AIConfigs              map[string]AIConfig         `json:"aiConfigs,omitempty"`              // 按账号编号隔离的平台、默认模型和加密接口密钥
-	AIConfigAccountScoped  bool                        `json:"aiConfigAccountScoped"`            // 已完成账号隔离升级，防止后续删减账号时重新分配旧全局配置
-	JarDirsDefaultMigrated bool                        `json:"jarDirsDefaultMigrated,omitempty"` // 已完成历史服务器默认 JAR 目录迁移，新建服务器不再默认 /ldmc
-	AIRecords              []AIRecord                  `json:"aiRecords,omitempty"`              // 持久化 AI 询问、测试、用量和估算费用
-	Notifications          []NotificationChannel       `json:"notifications,omitempty"`          // 管理员配置的通知渠道，认证配置加密保存
-	Scripts                []RemoteScript              `json:"scripts"`                          // 只保存远程脚本绑定，不保存脚本正文
+	WorkspaceArtifactPolicies map[string]ArtifactPolicy   `json:"workspaceArtifactPolicies,omitempty"` // 云端各工作区独立的安装包保留策略
+	Databases                 []DatabaseConnection        `json:"databases,omitempty"`                 // 数据库连接配置，密码加密保存
+	AIMemories                []AIMemory                  `json:"aiMemories,omitempty"`                // 按账号隔离的候选与已确认长期记忆
+	AIMemorySettings          map[string]AIMemorySettings `json:"aiMemorySettings,omitempty"`          // 按账号保存提取和召回开关
+	AIImages                  map[string]AIStoredImage    `json:"aiImages,omitempty"`                  // 按账号保存聊天图片的元数据，文件单独存放
+	AIConversations           []AIConversation            `json:"aiConversations,omitempty"`           // 按账号隔离的连续聊天会话，历史问答可迁入
+	AIPreferences             map[string]AIPreference     `json:"aiPreferences,omitempty"`             // 按账号保存悬浮助手是否显示
+	NoticeStates              map[string]NoticeState      `json:"noticeStates,omitempty"`              // 按账号编号保存通知已读和清空状态，不删除发布或 AI 历史
+	AIConfig                  AIConfig                    `json:"aiConfig"`                            // 旧版全局配置，仅保留兼容存档，不作为账号调用的后备配置
+	AIConfigs                 map[string]AIConfig         `json:"aiConfigs,omitempty"`                 // 按账号编号隔离的平台、默认模型和加密接口密钥
+	AIConfigAccountScoped     bool                        `json:"aiConfigAccountScoped"`               // 已完成账号隔离升级，防止后续删减账号时重新分配旧全局配置
+	JarDirsDefaultMigrated    bool                        `json:"jarDirsDefaultMigrated,omitempty"`    // 已完成历史服务器默认 JAR 目录迁移，新建服务器不再默认 /ldmc
+	AIRecords                 []AIRecord                  `json:"aiRecords,omitempty"`                 // 持久化 AI 询问、测试、用量和估算费用
+	Notifications             []NotificationChannel       `json:"notifications,omitempty"`             // 管理员配置的通知渠道，认证配置加密保存
+	Scripts                   []RemoteScript              `json:"scripts"`                             // 只保存远程脚本绑定，不保存脚本正文
 
 	SMTPConfig       *SMTPConfig                 `json:"smtpConfig,omitempty"`       // 商业化邮件发信配置，密码密文保存
 	CaptchaConfig    *CaptchaConfig              `json:"captchaConfig,omitempty"`    // 商业化人机验证配置，Secret Key 密文保存

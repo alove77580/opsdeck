@@ -150,7 +150,7 @@ func (a *App) aiGetImage(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "图片不存在")
 		return
 	}
-	aiAdmin := a.can(r, u, "ai.manage")
+	aiAdmin := !isCloudMode() && a.can(r, u, "ai.manage")
 	a.store.mu.Lock()
 	item, exists := a.store.state.AIImages[id]
 	allowed := exists && item.ActorID == u.ID

@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod desktop;
+mod official_auth;
 mod star_support;
 mod distribution;
 mod dynamic_plugins;
@@ -17,6 +18,7 @@ mod plugins;
 mod sync_util;
 mod updater;
 use tauri::{Manager, WindowEvent};
+use tauri_plugin_deep_link::DeepLinkExt;
 
 fn main() {
     #[cfg(target_os = "windows")]
@@ -29,6 +31,7 @@ fn main() {
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            // single-instance 的 deep-link 功能将协议参数转交给 on_open_url。
             desktop::show(app)
         }))
         .plugin(
@@ -36,6 +39,7 @@ fn main() {
                 .app_name("云舵")
                 .build(),
         )
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -56,6 +60,13 @@ fn main() {
             let handle = app.handle().clone();
             let gateway = tauri::async_runtime::block_on(gateway::start(handle, data_dir.clone()))?;
             desktop::set_gateway_origin(app.handle(), gateway.origin.clone());
+            let auth_handle = app.handle().clone();
+            app.deep_link().on_open_url(move |event| {
+                for url in event.urls() { gateway::receive_auth_callback(&auth_handle, url.as_str()); }
+            });
+            if let Ok(Some(urls)) = app.deep_link().get_current() {
+                for url in urls { gateway::receive_auth_callback(app.handle(), url.as_str()); }
+            }
             plugins::init(
                 app.handle(),
                 data_dir,

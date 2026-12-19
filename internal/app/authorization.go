@@ -28,16 +28,23 @@ type roleGrant struct {
 
 // authz 是一次请求中当前账号的完整授权快照，每个请求从数据库实时加载。
 type authz struct {
-	UserID string      // 当前用户
-	Super  bool        // 是否持有有效超级管理员角色
-	Grants []roleGrant // 有效角色
-	Epoch  int64       // 全局权限版本
+	Cloud              bool            // 云端资源权限必须受工作区边界约束
+	WorkspaceRole      string          // 当前工作区成员角色
+	WorkspaceServers   map[string]bool // 当前工作区服务器快照
+	WorkspaceDatabases map[string]bool // 当前工作区数据库快照
+	UserID             string          // 当前用户
+	Super              bool            // 是否持有有效超级管理员角色
+	Grants             []roleGrant     // 有效角色
+	Epoch              int64           // 全局权限版本
 }
 
 // has 判断任一角色具备该能力（不涉及数据范围，用于页面与全局能力）。
 func (z *authz) has(perm string) bool {
 	if z == nil {
 		return false
+	}
+	if z.Cloud && workspacePermission(perm) {
+		return workspaceRolePermission(z.WorkspaceRole, perm)
 	}
 	if z.Super {
 		return true
@@ -53,6 +60,21 @@ func (z *authz) has(perm string) bool {
 // resourceAllowed 判断某角色内同时具备能力与覆盖该服务器/数据库的授权。
 func (z *authz) resourceAllowed(kind, perm, id string) bool {
 	if z == nil {
+		return false
+	}
+	if z.Cloud {
+		if !workspaceRolePermission(z.WorkspaceRole, perm) {
+			return false
+		}
+		if id == "\x00all-only" {
+			return true
+		}
+		if kind == "server" {
+			return z.WorkspaceServers[id]
+		}
+		if kind == "database" {
+			return z.WorkspaceDatabases[id]
+		}
 		return false
 	}
 	if z.Super {
@@ -250,7 +272,47 @@ func (a *App) authzFor(r *http.Request, userID string) (*authz, error) {
 	if z, ok := r.Context().Value(authzContextKey{}).(*authz); ok && z.UserID == userID {
 		return z, nil
 	}
-	return a.loadAuthz(r.Context(), userID)
+	z, err := a.loadAuthz(r.Context(), userID)
+	if err != nil || !isCloudMode() {
+		return z, err
+	}
+	var u User
+	a.store.mu.RLock()
+	for _, v := range a.store.state.Users {
+		if v.ID == userID {
+			u = v
+			break
+		}
+	}
+	a.store.mu.RUnlock()
+	ws, m, err := a.resolveRequestWorkspace(r, u)
+	if err != nil {
+		return nil, err
+	}
+	z.Cloud = true
+	z.WorkspaceRole = m.Role
+	z.WorkspaceServers = map[string]bool{}
+	z.WorkspaceDatabases = map[string]bool{}
+	restrictSrv := m.Role != "owner" && m.Role != "admin" && m.RestrictServers
+	allowedSrv := map[string]bool{}
+	if restrictSrv {
+		for _, sid := range m.AllowedServerIDs {
+			allowedSrv[sid] = true
+		}
+	}
+	a.store.mu.RLock()
+	defer a.store.mu.RUnlock()
+	for _, v := range a.store.state.Servers {
+		if resourceBelongsToWorkspace(v.WorkspaceID, ws.ID) && (!restrictSrv || allowedSrv[v.ID]) {
+			z.WorkspaceServers[v.ID] = true
+		}
+	}
+	for _, v := range a.store.state.Databases {
+		if resourceBelongsToWorkspace(v.WorkspaceID, ws.ID) {
+			z.WorkspaceDatabases[v.ID] = true
+		}
+	}
+	return z, nil
 }
 
 // accountState 读取生命周期状态；不存在记录视为未迁移账号，一律拒绝。
@@ -332,10 +394,25 @@ func (a *App) route(m *http.ServeMux, pattern, perm string, h http.HandlerFunc) 
 			fail(w, 401, "请先登录")
 			return
 		}
-		z, err := a.loadAuthz(r.Context(), u.ID)
+		z, err := a.authzFor(r, u.ID)
 		if err != nil {
-			fail(w, 500, "权限数据读取失败")
+			failErr(w, err)
 			return
+		}
+		if isCloudMode() && pattern == "POST /api/users" && !z.Super {
+			fail(w, 403, "云端模式请通过组织邀请链接添加成员")
+			return
+		}
+		if isCloudMode() {
+			ws, _, e := a.resolveRequestWorkspace(r, u)
+			if e != nil {
+				failErr(w, e)
+				return
+			}
+			r = r.WithContext(context.WithValue(r.Context(), workspaceContextKey{}, ws))
+			if !a.checkWorkspaceResourcePath(w, r, ws.ID) {
+				return
+			}
 		}
 		if perm != "" && !z.has(perm) {
 			fail(w, 403, "当前账号没有此操作权限")
@@ -390,6 +467,16 @@ func (a *App) taskServer(id string) (string, bool) {
 func (a *App) stillAuthorized(ctx context.Context, userID, perm, serverID string) bool {
 	if a.accountState(ctx, userID) != "active" {
 		return false
+	}
+	if isCloudMode() {
+		s, err := a.store.server(serverID)
+		if err != nil {
+			return false
+		}
+		r, _ := http.NewRequestWithContext(ctx, "GET", "http://localhost/", nil)
+		r.Header.Set("X-OpsDeck-Workspace", s.WorkspaceID)
+		z, err := a.authzFor(r, userID)
+		return err == nil && z.canServer(perm, serverID)
 	}
 	z, err := a.loadAuthz(ctx, userID)
 	return err == nil && z.canServer(perm, serverID)

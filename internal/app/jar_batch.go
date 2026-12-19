@@ -93,7 +93,7 @@ func (a *App) jarBatchReleaseHTTP(w http.ResponseWriter, r *http.Request) {
 		var artifact Artifact
 		a.store.mu.Lock()
 		for _, candidate := range a.store.state.Artifacts {
-			if candidate.ID == item.ArtifactID {
+			if candidate.ID == item.ArtifactID && resourceBelongsToWorkspace(candidate.WorkspaceID, requestWorkspaceID(r)) {
 				artifact = candidate
 				break
 			}
@@ -101,6 +101,10 @@ func (a *App) jarBatchReleaseHTTP(w http.ResponseWriter, r *http.Request) {
 		mounts := append([]DirectoryMount(nil), a.store.state.ServiceMounts[s.ID][c.Name]...)
 		a.store.mu.Unlock()
 		if artifact.ID == "" || artifact.Kind != "jar" {
+			if isCloudMode() && artifact.ID == "" {
+				fail(w, 404, "安装包不存在或无权访问")
+				return
+			}
 			fail(w, 400, item.Target+"：请选择有效的 JAR 安装包")
 			return
 		}
@@ -124,7 +128,7 @@ func (a *App) jarBatchReleaseHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		now := time.Now()
-		tasks = append(tasks, Task{ID: newID(), ServerID: s.ID, ServerName: s.Name, Kind: "jar", Target: c.Name, TargetName: c.Name, JarPath: c.JarPath, ArtifactID: artifact.ID, ReuseTaskID: item.ReuseTaskID, DirectoryMounts: mounts, UploadDir: dir, Status: "queued", Actor: u.Username, ActorID: u.ID, Created: now, Events: []Event{{At: now, Message: "批量 JAR 发布已受理，按服务器并发额度执行；各服务独立发布，关闭浏览器不影响执行"}}})
+		tasks = append(tasks, Task{ID: newID(), WorkspaceID: s.WorkspaceID, ServerID: s.ID, ServerName: s.Name, Kind: "jar", Target: c.Name, TargetName: c.Name, JarPath: c.JarPath, ArtifactID: artifact.ID, ReuseTaskID: item.ReuseTaskID, DirectoryMounts: mounts, UploadDir: dir, Status: "queued", Actor: u.Username, ActorID: u.ID, Created: now, Events: []Event{{At: now, Message: "批量 JAR 发布已受理，按服务器并发额度执行；各服务独立发布，关闭浏览器不影响执行"}}})
 		artifacts = append(artifacts, artifact)
 		containers = append(containers, c)
 	}

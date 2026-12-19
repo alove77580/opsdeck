@@ -14,7 +14,7 @@ import DesktopUpdater from './DesktopUpdater.vue'
 import DesktopUpdateNotesModal from './DesktopUpdateNotesModal.vue'
 import { buildUpdateModalData, type DesktopUpdateModalData } from './desktopReleases'
 import { desktopConfirm } from './desktopDialogs'
-import { defaultDesktopPreferences, desktopAction, desktopRequest as desktop } from './desktopClient'
+import { defaultDesktopPreferences, desktopAction, desktopRequest as desktop, officialDesktopAuth, openExternalUrl, type OfficialDesktopSession } from './desktopClient'
 import { DESKTOP_UNREAD_SYNC_EVENT, notify, type DesktopUnreadSyncDetail } from './noticeCenter'
 import { installSpotlightCards, themeWaveTransition, triggerEdgeAura } from './uiEffects'
 import { setPerformanceMode } from './performanceMode'
@@ -140,6 +140,77 @@ watch(business, value => { if (value && pendingBusinessAction.value) { const act
 const config = reactive({ service_profile: 'official', setup_completed: false, mode: 'auto', local_accelerate: false, lan: '', wan: '', theme: 'dark', glass: 'full' })
 const setupCompleted = ref(true)
 const officialEndpoint = ref('')
+const officialSession = ref<OfficialDesktopSession>({ authenticated: false, workspaces: [] })
+const authStage = ref<'entry' | 'waiting' | 'workspaces'>('entry')
+const selfHostedEntry = ref(false), authorizationUrl = ref(''), manualCode = ref(''), authBusy = ref(false)
+const workspacePicker = ref(false)
+const activeWorkspace = computed(() => officialSession.value.workspaces.find(w => w.id === officialSession.value.activeWorkspaceId))
+let authPoll: ReturnType<typeof setInterval> | undefined
+let authPolling = false
+function stopAuthPoll() { clearInterval(authPoll); authPoll = undefined }
+async function beginOfficialLogin() {
+  if (authBusy.value) return
+  authBusy.value = true; failure.value = ''; config.service_profile = 'official'; selfHostedEntry.value = false
+  try {
+    const result = await officialDesktopAuth.begin()
+    authorizationUrl.value = result.authorizationUrl; authStage.value = 'waiting'; manualCode.value = ''
+    stopAuthPoll()
+    authPoll = setInterval(() => { void pollAuthCallback() }, 1200)
+    await openExternalUrl(authorizationUrl.value)
+  } catch (error) { failure.value = (error as Error).message }
+  finally { authBusy.value = false }
+}
+async function pollAuthCallback() {
+  if (authPolling || authBusy.value || authStage.value !== 'waiting') return
+  authPolling = true
+  try {
+    const session = await officialDesktopAuth.session()
+    if (session.callback) await exchangeOfficialCode(session.callback.code, session.callback.state)
+    else if (!session.authorizationUrl) { stopAuthPoll(); authStage.value = 'entry'; failure.value = '授权已超时，请重新登录' }
+  } catch { /* 网络短暂中断时保留手动授权入口。 */ }
+  finally { authPolling = false }
+}
+async function exchangeOfficialCode(code: string, state?: string) {
+  if (authBusy.value || authStage.value !== 'waiting' || !code.trim()) return
+  authBusy.value = true; failure.value = ''
+  try {
+    officialSession.value = await officialDesktopAuth.exchange(code, state)
+    stopAuthPoll(); manualCode.value = ''; authStage.value = 'workspaces'; workspacePicker.value = true
+  } catch (error) { failure.value = (error as Error).message }
+  finally { authBusy.value = false }
+}
+async function cancelOfficialLogin() {
+  if (authBusy.value) return
+  try { await officialDesktopAuth.cancel(); stopAuthPoll(); authStage.value = 'entry'; manualCode.value = ''; failure.value = '' }
+  catch (error) { failure.value = (error as Error).message }
+}
+async function refreshWorkspaces() {
+  authBusy.value = true; failure.value = ''
+  try { officialSession.value = await officialDesktopAuth.refresh() }
+  catch (error) { failure.value = (error as Error).message }
+  finally { authBusy.value = false }
+}
+async function selectWorkspace(id: string) {
+  if (authBusy.value || pending.value) return
+  if (connected.value && unsafe()) { failure.value = '请先完成操作或保存内容，再切换空间'; return }
+  if (connected.value && !await desktopConfirm('切换工作空间会刷新工作台并关闭当前终端，是否继续？')) return
+  authBusy.value = true; failure.value = ''
+  try {
+    officialSession.value = await officialDesktopAuth.select(id)
+    workspacePicker.value = false
+    if (connected.value) { location.reload(); return }
+    config.service_profile = 'official'
+    await completeSetup()
+  } catch (error) { failure.value = (error as Error).message }
+  finally { authBusy.value = false }
+}
+async function showWorkspaces() { workspacePicker.value = true; authStage.value = 'workspaces'; await refreshWorkspaces() }
+function officialSessionCleared() {
+  if (config.service_profile !== 'official') return
+  stopAuthPoll(); connected.value = false; setupCompleted.value = false; config.setup_completed = false
+  officialSession.value = { authenticated: false, workspaces: [] }; authStage.value = 'entry'; workspacePicker.value = false
+  clearTimeout(retryTimer)
+}
 const preferences = reactive({ ...defaultDesktopPreferences })
 const connectionLabel = computed(() => {
   if (config.service_profile === 'official') return '官方云端 + 本机加速'
@@ -198,6 +269,11 @@ async function completeSetup() {
 }
 async function connect(manual = false) {
   if (!native.value || pending.value || disposed) return
+  if (config.service_profile === 'official' && (!officialSession.value.authenticated || !officialSession.value.activeWorkspaceId)) {
+    connected.value = false; setupCompleted.value = false
+    if (officialSession.value.authenticated) { authStage.value = 'workspaces'; workspacePicker.value = true }
+    return
+  }
   if (!config.setup_completed && !manual) return
   const prevOrigin = origin.value
   const prevAccelerate = localAccelerate.value
@@ -387,6 +463,9 @@ function performPreviewUpgrade() {
 }
 async function runAction(action: string, value?: any) {
   failure.value = ''; feedback.value = ''
+  if (action === 'official-auth-callback') { await exchangeOfficialCode(value.code, value.state); return }
+  if (action === 'official-auth-error') { failure.value = value; return }
+  if (action === 'official-auth-cleared') { officialSessionCleared(); return }
   if (action === 'preferences') { Object.assign(preferences, value.preferences); warning.value = value.warning || ''; appearance(); visibility(); return }
   if (action === 'background-suspend') { nativeSuspended = true; visibility(); return }
   if (action === 'resume' || action === 'open') { nativeSuspended = false; visibility(); return }
@@ -493,6 +572,17 @@ onMounted(async () => {
     const value = await desktop<any>('status')
     if (disposed) return
     native.value = value.native; connected.value = value.connected; Object.assign(config, value.config); setupCompleted.value = value.setupCompleted !== false; officialEndpoint.value = value.officialEndpoint || ''; syncLocalAccelerateFlag(Boolean(value.localAccelerate)); origin.value = value.origin || ''; appVersion.value = value.version || value.desktop?.version || ''; Object.assign(preferences, value.desktop?.preferences); savedUpdateChannel = preferences.updateChannel; warning.value = value.desktop?.warning || ''
+    officialSession.value = await officialDesktopAuth.session()
+    if (config.service_profile === 'official') {
+      if (!officialSession.value.authenticated || !officialSession.value.activeWorkspaceId) {
+        connected.value = false; setupCompleted.value = false; config.setup_completed = false
+        if (officialSession.value.authenticated) { authStage.value = 'workspaces'; workspacePicker.value = true }
+        else if (officialSession.value.authorizationUrl) {
+          authStage.value = 'waiting'; authorizationUrl.value = officialSession.value.authorizationUrl
+          authPoll = setInterval(() => { void pollAuthCallback() }, 1200)
+        }
+      }
+    }
     if (value.desktop?.justUpdated?.version) {
       const updated = value.desktop.justUpdated
       notify.aurora('静默更新完成', {
@@ -514,7 +604,8 @@ onMounted(async () => {
     }
     window.opsdeckNotification = { playSound: async () => { if (preferences.sound && !quietNow() && document.hasFocus()) await desktopAction('sound'); return true } }
   } catch {
-    connected.value = true
+    connected.value = urlParams.get('previewDesktopAuth') !== '1'
+    if (!connected.value) { native.value = true; setupCompleted.value = false; officialEndpoint.value = 'https://opsdeck.itzkb.cn' }
     try { const saved = JSON.parse(localStorage.getItem('opsdeck-rust-appearance') || '{}'); if (['system', 'light', 'dark'].includes(saved.theme)) config.theme = saved.theme; if (['full', 'reduced'].includes(saved.glass)) config.glass = saved.glass } catch { /* 损坏的外观设置使用默认值。 */ }
     // 浏览器预览调试参数，便于直接核对更新内容弹窗与设置页定位效果。
     if (urlParams.get('previewUpdateNotes') === '1') {
@@ -536,7 +627,7 @@ onMounted(async () => {
     if (preferences.autoCheckUpdates) setTimeout(() => { if (!disposed && connected.value) void checkForMandatoryUpdate() }, 4000)
   }
 })
-onUnmounted(() => { disposed = true; disposeSpotlight?.(); clearTimeout(retryTimer); clearTimeout(idleTimer); clearInterval(noticeTimer); clearInterval(updateTimer); window.removeEventListener('opsdeck:close-request', closeRequested); window.removeEventListener('yunduo:desktop', desktopEvent); window.removeEventListener('yunduo:plugins-changed', refreshQuickPlugins); window.removeEventListener(DESKTOP_UNREAD_SYNC_EVENT, handleUnreadSync); window.removeEventListener('yunduo:flight-progress', handleFlightProgress); window.removeEventListener('yunduo:theme-sync', handleThemeSync); document.removeEventListener('keydown', keydown); document.removeEventListener('pointerdown', handleDocumentPointerDown); document.removeEventListener('visibilitychange', visibility); systemTheme.removeEventListener('change', appearance); delete window.opsdeckNotification })
+onUnmounted(() => { stopAuthPoll(); disposed = true; disposeSpotlight?.(); clearTimeout(retryTimer); clearTimeout(idleTimer); clearInterval(noticeTimer); clearInterval(updateTimer); window.removeEventListener('opsdeck:close-request', closeRequested); window.removeEventListener('yunduo:desktop', desktopEvent); window.removeEventListener('yunduo:plugins-changed', refreshQuickPlugins); window.removeEventListener(DESKTOP_UNREAD_SYNC_EVENT, handleUnreadSync); window.removeEventListener('yunduo:flight-progress', handleFlightProgress); window.removeEventListener('yunduo:theme-sync', handleThemeSync); document.removeEventListener('keydown', keydown); document.removeEventListener('pointerdown', handleDocumentPointerDown); document.removeEventListener('visibilitychange', visibility); systemTheme.removeEventListener('change', appearance); delete window.opsdeckNotification })
 </script>
 <template>
   <DesktopPluginMarket v-if="marketMode" />
@@ -544,74 +635,39 @@ onUnmounted(() => { disposed = true; disposeSpotlight?.(); clearTimeout(retryTim
   <DesktopUpdater v-else-if="updaterMode" />
   <div v-else class="rust-desktop">
     <div class="liquid-landscape" aria-hidden="true"><div class="landscape-orb orb-one"></div><div class="landscape-orb orb-two"></div><div class="landscape-orb orb-three"></div><div class="landscape-ridge"></div></div>
-    <header class="desktop-titlebar"><div class="desktop-title" @pointerdown="event => { if (event.button === 0 && native) void windowAction('drag') }" @dblclick="windowAction('maximize')"><span class="desktop-app-mark"><Icon name="compass" :size="19" /></span><strong>云舵</strong><button type="button" class="desktop-version-pill" title="查看版本更新内容" @pointerdown.stop @dblclick.stop @click.stop="openUpdateNotes({ mode: 'history' })">v{{ appVersion || '0.2.27' }}</button></div><div class="desktop-title-actions"><button v-if="mandatoryUpdate" type="button" class="desktop-update-pill" @click="performMandatoryUpdate()"><span class="update-pill-dot"></span><span>新版本 v{{ mandatoryUpdate.version }} · 立即更新</span></button><div v-if="native" ref="pluginDockRef" class="desktop-plugin-dock" aria-label="快捷插件"><button type="button" class="plugin-dock-launcher" :class="{ active: pluginLauncherOpen }" :aria-expanded="pluginLauncherOpen" title="已安装插件快捷入口" @click="togglePluginLauncher()"><Icon name="grid" :size="14" /><span>插件</span><em v-if="enabledQuickPlugins.length" class="plugin-dock-count">{{ enabledQuickPlugins.length }}</em><Icon name="chevron-down" :size="12" /></button><div v-if="pluginLauncherOpen" class="plugin-launcher-popover" role="menu" aria-label="已安装插件列表"><div class="plugin-launcher-head"><strong>已安装插件</strong><button type="button" class="plugin-launcher-link" @click="openPluginMarket()">管理 / 市场</button></div><div v-if="quickPlugins.length" class="plugin-launcher-list"><div v-for="item in quickPlugins" :key="item.id" class="plugin-launcher-row" :class="{ disabled: !item.enabled }"><button type="button" class="plugin-launcher-main" role="menuitem" :title="item.enabled ? `打开 ${item.name}` : `启用并打开 ${item.name}`" @click="launchQuickPlugin(item)"><span class="plugin-launcher-icon"><Icon :name="item.icon" :size="15" /></span><span class="plugin-launcher-meta"><strong>{{ item.name }}</strong><small>{{ !item.enabled ? '已停用 · 点击启用并打开' : item.running ? (item.background ? '后台常驻中' : '运行中') : `v${item.version || '—'}` }}</small></span><span v-if="item.updateAvailable" class="plugin-launcher-badge">可更新</span></button><button v-if="item.enabled && item.settingsWindow" type="button" class="plugin-launcher-setting" :title="`${item.name}设置`" :aria-label="`${item.name}设置`" @click.stop="launchQuickPlugin(item, item.settingsWindow)"><Icon name="settings" :size="14" /></button></div></div><div v-else class="plugin-launcher-empty"><p>尚未安装任何插件</p><button type="button" class="desktop-primary plugin-launcher-empty-btn" @click="openPluginMarket()">前往插件市场安装</button></div></div></div><span v-if="native" class="desktop-connection" :class="{ online: connected, local: connected && localAccelerate }" :title="connected ? (localAccelerate ? '当前已连接远程工作台并开启本机直连加速（协作与历史留在远程）' : '当前为远程团队工作台模式') : '正在连接服务'"><i></i>{{ connected ? connectionLabel : pending ? '正在检测连接…' : '等待连接' }}</span><button class="title-icon desktop-settings-trigger" :aria-label="resolvedTheme === 'dark' ? '切换到浅色液态玻璃' : '切换到深色液态玻璃'" :title="resolvedTheme === 'dark' ? '切换到浅色液态玻璃' : '切换到深色液态玻璃'" @click="toggleTheme($event)"><Icon :name="resolvedTheme === 'dark' ? 'sun' : 'moon'" :size="18" /></button><button class="title-icon desktop-settings-trigger" aria-label="设置" title="设置" @click="openSettings()"><Icon name="settings" :size="20" /></button><template v-if="native"><span class="title-divider"></span><WindowControls @action="windowAction" /></template></div></header>
-    <div v-if="ready && connected && businessMounted" class="rust-business"><BusinessApp ref="business" /></div>
-    <main v-else-if="ready && native && !setupCompleted" class="connection-state onboarding-stage">
-      <div class="onboarding-card">
-        <div class="onboarding-head">
-          <div class="connection-state-mark"><Icon name="compass" :size="30" /></div>
-          <h1>欢迎使用云舵 OpsDeck · 选择服务模式</h1>
-          <p>你可以随时在右上角「设置 → 连接」中切换官方云端服务与私有自托管部署。</p>
-        </div>
-        <div class="onboarding-grid">
-          <button
-            type="button"
-            class="onboarding-option"
-            :class="{ selected: config.service_profile === 'official' }"
-            @click="config.service_profile = 'official'; failure = ''"
-          >
-            <div class="onboarding-option-top">
-              <span class="onboarding-icon"><Icon name="sparkles" :size="18" /></span>
-              <strong>官方云端服务</strong>
-              <span class="onboarding-badge">推荐</span>
-            </div>
-            <p>无需自建后端，开箱即用。自动启用本机极速直连，JAR/ZIP 大文件与 SSH 密码绝不经过官方服务器。</p>
-            <small class="onboarding-endpoint">服务入口：{{ officialEndpoint || '官方云端端点' }}</small>
-          </button>
-          <button
-            type="button"
-            class="onboarding-option"
-            :class="{ selected: config.service_profile === 'self_hosted' }"
-            @click="config.service_profile = 'self_hosted'; failure = ''"
-          >
-            <div class="onboarding-option-top">
-              <span class="onboarding-icon"><Icon name="server" :size="18" /></span>
-              <strong>私有 / 自托管部署</strong>
-            </div>
-            <p>适合公司内网或团队自建后端，支持内网/外网自动切换，并可按需开启本机直连加速。</p>
-            <small class="onboarding-endpoint">自定义内网与外网服务地址</small>
+    <header class="desktop-titlebar"><div class="desktop-title" @pointerdown="event => { if (event.button === 0 && native) void windowAction('drag') }" @dblclick="windowAction('maximize')"><span class="desktop-app-mark"><Icon name="compass" :size="19" /></span><strong>云舵</strong><button type="button" class="desktop-version-pill" title="查看版本更新内容" @pointerdown.stop @dblclick.stop @click.stop="openUpdateNotes({ mode: 'history' })">v{{ appVersion || '0.2.27' }}</button></div><div class="desktop-title-actions"><button v-if="connected && config.service_profile === 'official' && officialSession.authenticated" class="desktop-secondary" @click="showWorkspaces()">{{ activeWorkspace?.name || '切换工作空间' }} ▾</button><button v-if="mandatoryUpdate" type="button" class="desktop-update-pill" @click="performMandatoryUpdate()"><span class="update-pill-dot"></span><span>新版本 v{{ mandatoryUpdate.version }} · 立即更新</span></button><div v-if="native" ref="pluginDockRef" class="desktop-plugin-dock" aria-label="快捷插件"><button type="button" class="plugin-dock-launcher" :class="{ active: pluginLauncherOpen }" :aria-expanded="pluginLauncherOpen" title="已安装插件快捷入口" @click="togglePluginLauncher()"><Icon name="grid" :size="14" /><span>插件</span><em v-if="enabledQuickPlugins.length" class="plugin-dock-count">{{ enabledQuickPlugins.length }}</em><Icon name="chevron-down" :size="12" /></button><div v-if="pluginLauncherOpen" class="plugin-launcher-popover" role="menu" aria-label="已安装插件列表"><div class="plugin-launcher-head"><strong>已安装插件</strong><button type="button" class="plugin-launcher-link" @click="openPluginMarket()">管理 / 市场</button></div><div v-if="quickPlugins.length" class="plugin-launcher-list"><div v-for="item in quickPlugins" :key="item.id" class="plugin-launcher-row" :class="{ disabled: !item.enabled }"><button type="button" class="plugin-launcher-main" role="menuitem" :title="item.enabled ? `打开 ${item.name}` : `启用并打开 ${item.name}`" @click="launchQuickPlugin(item)"><span class="plugin-launcher-icon"><Icon :name="item.icon" :size="15" /></span><span class="plugin-launcher-meta"><strong>{{ item.name }}</strong><small>{{ !item.enabled ? '已停用 · 点击启用并打开' : item.running ? (item.background ? '后台常驻中' : '运行中') : `v${item.version || '—'}` }}</small></span><span v-if="item.updateAvailable" class="plugin-launcher-badge">可更新</span></button><button v-if="item.enabled && item.settingsWindow" type="button" class="plugin-launcher-setting" :title="`${item.name}设置`" :aria-label="`${item.name}设置`" @click.stop="launchQuickPlugin(item, item.settingsWindow)"><Icon name="settings" :size="14" /></button></div></div><div v-else class="plugin-launcher-empty"><p>尚未安装任何插件</p><button type="button" class="desktop-primary plugin-launcher-empty-btn" @click="openPluginMarket()">前往插件市场安装</button></div></div></div><span v-if="native" class="desktop-connection" :class="{ online: connected, local: connected && localAccelerate }" :title="connected ? (localAccelerate ? '当前已连接远程工作台并开启本机直连加速（协作与历史留在远程）' : '当前为远程团队工作台模式') : '正在连接服务'"><i></i>{{ connected ? connectionLabel : pending ? '正在检测连接…' : '等待连接' }}</span><button class="title-icon desktop-settings-trigger" :aria-label="resolvedTheme === 'dark' ? '切换到浅色液态玻璃' : '切换到深色液态玻璃'" :title="resolvedTheme === 'dark' ? '切换到浅色液态玻璃' : '切换到深色液态玻璃'" @click="toggleTheme($event)"><Icon :name="resolvedTheme === 'dark' ? 'sun' : 'moon'" :size="18" /></button><button class="title-icon desktop-settings-trigger" aria-label="设置" title="设置" @click="openSettings()"><Icon name="settings" :size="20" /></button><template v-if="native"><span class="title-divider"></span><WindowControls @action="windowAction" /></template></div></header>
+    <main v-if="ready && workspacePicker && officialSession.authenticated" class="connection-state onboarding-stage">
+      <div class="onboarding-card official-login-card">
+        <div class="onboarding-head"><div class="connection-state-mark"><Icon name="grid" :size="30" /></div><h1>选择工作空间</h1><p>{{ officialSession.user?.name || officialSession.user?.username }}，选择本次使用的个人空间或组织。</p></div>
+        <div class="workspace-cards">
+          <button v-for="space in officialSession.workspaces" :key="space.id" class="onboarding-option" :class="{ selected: space.id === officialSession.activeWorkspaceId }" :disabled="authBusy || pending" @click="selectWorkspace(space.id)">
+            <div class="onboarding-option-top"><Icon :name="space.type === 'personal' ? 'user' : 'server'" :size="20" /><strong>{{ space.type === 'personal' ? '个人空间' : space.name }}</strong></div>
+            <p>{{ ({ owner: '所有者', admin: '管理员', member: '成员', viewer: '只读成员' } as Record<string, string>)[space.role] || space.role }} · {{ space.memberCount }} 位成员 · {{ space.serverCount }} 台服务器</p>
           </button>
         </div>
-        <div v-if="config.service_profile === 'self_hosted'" class="onboarding-selfhosted-form">
-          <label class="onboarding-field">
-            <span>内网地址</span>
-            <input v-model="config.lan" type="url" placeholder="例如 http://192.168.1.10:8088" :disabled="pending">
-          </label>
-          <label class="onboarding-field">
-            <span>外网地址</span>
-            <input v-model="config.wan" type="url" placeholder="例如 https://ops.example.com" :disabled="pending">
-          </label>
-          <div class="onboarding-row">
-            <label class="onboarding-field">
-              <span>连接通道</span>
-              <select v-model="config.mode" :disabled="pending">
-                <option value="auto">自动（内网优先）</option>
-                <option value="lan">仅内网</option>
-                <option value="wan">仅外网</option>
-              </select>
-            </label>
-            <label class="onboarding-check">
-              <input v-model="config.local_accelerate" type="checkbox" :disabled="pending">
-              <span>开启本机直连加速（大文件/SSH 走本机直连）</span>
-            </label>
-          </div>
-        </div>
+        <p v-if="!officialSession.workspaces.length">暂无可用空间，请刷新或前往官网管理。</p>
         <p v-if="failure" class="onboarding-error" role="alert">{{ failure }}</p>
-        <div class="onboarding-actions">
-          <button type="button" class="desktop-primary" :disabled="pending" @click="completeSetup()">
-            {{ pending ? '正在连接服务…' : (config.service_profile === 'official' ? '连接官方云端并开始使用' : '连接私有服务并开始使用') }}
-          </button>
-        </div>
+        <div class="onboarding-actions"><button class="desktop-secondary" :disabled="authBusy" @click="refreshWorkspaces()">刷新空间</button><button v-if="connected" class="desktop-secondary" :disabled="authBusy" @click="workspacePicker = false">返回工作台</button></div>
+        <button class="official-manage-link" @click="openExternalUrl(officialEndpoint + '/console')">在官网创建或加入组织 ↗</button>
+      </div>
+    </main>
+    <div v-else-if="ready && connected && businessMounted" class="rust-business"><BusinessApp ref="business" :official-cloud="config.service_profile === 'official'" @reauthorize="officialSessionCleared(); beginOfficialLogin()" /></div>
+    <main v-else-if="ready && native && !setupCompleted" class="connection-state onboarding-stage">
+      <div class="onboarding-card official-login-card">
+        <div class="onboarding-head"><div class="connection-state-mark"><Icon name="compass" :size="30" /></div><h1>{{ authStage === 'waiting' ? '正在浏览器中完成授权…' : '欢迎使用云舵' }}</h1><p>{{ authStage === 'waiting' ? '授权完成后将自动返回；若未唤起客户端，可粘贴一次性授权码。' : '选择你的工作台连接方式' }}</p></div>
+        <template v-if="authStage === 'waiting'">
+          <div class="onboarding-actions"><button class="desktop-primary" :disabled="authBusy" @click="openExternalUrl(authorizationUrl)">重新打开浏览器</button><button class="desktop-secondary" :disabled="authBusy" @click="cancelOfficialLogin()">取消</button></div>
+          <details class="official-manual-code"><summary>兜底：粘贴一次性授权码</summary><form class="onboarding-selfhosted-form" @submit.prevent="exchangeOfficialCode(manualCode)"><label class="onboarding-field"><span>一次性授权码</span><input v-model.trim="manualCode" autocomplete="off" spellcheck="false" placeholder="粘贴官网提供的授权码或完整回调链接" :disabled="authBusy" /></label><button class="desktop-primary" :disabled="authBusy || !manualCode">{{ authBusy ? '正在验证…' : '确认授权' }}</button></form></details>
+        </template>
+        <template v-else>
+          <div class="official-entry-actions"><button class="desktop-primary" :disabled="authBusy || pending" @click="beginOfficialLogin()">登录云舵官方云端</button><button class="desktop-secondary" :disabled="authBusy || pending" @click="selfHostedEntry = !selfHostedEntry; config.service_profile = 'self_hosted'; failure = ''">连接自建服务器</button></div>
+          <form v-if="selfHostedEntry" class="onboarding-selfhosted-form" @submit.prevent="completeSetup()">
+            <label class="onboarding-field"><span>自建服务器地址</span><input v-model.trim="config.lan" type="url" required placeholder="例如 https://ops.example.com" :disabled="pending" /></label>
+            <label class="onboarding-field"><span>备用地址（可选）</span><input v-model.trim="config.wan" type="url" placeholder="公司外网地址" :disabled="pending" /></label>
+            <p>连接后使用该实例的账号密码登录。</p><button class="desktop-primary" :disabled="pending" @click="config.mode = 'auto'">{{ pending ? '正在连接…' : '连接并继续登录' }}</button>
+          </form>
+        </template>
+        <p v-if="failure" class="onboarding-error" role="alert">{{ failure }}</p>
       </div>
     </main>
     <main v-else class="connection-state" :aria-busy="!ready || pending"><div class="connection-state-mark" :class="{ checking: !ready || pending }"><Icon :name="failure ? 'globe' : 'compass'" :size="32" /></div><h1>{{ connected ? '工作区已收起' : failure ? '暂时无法连接远程服务' : '正在连接远程服务…' }}</h1><template v-if="connected"><p>后台消息仍在同步，打开工作区后继续使用。</p><button class="desktop-secondary" @click="businessMounted = true">打开工作区</button></template><template v-else><p v-if="failure" role="alert">{{ failure }}</p><p v-else>{{ config.service_profile === 'official' ? '正在连接官方云端服务并启动本机加速引擎' : '正在自动检测远程工作台内外网通道' }}</p><template v-if="failure"><div class="settings-button-row"><button class="desktop-primary" :disabled="pending" @click="connect()">重试连接</button><button class="desktop-secondary" :disabled="pending" @click="openSettings('connection')">连接设置</button></div><small>也可在右上角设置中切换官方云端服务或检查私有地址</small></template></template></main>
@@ -638,3 +694,14 @@ onUnmounted(() => { disposed = true; disposeSpotlight?.(); clearTimeout(retryTim
   </div>
   <DesktopSelectHost /><DesktopDialogHost />
 </template>
+
+<style scoped>
+.official-login-card{max-width:600px;width:min(600px,calc(100vw - 48px))}
+.official-entry-actions{display:flex;flex-direction:column;gap:12px;max-width:360px;margin:28px auto 8px}
+.official-entry-actions button{min-height:46px}
+.official-manual-code{margin-top:28px;text-align:left;color:var(--text-2)}
+.official-manual-code summary{cursor:pointer;padding:10px 0;font-size:13px}
+.workspace-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;max-height:48vh;overflow:auto;margin:24px 0}
+.workspace-cards .onboarding-option{min-height:112px}
+.official-manage-link{margin-top:24px;color:var(--accent);font-size:13px;padding:8px}
+</style>

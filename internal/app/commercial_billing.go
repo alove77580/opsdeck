@@ -27,7 +27,8 @@ const epaySecretPurpose = "autoship-epay-secret-v1"
 func defaultPricingCatalog() []PlanPricingConfig {
 	return []PlanPricingConfig{
 		{
-			Code:              "free",
+			Code:          "free",
+			MaxCreateOrgs: 1, MaxJoinOrgs: 2, MaxOrgMembers: 3,
 			Name:              "免费版",
 			Subtitle:          "个人开发者日常轻量运维与单机直连加速",
 			Badge:             "",
@@ -48,7 +49,8 @@ func defaultPricingCatalog() []PlanPricingConfig {
 			SortOrder: 1,
 		},
 		{
-			Code:              "pro",
+			Code:          "pro",
+			MaxCreateOrgs: 3, MaxJoinOrgs: 5, MaxOrgMembers: 10,
 			Name:              "专业版 Pro",
 			Subtitle:          "全栈开发者与独立工作室的高效自动化工作台",
 			Badge:             "最受欢迎",
@@ -70,7 +72,8 @@ func defaultPricingCatalog() []PlanPricingConfig {
 			SortOrder: 2,
 		},
 		{
-			Code:              "team",
+			Code:          "team",
+			MaxCreateOrgs: 10, MaxJoinOrgs: 20, MaxOrgMembers: 50,
 			Name:              "团队版 Team",
 			Subtitle:          "产研团队协作发布、审批门禁与全链路审计",
 			Badge:             "团队首选",
@@ -92,7 +95,8 @@ func defaultPricingCatalog() []PlanPricingConfig {
 			SortOrder: 3,
 		},
 		{
-			Code:              "enterprise",
+			Code:          "enterprise",
+			MaxCreateOrgs: 0, MaxJoinOrgs: 0, MaxOrgMembers: 0,
 			Name:              "企业版 Enterprise",
 			Subtitle:          "内网离线交付、国产数据库与无限制席位授权",
 			Badge:             "私有化 / 离线",
@@ -142,6 +146,9 @@ func (a *App) effectivePricingCatalogLocked() []PlanPricingConfig {
 			if strings.TrimSpace(custom.Name) != "" {
 				merged.Name = strings.TrimSpace(custom.Name)
 			}
+			merged.MaxCreateOrgs = custom.MaxCreateOrgs
+			merged.MaxJoinOrgs = custom.MaxJoinOrgs
+			merged.MaxOrgMembers = custom.MaxOrgMembers
 			merged.Subtitle = strings.TrimSpace(custom.Subtitle)
 			merged.Badge = strings.TrimSpace(custom.Badge)
 			merged.Highlighted = custom.Highlighted
@@ -186,6 +193,7 @@ func (a *App) effectivePlanSpecLocked(plan string) (PlanSpec, bool) {
 	for _, item := range a.effectivePricingCatalogLocked() {
 		if item.Code == code {
 			return PlanSpec{
+				MaxCreateOrgs: item.MaxCreateOrgs, MaxJoinOrgs: item.MaxJoinOrgs, MaxOrgMembers: item.MaxOrgMembers,
 				Code:           item.Code,
 				Name:           item.Name,
 				MaxServers:     item.MaxServers,
@@ -412,7 +420,7 @@ func (a *App) adminCommercialSavePricingHTTP(w http.ResponseWriter, r *http.Requ
 			fail(w, 400, "套餐价格不能为负数")
 			return
 		}
-		if item.MaxServers < 0 || item.MaxDevices < 0 || item.AIQuotaMonthly < 0 {
+		if item.MaxCreateOrgs < 0 || item.MaxJoinOrgs < 0 || item.MaxOrgMembers < 0 || item.MaxServers < 0 || item.MaxDevices < 0 || item.AIQuotaMonthly < 0 {
 			fail(w, 400, "套餐配额不能为负数（0 表示不限）")
 			return
 		}

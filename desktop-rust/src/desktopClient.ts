@@ -8,6 +8,32 @@ export const defaultDesktopPreferences = {
   updateChannel: 'stable', autoCheckUpdates: true, autoCleanUpdates: true, dataDirectory: '', logDirectory: '', updatesDirectory: '',
 }
 export type DesktopPreferences = typeof defaultDesktopPreferences
+export interface DesktopWorkspace {
+  id: string
+  type: 'personal' | 'org'
+  name: string
+  role: string
+  memberCount: number
+  serverCount: number
+}
+export interface OfficialDesktopSession {
+  authenticated: boolean
+  user?: { id: string; name?: string; username?: string }
+  expiresAt?: string
+  activeWorkspaceId?: string
+  workspaces: DesktopWorkspace[]
+  authorizationUrl?: string
+  callback?: { code: string; state: string }
+}
+export const officialDesktopAuth = {
+  session: () => desktopRequest<OfficialDesktopSession>('auth/session'),
+  begin: () => desktopRequest<{ authorizationUrl: string }>('auth/begin', {}),
+  exchange: (code: string, state?: string) => desktopRequest<OfficialDesktopSession>('auth/exchange', { code, state }),
+  refresh: () => desktopRequest<OfficialDesktopSession>('auth/refresh', {}),
+  select: (id: string) => desktopRequest<OfficialDesktopSession>('auth/select', { id }),
+  cancel: () => desktopRequest<OfficialDesktopSession>('auth/cancel', {}),
+  clear: () => desktopRequest<OfficialDesktopSession>('auth/clear', {}),
+}
 export async function desktopRequest<T = any>(path: string, body?: unknown): Promise<T> {
   const response = await fetch('/_desktop/' + path, { method: body === undefined ? 'GET' : 'POST', credentials: 'same-origin', headers: { 'X-AutoShip-Request': '1', 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) }).catch(() => {
     throw new Error('无法连接本机桌面服务，请重试；若仍失败，请重新启动云舵客户端')

@@ -40,7 +40,17 @@ func (a *App) jarReuseCandidates(serverID string, item jarReuseItem, onlyTask st
 	a.store.mu.Lock()
 	defer a.store.mu.Unlock()
 	artifacts := map[string]Artifact{}
+	wsID := ""
+	for _, server := range a.store.state.Servers {
+		if server.ID == serverID {
+			wsID = server.WorkspaceID
+			break
+		}
+	}
 	for _, artifact := range a.store.state.Artifacts {
+		if isCloudMode() && !resourceBelongsToWorkspace(artifact.WorkspaceID, wsID) {
+			continue
+		}
 		artifacts[artifact.ID] = artifact
 	}
 	artifact, exists := artifacts[item.ArtifactID]

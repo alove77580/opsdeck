@@ -119,7 +119,7 @@ func (a *App) rollbackHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err.Error())
 		return
 	}
-	t := Task{ID: newID(), ServerID: s.ID, ServerName: s.Name, Kind: "rollback", Target: original.Target, TargetName: original.TargetName, OriginalTask: original.ID, Status: "queued", Actor: u.Username, ActorID: u.ID, Created: time.Now(), Events: []Event{{At: time.Now(), Message: "准备恢复指定发布之前的版本；远端会核对当前版本归属"}}}
+	t := Task{ID: newID(), WorkspaceID: s.WorkspaceID, ServerID: s.ID, ServerName: s.Name, Kind: "rollback", Target: original.Target, TargetName: original.TargetName, OriginalTask: original.ID, Status: "queued", Actor: u.Username, ActorID: u.ID, Created: time.Now(), Events: []Event{{At: time.Now(), Message: "准备恢复指定发布之前的版本；远端会核对当前版本归属"}}}
 	if err = a.reserve(t, original.ID); err != nil {
 		fail(w, 409, err.Error())
 		return

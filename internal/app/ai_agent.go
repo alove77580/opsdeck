@@ -402,7 +402,7 @@ func (a *App) aiValidateAgentGrant(ctx context.Context, user User, grant *AIRele
 	a.store.mu.Lock()
 	defer a.store.mu.Unlock()
 	for _, artifact := range a.store.state.Artifacts {
-		if artifact.ID == grant.ArtifactID && artifact.Kind == grant.Kind {
+		if artifact.ID == grant.ArtifactID && artifact.Kind == grant.Kind && resourceBelongsToWorkspace(artifact.WorkspaceID, server.WorkspaceID) {
 			return nil
 		}
 	}

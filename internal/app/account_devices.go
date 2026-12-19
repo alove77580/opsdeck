@@ -230,6 +230,7 @@ func (a *App) accountDeviceLogoutHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 type accountServerItem struct {
+	WorkspaceID    string `json:"workspaceId"`
 	ID             string `json:"id"`
 	Name           string `json:"name"`
 	Host           string `json:"host"`
@@ -252,7 +253,20 @@ func (a *App) accountServersHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := a.sessionNow()
+	ws, _, err := a.resolveRequestWorkspace(r, u)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
 	a.store.mu.RLock()
+	if isCloudMode() && ws.Type == "org" {
+		for _, owner := range a.store.state.Users {
+			if owner.ID == ws.OwnerUserID {
+				u = owner
+				break
+			}
+		}
+	}
 	sub := a.effectiveEntitlementsLocked(u, now)
 	list := make([]accountServerItem, 0, len(a.store.state.Servers))
 	for _, s := range a.store.state.Servers {
@@ -260,6 +274,7 @@ func (a *App) accountServersHTTP(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		list = append(list, accountServerItem{
+			WorkspaceID:    s.WorkspaceID,
 			ID:             s.ID,
 			Name:           s.Name,
 			Host:           s.Host,
@@ -273,6 +288,7 @@ func (a *App) accountServersHTTP(w http.ResponseWriter, r *http.Request) {
 	a.store.mu.RUnlock()
 
 	writeJSON(w, 200, map[string]any{
+		"workspaceId":    ws.ID,
 		"servers":        list,
 		"used":           len(list),
 		"maxServers":     sub.MaxServers,

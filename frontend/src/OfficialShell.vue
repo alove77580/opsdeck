@@ -17,6 +17,7 @@ import {
   officialAuthOpen,
   officialCanAdmin,
   officialCloudInfo,
+  officialLocation,
   officialRoute,
   officialTheme,
   officialUser,
@@ -32,6 +33,8 @@ const loadPricingChunk = () => import('./PricingPage.vue')
 const loadConsoleChunk = () => import('./AccountConsoleModal.vue')
 const loadAdminChunk = () => import('./CommercialAdminModal.vue')
 
+const InvitePage = defineAsyncComponent(() => import('./InvitePage.vue'))
+const DesktopAuthorizePage = defineAsyncComponent(() => import('./DesktopAuthorizePage.vue'))
 const PricingPage = defineAsyncComponent(loadPricingChunk)
 const AccountConsole = defineAsyncComponent(loadConsoleChunk)
 const CommercialAdmin = defineAsyncComponent(loadAdminChunk)
@@ -90,6 +93,9 @@ onUnmounted(() => {
       v-else-if="officialRoute === 'pricing'"
       @enter-web="emit('enterWeb')"
     />
+
+    <InvitePage v-else-if="officialRoute === 'invite'" :key="officialLocation" />
+    <DesktopAuthorizePage v-else-if="officialRoute === 'desktop-authorize'" :key="officialLocation" />
 
     <!-- 个人控制台 (/console) 与商业管理后台 (/admin) -->
     <div v-else class="yd-account-stage">

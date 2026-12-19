@@ -20,6 +20,7 @@ import (
 )
 
 type Store struct {
+	workspaceReady bool // 启动归属迁移完成后才允许为新增派生资源补齐工作区
 	mu             sync.RWMutex
 	state          State
 	dir            string
@@ -70,6 +71,9 @@ func OpenStore(dir string) (*Store, error) {
 	raw, err := os.ReadFile(filepath.Join(dir, "state.json"))
 	if err == nil {
 		if err = json.Unmarshal(raw, &s.state); err != nil {
+			return nil, err
+		}
+		if err = s.migrateWorkspacePricing(raw); err != nil {
 			return nil, err
 		}
 	} else if !os.IsNotExist(err) {
@@ -194,6 +198,9 @@ func OpenStore(dir string) (*Store, error) {
 
 // saveLocked 先落盘任务日志，再写入不含日志的 state.json；日志频繁追加时不必重写整份状态。
 func (s *Store) saveLocked() error {
+	if s.workspaceReady {
+		s.resourceWorkspaceDefaultsLocked("ws_default")
+	}
 	if err := s.syncTaskEventsLocked(); err != nil {
 		return err
 	}
@@ -298,6 +305,7 @@ func (s *Store) server(id string) (Server, error) {
 	}
 	return Server{}, errors.New("服务器不存在")
 }
+
 // migrateJarDirsLocked 一次性为历史未填写 JAR 目录的服务器显式补全 /ldmc，保证老服务器行为不变。
 func (s *Store) migrateJarDirsLocked() {
 	if s.state.JarDirsDefaultMigrated {

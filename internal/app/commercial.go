@@ -52,6 +52,10 @@ func (a *App) isLocalMode() bool {
 
 // PlanSpec 定义每个商业化套餐的默认配额与权益清单。
 type PlanSpec struct {
+	MaxCreateOrgs int `json:"maxCreateOrgs"` // 可创建组织上限，零表示不限
+	MaxJoinOrgs   int `json:"maxJoinOrgs"`   // 可加入组织上限，零表示不限
+	MaxOrgMembers int `json:"maxOrgMembers"` // 每个组织成员上限，零表示不限
+
 	Code           string   `json:"code"`
 	Name           string   `json:"name"`
 	MaxServers     int      `json:"maxServers"`
@@ -63,7 +67,8 @@ type PlanSpec struct {
 func planCatalog() []PlanSpec {
 	return []PlanSpec{
 		{
-			Code:           "free",
+			Code:          "free",
+			MaxCreateOrgs: 1, MaxJoinOrgs: 2, MaxOrgMembers: 3,
 			Name:           "免费版",
 			MaxServers:     5,
 			MaxDevices:     2,
@@ -71,7 +76,8 @@ func planCatalog() []PlanSpec {
 			Entitlements:   []string{"core.release", "local.accelerate"},
 		},
 		{
-			Code:           "pro",
+			Code:          "pro",
+			MaxCreateOrgs: 3, MaxJoinOrgs: 5, MaxOrgMembers: 10,
 			Name:           "专业版 Pro",
 			MaxServers:     100,
 			MaxDevices:     5,
@@ -79,7 +85,8 @@ func planCatalog() []PlanSpec {
 			Entitlements:   []string{"core.release", "local.accelerate", "plugins.official", "db.workspace", "ai.gateway", "sync.cloud"},
 		},
 		{
-			Code:           "team",
+			Code:          "team",
+			MaxCreateOrgs: 10, MaxJoinOrgs: 20, MaxOrgMembers: 50,
 			Name:           "团队版 Team",
 			MaxServers:     500,
 			MaxDevices:     20,
@@ -87,7 +94,8 @@ func planCatalog() []PlanSpec {
 			Entitlements:   []string{"core.release", "local.accelerate", "plugins.official", "db.workspace", "db.release_link", "ai.gateway", "sync.cloud", "team.approval", "team.audit"},
 		},
 		{
-			Code:           "enterprise",
+			Code:          "enterprise",
+			MaxCreateOrgs: 0, MaxJoinOrgs: 0, MaxOrgMembers: 0,
 			Name:           "企业版 Enterprise",
 			MaxServers:     0,
 			MaxDevices:     0,
@@ -126,6 +134,7 @@ func defaultSubscriptionFor(u User, now time.Time) UserSubscription {
 	spec, _ := planSpecFor("free")
 	return UserSubscription{
 		BaseMaxServers: spec.MaxServers, BaseMaxDevices: spec.MaxDevices,
+		MaxCreateOrgs: spec.MaxCreateOrgs, MaxJoinOrgs: spec.MaxJoinOrgs, MaxOrgMembers: spec.MaxOrgMembers,
 		UserID:         u.ID,
 		Email:          u.Email,
 		Plan:           spec.Code,
@@ -808,7 +817,7 @@ func (a *App) registerAccountHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	a.store.mu.Unlock()
 
-	// 在协作权限库中激活账号生命周期并绑定标准运维角色 role-ops
+	// 激活账号生命周期，云端账号只依据工作区成员关系授权。
 	if err := a.collab.write(r.Context(), func(tx *sql.Tx) error {
 		display := userDisplay(newUser)
 		if _, err := tx.ExecContext(r.Context(),
@@ -818,7 +827,7 @@ func (a *App) registerAccountHTTP(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		var hasOps int
-		if err := tx.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM roles WHERE id = 'role-ops'`).Scan(&hasOps); err == nil && hasOps > 0 {
+		if err := tx.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM roles WHERE id = 'role-ops'`).Scan(&hasOps); !isCloudMode() && err == nil && hasOps > 0 {
 			_, _ = tx.ExecContext(r.Context(), `INSERT OR IGNORE INTO user_roles(user_id, role_id, assigned_by, assigned_at) VALUES(?, 'role-ops', 'cloud-register', ?)`, newUser.ID, ms(now))
 		}
 		return bumpAuthzEpoch(r.Context(), tx)
@@ -833,6 +842,10 @@ func (a *App) registerAccountHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if _, err := a.ensurePersonalWorkspace(newUser); err != nil {
+		fail(w, 500, "初始化个人空间失败，请稍后登录")
+		return
+	}
 	// 立即签发登录会话
 	mark := passwordMark(newUser.PasswordHash)
 	publicUser := newUser
@@ -950,11 +963,13 @@ func (a *App) effectiveSubscriptionLocked(u User, now time.Time) UserSubscriptio
 					sub.Entitlements = spec.Entitlements
 				}
 			}
+			a.applyWorkspaceQuotaLocked(&sub)
 			applyBonusQuota(&sub)
 			return sub
 		}
 	}
 	sub := defaultSubscriptionFor(u, now)
+	a.applyWorkspaceQuotaLocked(&sub)
 	applyBonusQuota(&sub)
 	return sub
 }
@@ -1185,6 +1200,9 @@ type commercialUserRow struct {
 	ExpiresAt      *time.Time `json:"expiresAt,omitempty"`
 	MaxServers     int        `json:"maxServers"`
 	MaxDevices     int        `json:"maxDevices"`
+	MaxCreateOrgs  int        `json:"maxCreateOrgs"`
+	MaxJoinOrgs    int        `json:"maxJoinOrgs"`
+	MaxOrgMembers  int        `json:"maxOrgMembers"`
 	AIQuotaMonthly int        `json:"aiQuotaMonthly"`
 	Entitlements   []string   `json:"entitlements"`
 }
@@ -1210,6 +1228,9 @@ func (a *App) adminCommercialUsersHTTP(w http.ResponseWriter, r *http.Request) {
 			ExpiresAt:      sub.ExpiresAt,
 			MaxServers:     sub.MaxServers,
 			MaxDevices:     sub.MaxDevices,
+			MaxCreateOrgs:  sub.MaxCreateOrgs,
+			MaxJoinOrgs:    sub.MaxJoinOrgs,
+			MaxOrgMembers:  sub.MaxOrgMembers,
 			AIQuotaMonthly: sub.AIQuotaMonthly,
 			Entitlements:   sub.Entitlements,
 		})
@@ -1355,6 +1376,9 @@ func (a *App) adminCommercialUpdateUserHTTP(w http.ResponseWriter, r *http.Reque
 		ExpiresAt:      sub.ExpiresAt,
 		MaxServers:     sub.MaxServers,
 		MaxDevices:     sub.MaxDevices,
+		MaxCreateOrgs:  sub.MaxCreateOrgs,
+		MaxJoinOrgs:    sub.MaxJoinOrgs,
+		MaxOrgMembers:  sub.MaxOrgMembers,
 		AIQuotaMonthly: sub.AIQuotaMonthly,
 		Entitlements:   sub.Entitlements,
 	})

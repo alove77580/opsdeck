@@ -4,6 +4,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import Icon from './Icon.vue'
 import PlanAvatar from './PlanAvatar.vue'
+import AnnouncementCenter from './AnnouncementCenter.vue'
 import { formatStarCount, messages, toggleLocale } from './i18n'
 import {
   navigateOfficial,
@@ -142,6 +143,9 @@ onUnmounted(() => {
         >
           <span>{{ t.nav.langShort }}</span>
         </button>
+
+        <!-- 公告小铃铛与首页未读弹窗 -->
+        <AnnouncementCenter />
 
         <!-- 明暗主题切换 -->
         <button

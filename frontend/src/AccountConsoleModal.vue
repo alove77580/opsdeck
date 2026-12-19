@@ -5,7 +5,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import Icon from './Icon.vue'
 import PlanAvatar from './PlanAvatar.vue'
 import CloudAuthModal from './CloudAuthModal.vue'
-import { accountMessages, formatRelativeTime, locale, messages } from './i18n'
+import { workspaceMessages, accountMessages, formatRelativeTime, locale, messages } from './i18n'
 
 interface AccountUser {
   id?: string
@@ -72,7 +72,7 @@ interface ServerItem {
 }
 
 const t = computed(() => messages.value.console)
-const activeSection = ref<'overview' | 'servers' | 'devices' | 'subscription' | 'relays' | 'points' | 'profile'>('devices')
+const activeSection = ref<'overview' | 'servers' | 'devices' | 'subscription' | 'relays' | 'points' | 'profile' | 'workspaces'>('devices')
 const loading = ref(false)
 const redeeming = ref(false)
 const uploadingAvatar = ref(false)
@@ -167,7 +167,7 @@ const devicesQuotaText = computed(() => {
 })
 
 const serversQuotaText = computed(() => {
-  const limit = maxServers.value || sub.value?.maxServers || 0
+  const limit = serverWorkspaceId.value ? maxServers.value : (sub.value?.maxServers || 0)
   if (limit <= 0) return t.value.serversQuotaUnlimited.replace('{used}', String(servers.value.length))
   return t.value.serversQuota.replace('{used}', String(servers.value.length)).replace('{max}', String(limit))
 })
@@ -197,10 +197,9 @@ async function loadAll() {
   loading.value = true
   error.value = ''
   try {
-    const [subRes, devRes, srvRes, pricingRes] = await Promise.all([
+    const [subRes, devRes, pricingRes] = await Promise.all([
       fetch('/api/account/subscription', { cache: 'no-store' }),
       fetch('/api/account/devices', { cache: 'no-store' }),
-      fetch('/api/account/servers', { cache: 'no-store' }),
       fetch('/api/public/pricing', { cache: 'no-store' }).catch(() => null),
     ])
     const subData = await subRes.json().catch(() => ({}))
@@ -217,11 +216,7 @@ async function loadAll() {
       devices.value = Array.isArray(devData.devices) ? devData.devices : []
       maxDevices.value = typeof devData.maxDevices === 'number' ? devData.maxDevices : (sub.value?.maxDevices || 0)
     }
-    if (srvRes.ok) {
-      const srvData = await srvRes.json().catch(() => ({}))
-      servers.value = Array.isArray(srvData.servers) ? srvData.servers : []
-      maxServers.value = typeof srvData.maxServers === 'number' ? srvData.maxServers : (sub.value?.maxServers || 0)
-    }
+    await loadServerTabs()
     if (pricingRes?.ok) {
       const pData = await pricingRes.json().catch(() => ({}))
       pricingPlans.value = Array.isArray(pData.plans) ? pData.plans : []
@@ -571,6 +566,254 @@ async function accountRequest(path: string, method = 'GET', payload?: unknown) {
   if (!response.ok) throw new Error(data.error || a.value.failed)
   return data
 }
+// 组织管理复用账号请求与操作锁，所有权限仍由服务端最终校验。
+interface ConsoleWorkspace {
+  id: string
+  name: string
+  type: string
+  role?: string
+  myRole?: string
+  ownerId?: string
+  ownerUserId?: string
+  serverCount?: number
+  memberCount?: number
+  maxMembers?: number
+  maxOrgMembers?: number
+}
+interface WorkspaceMember {
+  userId: string
+  username?: string
+  name?: string
+  email?: string
+  role: string
+  restrictServers?: boolean
+  allowedServerIds?: string[]
+}
+interface WorkspaceInvite {
+  token: string
+  role: string
+  inviteUrl?: string
+  expiresAt?: string
+  maxUses?: number
+  usedCount?: number
+  uses?: number
+  revoked?: boolean
+  revokedAt?: string
+}
+const w = workspaceMessages
+const workspaces = ref<ConsoleWorkspace[]>([])
+const workspaceQuota = reactive({ createdOrgs: 0, maxCreateOrgs: 0, joinedOrgs: 0, maxJoinOrgs: 0 })
+const currentWorkspaceId = ref('')
+const organizationName = ref('')
+const selectedWorkspace = ref<ConsoleWorkspace | null>(null)
+const workspacePanel = ref<'members' | 'invites' | 'settings'>('members')
+const workspaceMembers = ref<WorkspaceMember[]>([])
+const workspaceInvites = ref<WorkspaceInvite[]>([])
+const workspaceRename = ref('')
+const dissolveConfirmation = ref('')
+const workspaceDetailLoading = ref(false)
+const workspaceDetailError = ref('')
+const inviteForm = reactive({ role: 'viewer', expiresHours: 168, maxUses: 1 })
+const createdInviteUrl = ref('')
+const editingServerMemberId = ref('')
+const orgServers = ref<Array<{ id: string; name: string; host: string; port: number }>>([])
+const orgServersLoading = ref(false)
+const memberRestrictServers = ref(false)
+const memberAllowedServerIds = ref<string[]>([])
+let workspaceDetailVersion = 0
+function personalWorkspace(ws: ConsoleWorkspace) { return ws.type === 'personal' }
+function workspaceRole(ws: ConsoleWorkspace) { return ws.role || ws.myRole || ((ws.ownerUserId || ws.ownerId) === props.user?.id ? 'owner' : 'member') }
+function manageWorkspace(ws: ConsoleWorkspace) { return !personalWorkspace(ws) && ['owner', 'admin'].includes(workspaceRole(ws)) }
+function editableMember(ws: ConsoleWorkspace, member: WorkspaceMember) {
+  return manageWorkspace(ws) && member.role !== 'owner' && member.userId !== props.user?.id && (workspaceRole(ws) === 'owner' || member.role !== 'admin')
+}
+function roleName(role?: string) { return role === 'owner' ? w.value.owner : role === 'admin' ? w.value.admin : role === 'ops' ? w.value.ops : role === 'developer' ? w.value.developer : role === 'viewer' ? w.value.viewer : w.value.member }
+function workspacePath(ws: ConsoleWorkspace) { return `/api/workspaces/${encodeURIComponent(ws.id)}` }
+async function loadWorkspaces() {
+  const data = await accountRequest('/api/workspaces')
+  workspaces.value = Array.isArray(data.workspaces) ? data.workspaces : []
+  currentWorkspaceId.value = data.currentWorkspaceId || ''
+  Object.assign(workspaceQuota, { createdOrgs: 0, maxCreateOrgs: 0, joinedOrgs: 0, maxJoinOrgs: 0 }, data.quota || {})
+  if (selectedWorkspace.value) {
+    selectedWorkspace.value = workspaces.value.find(ws => ws.id === selectedWorkspace.value?.id) || null
+  }
+}
+function createOrganization() {
+  if (!organizationName.value.trim()) return
+  void perform(async () => {
+    await accountRequest('/api/workspaces', 'POST', { name: organizationName.value.trim() })
+    organizationName.value = ''
+    await loadWorkspaces()
+  })
+}
+function clearWorkspaceSelection(id: string) {
+  try { if (localStorage.getItem('opsdeck_active_workspace') === id) localStorage.removeItem('opsdeck_active_workspace') }
+  catch { /* 清理失败不影响已完成的退出或解散操作，工作台仍会校验空间权限。 */ }
+}
+function enterWorkspace(ws: ConsoleWorkspace) {
+  try { localStorage.setItem('opsdeck_active_workspace', ws.id); location.assign('/web') }
+  catch { error.value = w.value.storageError }
+}
+async function openWorkspacePanel(ws: ConsoleWorkspace, panel: 'members' | 'invites' | 'settings') {
+  const version = ++workspaceDetailVersion
+  selectedWorkspace.value = ws
+  workspacePanel.value = panel
+  inviteForm.role = 'viewer'
+  workspaceRename.value = ws.name
+  dissolveConfirmation.value = ''
+  createdInviteUrl.value = ''
+  workspaceMembers.value = []; workspaceInvites.value = []
+  editingServerMemberId.value = ''
+  workspaceDetailError.value = ''
+  workspaceDetailLoading.value = true
+  try {
+    if (panel === 'members') {
+      const data = await accountRequest(`${workspacePath(ws)}/members`)
+      if (version === workspaceDetailVersion) workspaceMembers.value = Array.isArray(data) ? data : data.members || []
+    } else if (panel === 'invites') {
+      const data = await accountRequest(`${workspacePath(ws)}/invites`)
+      if (version === workspaceDetailVersion) workspaceInvites.value = Array.isArray(data) ? data : data.invites || []
+    }
+  } catch (e) { if (version === workspaceDetailVersion) workspaceDetailError.value = (e as Error).message }
+  finally { if (version === workspaceDetailVersion) workspaceDetailLoading.value = false }
+}
+function closeWorkspacePanel() { ++workspaceDetailVersion; selectedWorkspace.value = null; editingServerMemberId.value = ''; workspaceDetailLoading.value = false }
+async function toggleMemberServerEditor(ws: ConsoleWorkspace, member: WorkspaceMember) {
+  if (editingServerMemberId.value === member.userId) {
+    editingServerMemberId.value = ''
+    return
+  }
+  editingServerMemberId.value = member.userId
+  memberRestrictServers.value = Boolean(member.restrictServers)
+  memberAllowedServerIds.value = Array.isArray(member.allowedServerIds) ? [...member.allowedServerIds] : []
+  orgServersLoading.value = true
+  try {
+    const data = await accountRequest(`/api/account/servers?workspaceId=${encodeURIComponent(ws.id)}`)
+    const list = Array.isArray(data?.servers) ? data.servers : Array.isArray(data) ? data : []
+    orgServers.value = list.map((s: any) => ({ id: s.id, name: s.name || s.host, host: s.host, port: Number(s.port || 22) }))
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    orgServersLoading.value = false
+  }
+}
+function toggleAllowedServer(serverId: string) {
+  const idx = memberAllowedServerIds.value.indexOf(serverId)
+  if (idx >= 0) memberAllowedServerIds.value.splice(idx, 1)
+  else memberAllowedServerIds.value.push(serverId)
+}
+function saveMemberServers(ws: ConsoleWorkspace, member: WorkspaceMember) {
+  void perform(async () => {
+    await accountRequest(`${workspacePath(ws)}/members/${encodeURIComponent(member.userId)}`, 'PATCH', {
+      restrictServers: memberRestrictServers.value,
+      allowedServerIds: memberRestrictServers.value ? memberAllowedServerIds.value : [],
+    })
+    editingServerMemberId.value = ''
+    await openWorkspacePanel(ws, 'members')
+  })
+}
+function changeMemberRole(ws: ConsoleWorkspace, member: WorkspaceMember, event: Event) {
+  const control = event.target as HTMLSelectElement
+  const role = control.value
+  control.value = member.role
+  void perform(async () => {
+    await accountRequest(`${workspacePath(ws)}/members/${encodeURIComponent(member.userId)}`, 'PATCH', { role })
+    await openWorkspacePanel(ws, 'members')
+  })
+}
+function removeWorkspaceMember(ws: ConsoleWorkspace, member?: WorkspaceMember) {
+  const userId = member?.userId || props.user?.id
+  if (!userId || !window.confirm(member ? w.value.removeConfirm : w.value.leaveConfirm)) return
+  void perform(async () => {
+    await accountRequest(`${workspacePath(ws)}/members/${encodeURIComponent(userId)}`, 'DELETE')
+    if (!member) {
+      clearWorkspaceSelection(ws.id)
+      closeWorkspacePanel()
+    } else await openWorkspacePanel(ws, 'members')
+    await loadWorkspaces()
+  })
+}
+function generateInvite(ws: ConsoleWorkspace) {
+  void perform(async () => {
+    const data = await accountRequest(`${workspacePath(ws)}/invites`, 'POST', {
+      role: inviteForm.role, expiresHours: Math.max(1, Math.floor(inviteForm.expiresHours)), maxUses: Math.max(0, Math.floor(inviteForm.maxUses)),
+    })
+    await openWorkspacePanel(ws, 'invites')
+    createdInviteUrl.value = data.inviteUrl || data.invite?.inviteUrl || ''
+  })
+}
+function revokeInvite(ws: ConsoleWorkspace, invite: WorkspaceInvite) {
+  if (!window.confirm(w.value.revokeConfirm)) return
+  void perform(async () => {
+    await accountRequest(`${workspacePath(ws)}/invites/${encodeURIComponent(invite.token)}`, 'DELETE')
+    await openWorkspacePanel(ws, 'invites')
+  })
+}
+function renameWorkspace(ws: ConsoleWorkspace) {
+  if (!workspaceRename.value.trim()) return
+  void perform(async () => {
+    await accountRequest(workspacePath(ws), 'PATCH', { name: workspaceRename.value.trim() })
+    await loadWorkspaces()
+  })
+}
+function dissolveWorkspace(ws: ConsoleWorkspace) {
+  if (dissolveConfirmation.value !== ws.name || !window.confirm(w.value.dissolveConfirm)) return
+  void perform(async () => {
+    await accountRequest(workspacePath(ws), 'DELETE')
+    clearWorkspaceSelection(ws.id)
+    closeWorkspacePanel()
+    await loadWorkspaces()
+  })
+}
+// 服务器按个人空间与组织隔离请求，过期响应不能覆盖刚切换的空间。
+const serverWorkspaceId = ref('')
+const serverLoading = ref(false)
+const serverError = ref('')
+const serverCounts = reactive<Record<string, number>>({})
+const serverWorkspaces = computed(() => [...workspaces.value].sort((a, b) => Number(personalWorkspace(b)) - Number(personalWorkspace(a))))
+const selectedServerWorkspace = computed(() => workspaces.value.find(ws => ws.id === serverWorkspaceId.value))
+let serverRequestVersion = 0
+async function loadServerTabs() {
+  serverLoading.value = true; serverError.value = ''
+  try {
+    await loadWorkspaces()
+    const selected = workspaces.value.find(ws => ws.id === serverWorkspaceId.value) || serverWorkspaces.value[0]
+    if (selected) await selectServerWorkspace(selected)
+    else { servers.value = []; serverWorkspaceId.value = ''; serverLoading.value = false }
+  } catch (e) { serverError.value = (e as Error).message; serverLoading.value = false }
+}
+async function selectServerWorkspace(ws: ConsoleWorkspace) {
+  const version = ++serverRequestVersion
+  serverWorkspaceId.value = ws.id
+  serverLoading.value = true; serverError.value = ''; servers.value = []; maxServers.value = 0
+  try {
+    const response = await fetch(`/api/account/servers?workspaceId=${encodeURIComponent(ws.id)}`, {
+      cache: 'no-store', headers: { 'X-OpsDeck-Workspace': ws.id },
+    })
+    const data = await response.json().catch(() => ({}))
+    if (!response.ok) throw new Error(data.error || a.value.failed)
+    const rows: ServerItem[] = Array.isArray(data.servers) ? data.servers : []
+    if (version !== serverRequestVersion) return
+    servers.value = rows
+    serverCounts[ws.id] = rows.length
+    maxServers.value = typeof data.maxServers === 'number' ? data.maxServers : 0
+  } catch (e) { if (version === serverRequestVersion) serverError.value = (e as Error).message }
+  finally { if (version === serverRequestVersion) serverLoading.value = false }
+}
+function moveServerTab(event: KeyboardEvent, index: number) {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+  event.preventDefault()
+  const count = serverWorkspaces.value.length
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? count - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + count) % count
+  const ws = serverWorkspaces.value[next]
+  if (ws) { void selectServerWorkspace(ws); document.getElementById(`server-space-tab-${ws.id}`)?.focus() }
+}
+
+function inviteLink(invite: WorkspaceInvite) { return invite.inviteUrl || `${location.origin}/invite/${encodeURIComponent(invite.token)}` }
+function inviteInactive(invite: WorkspaceInvite) {
+  return Boolean(invite.revoked || invite.revokedAt || (invite.expiresAt && new Date(invite.expiresAt).getTime() <= Date.now()) || (invite.maxUses && (invite.usedCount ?? invite.uses ?? 0) >= invite.maxUses))
+}
+
 async function loadRelays() {
   const data = await accountRequest('/api/account/relays')
   relayNodes.value = Array.isArray(data.nodes) ? data.nodes : []
@@ -595,6 +838,8 @@ async function loadSection() {
   sectionLoading.value = true
   error.value = ''
   try {
+    if (activeSection.value === 'servers') await loadServerTabs()
+    if (activeSection.value === 'workspaces') await loadWorkspaces()
     if (activeSection.value === 'relays') await loadRelays()
     if (activeSection.value === 'points') await loadPoints()
     if (activeSection.value === 'profile') await loadProfile()
@@ -703,7 +948,17 @@ function bindOAuth(provider: string) { location.assign(`/api/auth/oauth/${provid
 function unbindOAuth(provider: string) { void perform(async () => { await accountRequest(`/api/account/oauth/${provider}`, 'DELETE'); await loadProfile() }) }
 async function copySecret(value: string) {
   try { await navigator.clipboard.writeText(value); feedback.value = a.value.copied }
-  catch { error.value = a.value.failed }
+  catch {
+    const field = document.createElement('textarea')
+    field.value = value
+    field.style.position = 'fixed'; field.style.opacity = '0'
+    document.body.appendChild(field); field.select()
+    try {
+      if (!document.execCommand('copy')) throw new Error()
+      feedback.value = a.value.copied
+    } catch { error.value = a.value.failed }
+    finally { field.remove() }
+  }
 }
 function consumeOAuthResult() {
   const url = new URL(window.location.href)
@@ -785,6 +1040,9 @@ watch(() => props.open, (v) => {
               <Icon name="credit-card" :size="15" />
               <span>{{ t.navSubscription }}</span>
             </button>
+            <button type="button" :class="{ active: activeSection === 'workspaces' }" @click="activeSection = 'workspaces'">
+              <Icon name="user" :size="15" /><span>{{ w.title }}</span>
+            </button>
             <button v-for="section in (['relays', 'points', 'profile'] as const)" :key="section" type="button" :class="{ active: activeSection === section }" @click="activeSection = section">
               <Icon :name="section === 'relays' ? 'globe' : section === 'points' ? 'credit-card' : 'user'" :size="15" /><span>{{ a[section] }}</span>
             </button>
@@ -815,7 +1073,97 @@ watch(() => props.open, (v) => {
           <div v-if="loading" class="console-loading">{{ t.loading }}</div>
 
           <template v-else>
-            <div v-if="['relays', 'points', 'profile'].includes(activeSection)" class="panel-block account-extra">
+            <div v-if="activeSection === 'workspaces'" class="panel-block account-extra account-stack">
+              <header class="panel-head"><div><h2>{{ w.title }}</h2><p>{{ w.description }}</p></div><button type="button" class="console-ghost" :disabled="sectionLoading || actionBusy" @click="loadSection">{{ a.retry }}</button></header>
+              <p v-if="sectionLoading" role="status">{{ a.loading }}</p>
+              <template v-else>
+                <div class="account-grid">
+                  <div class="grouped-card account-stats"><small>{{ w.created }}</small><strong>{{ workspaceQuota.createdOrgs }} / {{ formatLimit(workspaceQuota.maxCreateOrgs) }}</strong></div>
+                  <div class="grouped-card account-stats"><small>{{ w.joined }}</small><strong>{{ workspaceQuota.joinedOrgs }} / {{ formatLimit(workspaceQuota.maxJoinOrgs) }}</strong></div>
+                </div>
+                <form class="grouped-card account-form" @submit.prevent="createOrganization">
+                  <label>{{ w.orgName }}<input v-model="organizationName" required maxlength="100" :placeholder="w.orgName" :disabled="actionBusy"></label>
+                  <div class="account-actions"><button type="submit" class="console-primary" :disabled="actionBusy || !organizationName.trim() || (workspaceQuota.maxCreateOrgs > 0 && workspaceQuota.createdOrgs >= workspaceQuota.maxCreateOrgs)">{{ w.create }}</button><small>{{ w.quotaHint }}</small></div>
+                </form>
+                <p v-if="!workspaces.length" class="panel-empty">{{ a.empty }}</p>
+                <article v-for="ws in workspaces" :key="ws.id" class="grouped-card">
+                  <div class="grouped-card-head"><h4>{{ ws.name }} <small v-if="ws.id === currentWorkspaceId">· {{ w.current }}</small></h4><span class="row-tag">{{ personalWorkspace(ws) ? w.personal : roleName(workspaceRole(ws)) }}</span></div>
+                  <p v-if="!personalWorkspace(ws)">{{ w.members }} {{ ws.memberCount ?? 0 }} / {{ formatLimit(ws.maxMembers ?? ws.maxOrgMembers) }}</p>
+                  <div class="account-actions">
+                    <button type="button" class="console-primary" :disabled="actionBusy" @click="enterWorkspace(ws)">{{ w.enter }}</button>
+                    <template v-if="!personalWorkspace(ws)">
+                      <button type="button" class="console-ghost" :disabled="actionBusy" @click="openWorkspacePanel(ws, 'members')">{{ w.manageMembers }}</button>
+                      <button v-if="manageWorkspace(ws)" type="button" class="console-ghost" :disabled="actionBusy" @click="openWorkspacePanel(ws, 'invites')">{{ w.invites }}</button>
+                      <button v-if="manageWorkspace(ws)" type="button" class="console-ghost" :disabled="actionBusy" @click="openWorkspacePanel(ws, 'settings')">{{ w.settings }}</button>
+                      <button v-if="workspaceRole(ws) !== 'owner'" type="button" class="console-ghost account-danger" :disabled="actionBusy" @click="removeWorkspaceMember(ws)">{{ w.leave }}</button>
+                    </template>
+                  </div>
+                </article>
+                <section v-if="selectedWorkspace" class="grouped-card account-stack workspace-detail" :aria-label="selectedWorkspace.name">
+                  <div class="grouped-card-head"><h4>{{ selectedWorkspace.name }} · {{ workspacePanel === 'members' ? w.manageMembers : workspacePanel === 'invites' ? w.invites : w.settings }}</h4><button type="button" class="console-ghost" :disabled="actionBusy" @click="closeWorkspacePanel">{{ a.close }}</button></div>
+                  <p v-if="workspaceDetailLoading" role="status">{{ a.loading }}</p>
+                  <div v-else-if="workspaceDetailError" class="account-stack"><p class="console-error" role="alert">{{ workspaceDetailError }}</p><button type="button" class="console-ghost" @click="openWorkspacePanel(selectedWorkspace!, workspacePanel)">{{ a.retry }}</button></div>
+                  <template v-else-if="workspacePanel === 'members'">
+                    <div v-for="member in workspaceMembers" :key="member.userId" class="account-stack">
+                      <div class="grouped-row">
+                        <div class="row-title">
+                          <strong>{{ member.name || member.username || member.userId }}</strong>
+                          <small>{{ member.email }} · {{ roleName(member.role) }}<template v-if="member.role !== 'owner' && member.role !== 'admin' && member.restrictServers"> · 仅限 {{ (member.allowedServerIds || []).length }} 台服务器</template><template v-else-if="member.role !== 'owner' && member.role !== 'admin'"> · 全部组织服务器</template></small>
+                        </div>
+                        <div v-if="editableMember(selectedWorkspace, member)" class="account-actions account-form">
+                          <label><span class="workspace-sr">{{ w.role }}</span><select :value="member.role" :disabled="actionBusy" @change="changeMemberRole(selectedWorkspace!, member, $event)"><option value="viewer">{{ w.viewer }}</option><option value="developer">{{ w.developer }}</option><option value="ops">{{ w.ops }}</option><option v-if="workspaceRole(selectedWorkspace) === 'owner'" value="admin">{{ w.admin }}</option></select></label>
+                          <button v-if="member.role !== 'admin'" type="button" class="console-ghost" :disabled="actionBusy" @click="toggleMemberServerEditor(selectedWorkspace!, member)">分配服务器</button>
+                          <button type="button" class="console-ghost account-danger" :disabled="actionBusy" @click="removeWorkspaceMember(selectedWorkspace!, member)">{{ w.remove }}</button>
+                        </div>
+                      </div>
+                      <div v-if="editingServerMemberId === member.userId" class="grouped-card account-stack" style="margin-top: 4px; padding: 12px;">
+                        <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:13px;">
+                          <input v-model="memberRestrictServers" type="checkbox" :disabled="actionBusy">
+                          <span>限制该成员仅可查看与操作指定服务器（及其相关任务）</span>
+                        </label>
+                        <p v-if="orgServersLoading" role="status" style="font-size:12px; opacity:0.75;">正在加载组织服务器...</p>
+                        <template v-else-if="memberRestrictServers">
+                          <p v-if="!orgServers.length" style="font-size:12px; opacity:0.75;">当前组织还没有添加服务器。</p>
+                          <div v-else style="display:flex; flex-wrap:wrap; gap:8px;">
+                            <label v-for="srv in orgServers" :key="srv.id" style="display:flex; align-items:center; gap:6px; padding:6px 10px; border:1px solid rgba(255,255,255,0.14); border-radius:8px; cursor:pointer; font-size:12px;">
+                              <input type="checkbox" :checked="memberAllowedServerIds.includes(srv.id)" :disabled="actionBusy" @change="toggleAllowedServer(srv.id)">
+                              <span>{{ srv.name }} ({{ srv.host }}:{{ srv.port }})</span>
+                            </label>
+                          </div>
+                        </template>
+                        <div class="account-actions">
+                          <button type="button" class="console-primary" :disabled="actionBusy" @click="saveMemberServers(selectedWorkspace!, member)">保存分配</button>
+                          <button type="button" class="console-ghost" :disabled="actionBusy" @click="editingServerMemberId = ''">取消</button>
+                        </div>
+                      </div>
+                    </div>
+                    <p v-if="!workspaceMembers.length">{{ a.empty }}</p>
+                  </template>
+                  <template v-else-if="workspacePanel === 'invites' && manageWorkspace(selectedWorkspace)">
+                    <form class="account-form" @submit.prevent="generateInvite(selectedWorkspace!)">
+                      <div class="account-grid">
+                        <label>{{ w.role }}<select v-model="inviteForm.role" :disabled="actionBusy"><option value="viewer">{{ w.viewer }}</option><option value="developer">{{ w.developer }}</option><option value="ops">{{ w.ops }}</option><option v-if="workspaceRole(selectedWorkspace) === 'owner'" value="admin">{{ w.admin }}</option></select></label>
+                        <label>{{ w.expiryHours }}<input v-model.number="inviteForm.expiresHours" type="number" min="1" max="720" step="1" required :disabled="actionBusy"></label>
+                        <label>{{ w.maxUses }}<input v-model.number="inviteForm.maxUses" type="number" min="0" step="1" required :disabled="actionBusy"></label>
+                      </div>
+                      <div><button type="submit" class="console-primary" :disabled="actionBusy">{{ w.generate }}</button></div>
+                    </form>
+                    <div v-if="createdInviteUrl" class="account-stack"><code class="workspace-link">{{ createdInviteUrl }}</code><button type="button" class="console-ghost" @click="copySecret(createdInviteUrl)">{{ w.copyLink }}</button></div>
+                    <div v-for="invite in workspaceInvites" :key="invite.token" class="account-stack workspace-invite">
+                      <code class="workspace-link">{{ inviteLink(invite) }}</code>
+                      <small>{{ roleName(invite.role) }} · {{ w.expires }} {{ formatDate(invite.expiresAt) }} · {{ w.used }} {{ invite.usedCount ?? invite.uses ?? 0 }} / {{ formatLimit(invite.maxUses) }}<template v-if="inviteInactive(invite)"> · {{ w.inactive }}</template></small>
+                      <div class="account-actions"><button type="button" class="console-ghost" :disabled="inviteInactive(invite)" @click="copySecret(inviteLink(invite))">{{ w.copyLink }}</button><button type="button" class="console-ghost account-danger" :disabled="actionBusy || inviteInactive(invite)" @click="revokeInvite(selectedWorkspace!, invite)">{{ w.revoke }}</button></div>
+                    </div>
+                    <p v-if="!workspaceInvites.length">{{ a.empty }}</p>
+                  </template>
+                  <template v-else-if="workspacePanel === 'settings' && manageWorkspace(selectedWorkspace)">
+                    <form class="account-form" @submit.prevent="renameWorkspace(selectedWorkspace!)"><label>{{ w.orgName }}<input v-model="workspaceRename" required maxlength="100" :disabled="actionBusy"></label><div><button type="submit" class="console-primary" :disabled="actionBusy || !workspaceRename.trim()">{{ w.rename }}</button></div></form>
+                    <form v-if="workspaceRole(selectedWorkspace) === 'owner'" class="account-form" @submit.prevent="dissolveWorkspace(selectedWorkspace!)"><p class="account-notice">{{ w.dissolveHint }}</p><label>{{ w.confirmName }}<input v-model="dissolveConfirmation" :placeholder="selectedWorkspace.name" autocomplete="off" :disabled="actionBusy"></label><div><button type="submit" class="console-ghost account-danger" :disabled="actionBusy || dissolveConfirmation !== selectedWorkspace.name">{{ w.dissolve }}</button></div></form>
+                  </template>
+                </section>
+              </template>
+            </div>
+            <div v-else-if="['relays', 'points', 'profile'].includes(activeSection)" class="panel-block account-extra">
               <header class="panel-head">
                 <h2>
                   {{ a[activeSection as 'relays' | 'points' | 'profile'] }}
@@ -877,7 +1225,7 @@ watch(() => props.open, (v) => {
                   </label>
                   <div class="account-actions">
                     <button class="console-primary" :disabled="actionBusy">
-                      {{ a.save }}
+                      {{ relayEditingId ? a.save : (locale === 'en-US' ? 'Create & Generate Install Command' : '创建并生成安装命令') }}
                     </button>
                     <button type="button" class="console-ghost" :disabled="actionBusy" @click="relayEditor = false">
                       {{ a.cancel }}
@@ -1208,10 +1556,19 @@ watch(() => props.open, (v) => {
                   <h2>{{ t.serversTitle }}</h2>
                   <p>{{ t.serversDesc }}</p>
                 </div>
-                <span class="quota-pill">{{ serversQuotaText }}</span>
+                <span v-if="!serverLoading && !serverError" class="quota-pill">{{ serversQuotaText }}</span>
               </header>
 
-              <div v-if="servers.length" class="grouped-list">
+              <div class="server-space-tabs" role="tablist" :aria-label="w.serverSpaces">
+                <button v-for="(ws, index) in serverWorkspaces" :id="`server-space-tab-${ws.id}`" :key="ws.id" type="button" role="tab" :aria-selected="serverWorkspaceId === ws.id" aria-controls="account-space-servers" :tabindex="serverWorkspaceId === ws.id ? 0 : -1" :class="{ active: serverWorkspaceId === ws.id }" @click="selectServerWorkspace(ws)" @keydown="moveServerTab($event, index)">
+                  <Icon :name="personalWorkspace(ws) ? 'user' : 'grid'" :size="14" /><span>{{ personalWorkspace(ws) ? w.personalServers : ws.name }}</span><em>{{ serverCounts[ws.id] ?? ws.serverCount ?? 0 }}</em>
+                </button>
+              </div>
+              <div class="server-space-actions"><button type="button" class="console-ghost" :disabled="serverLoading" @click="loadServerTabs">{{ a.retry }}</button><button v-if="selectedServerWorkspace" type="button" class="console-primary" @click="enterWorkspace(selectedServerWorkspace)">{{ t.serverManageBtn }}</button></div>
+              <div id="account-space-servers" role="tabpanel" :aria-labelledby="serverWorkspaceId ? `server-space-tab-${serverWorkspaceId}` : undefined" :aria-busy="serverLoading">
+              <p v-if="serverLoading" class="panel-empty" role="status">{{ a.loading }}</p>
+              <p v-else-if="serverError" class="console-error" role="alert">{{ serverError }}</p>
+              <div v-else-if="servers.length" class="grouped-list">
                 <div v-for="srv in servers" :key="srv.id" class="grouped-row">
                   <div class="row-left">
                     <span class="row-icon">
@@ -1226,13 +1583,14 @@ watch(() => props.open, (v) => {
                       <small class="row-sub">{{ srv.username }}@{{ srv.host }}:{{ srv.port || 22 }}</small>
                     </div>
                   </div>
-                  <a href="/web" class="row-action-btn">
+                  <a href="/web" class="row-action-btn" @click.prevent="selectedServerWorkspace && enterWorkspace(selectedServerWorkspace)">
                     <Icon name="external" :size="13" />
                     <span>{{ t.serverManageBtn }}</span>
                   </a>
                 </div>
               </div>
               <div v-else class="panel-empty">{{ t.serversEmpty }}</div>
+              </div>
             </div>
 
             <!-- 总览页 -->
@@ -1385,7 +1743,7 @@ watch(() => props.open, (v) => {
             </section>
           </div>
           <p v-if="error" class="console-error" role="alert">{{ error }}</p>
-          <p v-if="feedback" class="console-ok">{{ feedback }}</p>
+          <p v-if="feedback" class="console-ok" role="status">{{ feedback }}</p>
         </div>
       </section>
     </div>
@@ -2100,4 +2458,14 @@ watch(() => props.open, (v) => {
 .account-secret { width: min(540px, 100%); max-height: 80vh; overflow: auto; box-sizing: border-box; color: var(--text, #e8ecf8); background: var(--bg-soft, #111827); }
 .account-secret code { white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px; border-radius: 8px; background: var(--card, #1e293b); user-select: all; }
 @media (max-width: 640px) { .account-grid { grid-template-columns: 1fr; } .account-code { flex-wrap: wrap; } .account-extra .grouped-row { flex-wrap: wrap; gap: 12px; } }
+.workspace-detail { border-color: var(--accent, #60a5fa) !important; }
+.workspace-link { overflow-wrap: anywhere; user-select: all; font-size: 13px; }
+.workspace-invite { border-top: 1px solid var(--border, #334155); padding-top: 12px; }
+.workspace-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.server-space-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+.server-space-tabs button { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; padding: 9px 13px; border: 1px solid var(--border, #334155); border-radius: 12px; background: var(--card, #182033); color: var(--text, #d6dff2); font: inherit; font-size: 13px; cursor: pointer; }
+.server-space-tabs button span { overflow-wrap: anywhere; }.server-space-tabs button.active { border-color: var(--accent, #60a5fa); background: color-mix(in srgb, var(--accent, #60a5fa) 14%, transparent); }
+.server-space-tabs button em { border-radius: 999px; padding: 2px 7px; font-size: 11px; font-style: normal; background: var(--bg-soft, #10192c); }
+.server-space-tabs button:focus-visible { outline: 2px solid var(--accent, #60a5fa); outline-offset: 3px; }
+.server-space-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-bottom: 16px; }
 </style>

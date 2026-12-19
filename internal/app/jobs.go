@@ -269,6 +269,40 @@ func (a *App) reserveTasksInternal(tasks []Task, allowInterrupted string, enqueu
 	a.store.mu.Lock()
 	defer a.store.mu.Unlock()
 	for taskIndex, task := range tasks {
+		if isCloudMode() {
+			wsID := ""
+			for _, s := range a.store.state.Servers {
+				if s.ID == task.ServerID {
+					wsID = s.WorkspaceID
+					break
+				}
+			}
+			if task.ServerID == "" && task.Database != nil {
+				for _, d := range a.store.state.Databases {
+					if d.ID == task.Database.ConnectionID {
+						wsID = d.WorkspaceID
+						break
+					}
+				}
+			}
+			if wsID == "" {
+				return errors.New("任务缺少有效的所属工作区")
+			}
+			task.WorkspaceID = wsID
+			tasks[taskIndex].WorkspaceID = wsID
+			if task.ArtifactID != "" {
+				found := false
+				for _, v := range a.store.state.Artifacts {
+					if v.ID == task.ArtifactID && v.WorkspaceID == wsID {
+						found = true
+						break
+					}
+				}
+				if !found {
+					return errors.New("安装包不存在或不属于当前工作区")
+				}
+			}
+		}
 		for _, other := range tasks[:taskIndex] {
 			if task.ServerID == other.ServerID && sameJarTarget(task, other) {
 				return errors.New("同一容器或 JAR 文件不能重复发布")

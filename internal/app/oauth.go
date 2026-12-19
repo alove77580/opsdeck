@@ -48,16 +48,16 @@ type OAuthProviderConfig struct {
 }
 
 type oauthBinding struct {
-	Provider      string    `json:"provider"`        // 绑定的平台标识
-	Key           string    `json:"key"`             // 颁发者与主体编号组成的稳定唯一键
-	UserID        string    `json:"userId"`          // 所属本地账户编号
-	Nickname      string    `json:"nickname"`        // 第三方显示昵称
-	Avatar        string    `json:"avatar"`          // 第三方头像地址
-	Email         string    `json:"email,omitempty"` // 第三方提供的邮箱快照，不用于自动合并账户
-	EmailVerified bool      `json:"emailVerified"`   // 第三方是否明确核验该邮箱
+	Provider      string    `json:"provider"`             // 绑定的平台标识
+	Key           string    `json:"key"`                  // 颁发者与主体编号组成的稳定唯一键
+	UserID        string    `json:"userId"`               // 所属本地账户编号
+	Nickname      string    `json:"nickname"`             // 第三方显示昵称
+	Avatar        string    `json:"avatar"`               // 第三方头像地址
+	Email         string    `json:"email,omitempty"`      // 第三方提供的邮箱快照，不用于自动合并账户
+	EmailVerified bool      `json:"emailVerified"`        // 第三方是否明确核验该邮箱
 	TrustLevel    int       `json:"trustLevel,omitempty"` // NodeLoc 信任等级
-	TierName      string    `json:"tierName"`        // NodeLoc 段位名称
-	BoundAt       time.Time `json:"boundAt"`         // 首次绑定时间
+	TierName      string    `json:"tierName"`             // NodeLoc 段位名称
+	BoundAt       time.Time `json:"boundAt"`              // 首次绑定时间
 }
 
 type oauthPending struct {
@@ -770,7 +770,7 @@ func (a *App) oauthCreateUser(r *http.Request, b oauthBinding, runtime *oauthRun
 		if _, e := tx.ExecContext(r.Context(), `INSERT INTO account_lifecycle(user_id,state,permission_version,display_name,legacy_role,updated_at) VALUES(?,'active',1,?,'operator',?)`, u.ID, userDisplay(u), ms(a.sessionNow())); e != nil {
 			return e
 		}
-		if _, e := tx.ExecContext(r.Context(), `INSERT INTO user_roles(user_id,role_id,assigned_by,assigned_at) VALUES(?,'role-ops','oauth-register',?)`, u.ID, ms(a.sessionNow())); e != nil {
+		if _, e := tx.ExecContext(r.Context(), `INSERT INTO user_roles(user_id,role_id,assigned_by,assigned_at) SELECT ?,'role-ops','oauth-register',? WHERE ?`, u.ID, ms(a.sessionNow()), !isCloudMode()); e != nil {
 			return e
 		}
 		if e := bumpAuthzEpoch(r.Context(), tx); e != nil {
@@ -800,6 +800,18 @@ func (a *App) oauthCreateUser(r *http.Request, b oauthBinding, runtime *oauthRun
 func (a *App) oauthLogin(w http.ResponseWriter, r *http.Request, userID string) error {
 	if a.accountState(r.Context(), userID) != "active" {
 		return errors.New("账号不可用，请联系管理员")
+	}
+	a.store.mu.RLock()
+	var workspaceUser User
+	for _, v := range a.store.state.Users {
+		if v.ID == userID {
+			workspaceUser = v
+			break
+		}
+	}
+	a.store.mu.RUnlock()
+	if _, err := a.ensurePersonalWorkspace(workspaceUser); err != nil {
+		return errors.New("初始化个人空间失败")
 	}
 	a.store.mu.RLock()
 	defer a.store.mu.RUnlock()

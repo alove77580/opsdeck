@@ -67,6 +67,11 @@ func (a *App) reportLocalTaskHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 强制绑定为当前登录用户，防止伪造操作人。
+	task.WorkspaceID = server.WorkspaceID
+	if isCloudMode() && task.Database != nil && !a.canDatabaseReq(r, u, "database.release", task.Database.ConnectionID) {
+		fail(w, 404, "数据库连接不存在或无权访问")
+		return
+	}
 	actorName := strings.TrimSpace(u.Name)
 	if actorName == "" {
 		actorName = u.Username

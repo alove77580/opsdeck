@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { desktopConfirm } from './desktopDialogs'
+const desktopProps = defineProps<{ officialCloud?: boolean }>()
+const desktopEmit = defineEmits<{ (event: 'reauthorize'): void }>()
 
 // 作者：Lethe；创建日期：2026-12-11。
 import Pagination from './Pagination.vue'
@@ -255,6 +257,7 @@ const rememberLogin = ref(false)
 const rememberedUsername = ref('')
 const usingRemembered = computed(() => rememberLogin.value && rememberedUsername.value === loginForm.username && !loginForm.password)
 async function restoreRememberedLogin() {
+  if (desktopProps.officialCloud) return
   try {
     const result = await api<{ remembered: boolean; username?: string }>('/api/login/remembered')
     if (!user.value && result.remembered && result.username) {
@@ -561,11 +564,11 @@ function clearAccount() {
   serverForm.password = ''; serverForm.privateKey = ''; serverForm.passphrase = ''
   release.value = null; taskId.value = ''; noteSite.value = null; logText.value = ''; logFiles.value = []; logFile.value = ''; logContainer.value = ''
 }
-function sessionExpired() { clearAccount(); toast('登录已失效，请重新输入账号和密码', true) }
+function sessionExpired() { clearAccount(); toast(desktopProps.officialCloud ? '官方登录已失效，请返回浏览器重新授权' : '登录已失效，请重新输入账号和密码', true) }
 function notifySessionChange() { try { localStorage.setItem(sessionChangeKey, Date.now() + ':' + Math.random()) } catch { /* 存储禁用时仍由接口与定时会话检查处理。 */ } }
 function sessionChanged(event: StorageEvent) { if (event.key === sessionChangeKey) { clearAccount(); toast('其他页面已切换登录状态，请重新登录', true) } }
 watch([ready, user], ([isReady, curUser]) => {
-  if (isReady && !curUser) void refreshLoginCaptcha()
+  if (isReady && !curUser && !desktopProps.officialCloud) void refreshLoginCaptcha()
 }, { immediate: true })
 
 async function login() {
@@ -1223,6 +1226,11 @@ defineExpose({ openDesktopPanel })
 <template>
   <ReleaseFlight :viewing-task-id="taskOpen ? taskId : ''" @inspect="openTask" />
   <div v-if="!ready" class="boot">正在载入工作台…</div>
+  <div v-else-if="!user && desktopProps.officialCloud" class="connection-state">
+    <h1>暂时无法加载官方工作台</h1>
+    <p>请检查网络后重试，或在浏览器中重新授权。</p>
+    <button class="desktop-primary" @click="desktopEmit('reauthorize')">登录云舵官方云端</button>
+  </div>
   <div v-else-if="!user" class="login-shell">
     <div class="login-stage">
       <div class="login-brand login-rise" style="--i:0">

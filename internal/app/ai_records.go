@@ -79,6 +79,14 @@ func (a *App) aiTask(user User, id string) (Task, error) {
 	if err != nil {
 		return task, err
 	}
+	if isCloudMode() {
+		r, _ := http.NewRequest("GET", "http://localhost/", nil)
+		r.Header.Set("X-OpsDeck-Workspace", task.WorkspaceID)
+		z, e := a.authzFor(r, user.ID)
+		if e != nil || !z.canServer("task.view", task.ServerID) {
+			return Task{}, errors.New("任务不存在或无权访问")
+		}
+	}
 	if !a.userCan(context.Background(), user.ID, "ai.manage") && task.ActorID != user.ID {
 		return Task{}, errors.New("只能询问自己发起的任务")
 	}
@@ -120,7 +128,7 @@ func (a *App) aiListRecords(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	aiAdmin := a.can(r, u, "ai.manage")
+	aiAdmin := !isCloudMode() && a.can(r, u, "ai.manage")
 	a.store.mu.Lock()
 	out := []AIRecord{}
 	for _, record := range a.store.state.AIRecords {
@@ -139,7 +147,7 @@ func (a *App) aiGetRecord(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	aiAdmin := a.can(r, u, "ai.manage")
+	aiAdmin := !isCloudMode() && a.can(r, u, "ai.manage")
 	a.store.mu.Lock()
 	defer a.store.mu.Unlock()
 	for _, record := range a.store.state.AIRecords {

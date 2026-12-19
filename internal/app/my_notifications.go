@@ -61,10 +61,13 @@ func taskNoticeSummary(task Task) string {
 }
 
 // myNotificationsLocked 在存储锁内聚合本人的结果，管理员也不能在此看到别人的通知。
-func (a *App) myNotificationsLocked(user User) []MyNotification {
+func (a *App) myNotificationsLocked(user User, workspaceIDs ...string) []MyNotification {
 	state := a.store.state.NoticeStates[user.ID]
 	out := []MyNotification{}
 	for _, task := range a.store.state.Tasks {
+		if isCloudMode() && (len(workspaceIDs) == 0 || !resourceBelongsToWorkspace(task.WorkspaceID, workspaceIDs[0])) {
+			continue
+		}
 		if task.ActorID != user.ID || task.Status == "scheduled" || task.Status == "queued" || task.Status == "running" {
 			continue
 		}
@@ -138,7 +141,7 @@ func (a *App) listMyNotifications(w http.ResponseWriter, r *http.Request) {
 func (a *App) allMyNotifications(r *http.Request, u User) []MyNotification {
 	inbox := a.inboxNotifications(r.Context(), u)
 	a.store.mu.Lock()
-	out := a.myNotificationsLocked(u)
+	out := a.myNotificationsLocked(u, requestWorkspaceID(r))
 	a.store.mu.Unlock()
 	out = append(out, inbox...)
 	sort.SliceStable(out, func(i, j int) bool {
@@ -189,7 +192,7 @@ func (a *App) updateMyNotifications(w http.ResponseWriter, r *http.Request) {
 	}
 	in.Keys = legacyKeys
 	a.store.mu.Lock()
-	visible := a.myNotificationsLocked(u)
+	visible := a.myNotificationsLocked(u, requestWorkspaceID(r))
 	allowed := map[string]bool{}
 	for _, item := range visible {
 		allowed[item.Key] = true

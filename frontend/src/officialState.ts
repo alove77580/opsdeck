@@ -3,7 +3,7 @@
 import { computed, ref } from 'vue'
 import { themeWaveTransition } from './uiEffects'
 
-export type OfficialRoute = 'home' | 'pricing' | 'console' | 'admin'
+export type OfficialRoute = 'home' | 'pricing' | 'console' | 'admin' | 'invite' | 'desktop-authorize'
 export type OfficialHomeTab = 'home' | 'plugins'
 
 export interface OfficialUser {
@@ -34,12 +34,15 @@ export interface OfficialGithubMeta {
 }
 
 export function resolveOfficialRoute(pathname = location.pathname): OfficialRoute {
+  if (/^\/invite\/[^/]+\/?$/.test(pathname)) return 'invite'
+  if (pathname.replace(/\/$/, '') === '/desktop/authorize') return 'desktop-authorize'
   if (pathname === '/pricing') return 'pricing'
   if (pathname === '/console') return 'console'
   if (pathname === '/admin') return 'admin'
   return 'home'
 }
 
+export const officialLocation = ref(location.pathname + location.search)
 export const officialRoute = ref<OfficialRoute>(resolveOfficialRoute())
 export const officialHomeTab = ref<OfficialHomeTab>('home')
 export const officialTheme = ref<'dark' | 'light'>(
@@ -85,19 +88,22 @@ export function toggleOfficialTheme(event?: MouseEvent) {
 }
 
 export function syncOfficialRouteFromLocation() {
+  officialLocation.value = location.pathname + location.search
   officialRoute.value = resolveOfficialRoute(location.pathname)
 }
 
 export function navigateOfficial(
   target: OfficialRoute,
-  options?: { homeTab?: OfficialHomeTab; anchor?: string }
+  options?: { homeTab?: OfficialHomeTab; anchor?: string; token?: string; search?: string }
 ) {
-  const path = target === 'pricing' ? '/pricing' : target === 'console' ? '/console' : target === 'admin' ? '/admin' : '/'
+  const path = target === 'invite' ? `/invite/${encodeURIComponent(options?.token || '')}` : target === 'desktop-authorize' ? '/desktop/authorize' : target === 'pricing' ? '/pricing' : target === 'console' ? '/console' : target === 'admin' ? '/admin' : '/'
   const hash = target === 'home' && options?.anchor ? `#${options.anchor}` : ''
-  const nextUrl = path + hash
-  if (location.pathname + location.hash !== nextUrl) {
+  const search = options?.search ? `?${options.search.replace(/^\?/, '')}` : ''
+  const nextUrl = path + search + hash
+  if (location.pathname + location.search + location.hash !== nextUrl) {
     history.pushState({}, '', nextUrl)
   }
+  officialLocation.value = location.pathname + location.search
   officialRoute.value = target
   if (target === 'home') {
     if (options?.homeTab) {

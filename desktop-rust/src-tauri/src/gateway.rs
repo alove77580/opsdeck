@@ -353,6 +353,7 @@ struct Shared {
     relay: crate::relay::RelayPool,
     connecting: tokio::sync::Mutex<()>,
     session: RwLock<Option<(u64, String)>>,
+    official_auth: crate::official_auth::OfficialAuth,
 }
 
 impl Shared {
@@ -408,6 +409,7 @@ pub async fn start(
         cookie_name: format!("opsdeck_rust_gateway_{port}"),
         secret: secret.clone(),
         bootstrapped: AtomicBool::new(false),
+        official_auth: crate::official_auth::OfficialAuth::load(data.clone(), OFFICIAL_ENDPOINT),
         data_dir: data,
         config_path,
         config: RwLock::new(config),
@@ -588,6 +590,48 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
         .strip_prefix("/api")
         .unwrap_or(raw_path.as_str())
         .to_owned();
+    if path.starts_with("/_desktop/auth/") {
+        if path == "/_desktop/auth/session" && request.method() == "GET" {
+            return axum::Json(state.official_auth.snapshot().await).into_response();
+        }
+        if request.method() != "POST" { return error(StatusCode::METHOD_NOT_ALLOWED, "请求方式不支持"); }
+        let bytes = match axum::body::to_bytes(request.into_body(), 8192).await {
+            Ok(bytes) => bytes,
+            Err(_) => return error(StatusCode::BAD_REQUEST, "授权请求过大"),
+        };
+        let input: serde_json::Value = match serde_json::from_slice(&bytes) {
+            Ok(value) => value,
+            Err(_) => return error(StatusCode::BAD_REQUEST, "授权请求格式无效"),
+        };
+        let result = match path.as_str() {
+            "/_desktop/auth/begin" => return match state.official_auth.begin().await {
+                Ok(value) => axum::Json(value).into_response(),
+                Err(message) => error(StatusCode::BAD_REQUEST, &message),
+            },
+            "/_desktop/auth/exchange" => state.official_auth.exchange(&state.client, &input).await,
+            "/_desktop/auth/refresh" => state.official_auth.refresh(&state.client).await,
+            "/_desktop/auth/select" => {
+                if !state.active_local_tasks.read().await.is_empty() || !state.pending_report_tasks.lock().await.is_empty() {
+                    return error(StatusCode::CONFLICT, "本机任务尚未完成归档，请稍后切换工作空间");
+                }
+                let selected = state.official_auth.select(input["id"].as_str().unwrap_or("")).await;
+                if selected.is_ok() {
+                    *state.session.write().await = None;
+                    let generation = *state.changes.borrow() + 1;
+                    if let Some(target) = state.target.write().await.as_mut() { target.generation = generation; }
+                    state.changes.send_replace(generation);
+                }
+                selected
+            },
+            "/_desktop/auth/cancel" => { state.official_auth.cancel().await; Ok(()) },
+            "/_desktop/auth/clear" => state.official_auth.clear().await,
+            _ => return error(StatusCode::NOT_FOUND, "授权操作不存在"),
+        };
+        return match result {
+            Ok(()) => axum::Json(state.official_auth.snapshot().await).into_response(),
+            Err(message) => error(StatusCode::BAD_REQUEST, &message),
+        };
+    }
     if path == "/_desktop/status" && request.method() == "GET" {
         let target = state.target.read().await;
         let local_ready = state.local_upstream.read().await.is_some();
@@ -644,15 +688,14 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
             if state.config.read().await.service_profile != "official" {
                 return axum::Json(state.license.status()).into_response();
             }
-            let Some(session_cookie) = session_cookie else {
+            let official_headers = state.official_auth.headers().await;
+            if !official_headers.contains_key(header::AUTHORIZATION) && session_cookie.is_none() {
                 return error(StatusCode::UNAUTHORIZED, "请先登录官方云端账号");
-            };
+            }
             // 云端令牌与公钥直接从固定发行方 HTTPS 获取，不采信网页提交的授权材料。
-            let response = state
-                .issuer_get("/api/account/subscription")
-                .await
-                .header(header::COOKIE, session_cookie)
-                .send()
+            let mut issuer = state.issuer_get("/api/account/subscription").await.headers(official_headers);
+            if let Some(cookie) = session_cookie { issuer = issuer.header(header::COOKIE, cookie); }
+            let response = issuer.send()
                 .await;
             trusted_response = match response {
                 Ok(response) if response.status().is_success() => {
@@ -1106,6 +1149,12 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
             return error(StatusCode::BAD_REQUEST, "请选择连接方式");
         }
         normalize_config(&mut config);
+        if config.service_profile == "official" {
+            let auth = state.official_auth.snapshot().await;
+            if auth["authenticated"] != true || auth["activeWorkspaceId"].as_str().unwrap_or("").is_empty() {
+                return error(StatusCode::UNAUTHORIZED, "请先在浏览器登录官方云端并选择工作空间");
+            }
+        }
         // 私有自托管模式保存前校验全部非空地址，探测不携带任何登录凭据。
         if config.service_profile == "self_hosted" {
             for value in [&config.lan, &config.wan] {
@@ -1511,8 +1560,7 @@ async fn report_single_local_task(
         .as_ref()
         .filter(|(g, _)| *g == remote.generation)
         .map(|(_, s)| s.clone())
-        .filter(|s| !s.is_empty())
-        .ok_or(())?;
+        .filter(|s| !s.is_empty());
 
     // 从本机引擎拉取最新任务详情与步骤日志（携带本机令牌）
     let detail_resp = state
@@ -1534,8 +1582,12 @@ async fn report_single_local_task(
 
     // 轻量回传至远程工作台统一归档（携带远程会话 Cookie，绝不携带本机令牌）
     let mut report_headers = HeaderMap::new();
-    if let Ok(v) = HeaderValue::from_str(&cookie) {
-        report_headers.insert(header::COOKIE, v);
+    if state.config.read().await.service_profile == "official" {
+        report_headers.extend(state.official_auth.headers().await);
+        if !report_headers.contains_key(header::AUTHORIZATION) { return Err(()); }
+    } else {
+        let cookie = cookie.ok_or(())?;
+        if let Ok(v) = HeaderValue::from_str(&cookie) { report_headers.insert(header::COOKIE, v); }
     }
     report_headers.insert(
         header::HeaderName::from_static("x-autoship-request"),
@@ -1738,7 +1790,21 @@ async fn proxy_inner(
 
     let address = format!("{}{suffix}", upstream_target.origin);
     let mut headers = clean_headers(request.headers());
-    if !use_local {
+    let official_profile = state.config.read().await.service_profile == "official";
+    if official_profile {
+        headers.remove(header::AUTHORIZATION);
+        headers.remove(header::COOKIE);
+        headers.remove("x-opsdeck-workspace");
+        let official_headers = state.official_auth.headers().await;
+        if !official_headers.contains_key(header::AUTHORIZATION) {
+            return error(StatusCode::UNAUTHORIZED, "请先在浏览器登录官方云端");
+        }
+        if !use_local { headers.extend(official_headers); }
+        else if let Some(workspace) = official_headers.get("x-opsdeck-workspace") {
+            headers.insert("x-opsdeck-workspace", workspace.clone());
+        }
+    }
+    if !use_local && !official_profile {
         if let Some(session) = &session {
             let value = match session.parse() {
                 Ok(value) => value,
@@ -1762,6 +1828,8 @@ async fn proxy_inner(
             Err(_) => return error(StatusCode::BAD_REQUEST, "终端地址无效"),
         };
         for name in [
+            header::AUTHORIZATION,
+            header::HeaderName::from_static("x-opsdeck-workspace"),
             header::COOKIE,
             header::ORIGIN,
             header::SEC_WEBSOCKET_PROTOCOL,
@@ -1899,6 +1967,12 @@ async fn proxy_inner(
         *guard = Some((remote_target.generation, cookies.join("; ")));
     }
     let status = response.status();
+    if !use_local && state.config.read().await.service_profile == "official"
+        && ((suffix.split('?').next() == Some("/api/logout") && status.is_success()) || status == StatusCode::UNAUTHORIZED) {
+        if state.official_auth.clear().await.is_ok() {
+            crate::desktop::send(&state.app, "official-auth-cleared", serde_json::Value::Null);
+        }
+    }
     let mut response_headers = clean_headers(response.headers());
     response_headers.remove(header::SET_COOKIE);
     response_headers.remove(header::LOCATION);
@@ -2012,6 +2086,10 @@ pub async fn plugin_get(app: &tauri::AppHandle, path: &str) -> Result<serde_json
         if is_loopback_origin(&target.origin) {
             req = req.header(LOCAL_TOKEN_HEADER, token);
         }
+    } else if state.config.read().await.service_profile == "official" {
+        let headers = state.official_auth.headers().await;
+        if !headers.contains_key(header::AUTHORIZATION) { return Err("请先在主窗口登录".into()); }
+        req = req.headers(headers);
     } else {
         let cookie = state
             .session
@@ -2291,4 +2369,19 @@ mod csp_tests {
             "非回环地址禁止注入本机令牌"
         );
     }
+}
+
+/// 深链只交给当前内存中的授权事务；错误不记录回调地址或授权码。
+pub fn receive_auth_callback(app: &tauri::AppHandle, raw: &str) {
+    if !raw.starts_with("opsdeck://auth/callback?") { return; }
+    let Some(bridge) = app.try_state::<PluginSession>() else { return; };
+    let state = bridge.0.clone();
+    let raw = raw.to_owned();
+    tauri::async_runtime::spawn(async move {
+        match state.official_auth.callback(&raw).await {
+            Ok(value) => crate::desktop::send(&state.app, "official-auth-callback", value),
+            Err(_) => crate::desktop::send(&state.app, "official-auth-error", serde_json::json!("授权状态不匹配或已超时，请重新登录")),
+        }
+        crate::desktop::show(&state.app);
+    });
 }

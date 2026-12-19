@@ -20,6 +20,8 @@ import (
 )
 
 type RemoteScript struct {
+	WorkspaceID string `json:"workspaceId,omitempty"` // 资源所属工作区
+
 	ID       string    `json:"id"`       // 脚本绑定编号
 	ServerID string    `json:"serverId"` // 已配置服务器编号
 	Name     string    `json:"name"`     // 显示名称
@@ -119,7 +121,7 @@ func (a *App) bindScriptHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "脚本真实路径无效")
 		return
 	}
-	b := RemoteScript{ID: newID(), ServerID: s.ID, Name: in.Name, Path: resolved.Path, Created: time.Now()}
+	b := RemoteScript{WorkspaceID: s.WorkspaceID, ID: newID(), ServerID: s.ID, Name: in.Name, Path: resolved.Path, Created: time.Now()}
 	a.store.mu.Lock()
 	defer a.store.mu.Unlock()
 	for _, old := range a.store.state.Scripts {
@@ -282,7 +284,7 @@ func (a *App) composeReleaseHTTP(w http.ResponseWriter, r *http.Request) {
 	a.startRemoteTask(w, s, u, "compose", in.File, "批量发布："+strings.Join(in.Services, "、"), "compose_release.py", map[string]any{"file": in.File, "project": in.Project, "services": in.Services, "parallel": in.Parallel, "backupDir": s.BackupDir}, 2*time.Hour, in.ScheduledFor)
 }
 func (a *App) startRemoteTask(w http.ResponseWriter, s Server, u User, kind, target, name, script string, p map[string]any, timeout time.Duration, scheduled ...*time.Time) {
-	t := Task{ID: newID(), ServerID: s.ID, ServerName: s.Name, Kind: kind, Target: target, TargetName: name, Status: "queued", Actor: u.Username, ActorID: u.ID, Created: time.Now(), Events: []Event{{At: time.Now(), Message: "已确认操作范围，等待远程执行"}}}
+	t := Task{ID: newID(), WorkspaceID: s.WorkspaceID, ServerID: s.ID, ServerName: s.Name, Kind: kind, Target: target, TargetName: name, Status: "queued", Actor: u.Username, ActorID: u.ID, Created: time.Now(), Events: []Event{{At: time.Now(), Message: "已确认操作范围，等待远程执行"}}}
 	if kind == "compose" && len(scheduled) > 0 {
 		planRelease(&t, scheduled[0], s, nil, nil, p)
 	}

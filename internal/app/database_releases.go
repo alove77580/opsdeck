@@ -85,7 +85,7 @@ func (a *App) createDatabaseReleaseHTTP(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	now := time.Now()
-	t := Task{ID: id, Kind: "database", Target: rd.ConnectionID, TargetName: rd.ConnectionName + " · " + strings.TrimPrefix(rd.Database+" / "+rd.Schema, " / "),
+	t := Task{ID: id, WorkspaceID: requestWorkspaceID(r), Kind: "database", Target: rd.ConnectionID, TargetName: rd.ConnectionName + " · " + strings.TrimPrefix(rd.Database+" / "+rd.Schema, " / "),
 		Actor: u.Username, ActorID: u.ID, Created: now, Status: "scheduled", ScheduledFor: in.ScheduledFor, Database: rd, RequestDigest: digest,
 		Events: []Event{{At: now, Message: "已保存数据库定时发布，计划时间：" + in.ScheduledFor.Format(time.RFC3339) + "；关闭客户端不影响执行。开始前可以修改或取消；服务停机后 24 小时内补执行，超时自动失效。"}}}
 	if err = a.store.writeReleaseScripts(t.ID, script, rollback); err != nil {

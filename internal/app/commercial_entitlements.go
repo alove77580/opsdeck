@@ -102,6 +102,7 @@ func (a *App) effectiveEntitlementsLocked(u User, now time.Time) UserSubscriptio
 			sub.Entitlements = freeSpec.Entitlements
 		}
 	}
+	a.applyWorkspaceQuotaLocked(&sub)
 	applyBonusQuota(&sub)
 	return sub
 }

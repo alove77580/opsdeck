@@ -172,6 +172,9 @@ func artifactRetentionCandidates(artifacts []Artifact, tasks []Task, keep int, p
 	result := []string{}
 	for _, artifact := range sorted {
 		key := artifact.Kind
+		if isCloudMode() {
+			key = artifact.WorkspaceID + "\x00" + key
+		}
 		if groupBy != "kind" {
 			key += "\x00" + artifact.Name
 		}
@@ -189,6 +192,10 @@ func (a *App) getArtifactPolicy(w http.ResponseWriter, r *http.Request) {
 	}
 	a.store.mu.Lock()
 	defer a.store.mu.Unlock()
+	if isCloudMode() {
+		writeJSON(w, 200, defaultArtifactPolicy(a.store.state.WorkspaceArtifactPolicies[requestWorkspaceID(r)]))
+		return
+	}
 	writeJSON(w, 200, defaultArtifactPolicy(a.store.state.ArtifactPolicy))
 }
 func (a *App) saveArtifactPolicy(w http.ResponseWriter, r *http.Request) {
@@ -216,6 +223,27 @@ func (a *App) saveArtifactPolicy(w http.ResponseWriter, r *http.Request) {
 	}
 	a.store.mu.Lock()
 	defer a.store.mu.Unlock()
+	if isCloudMode() {
+		if a.store.state.WorkspaceArtifactPolicies == nil {
+			a.store.state.WorkspaceArtifactPolicies = map[string]ArtifactPolicy{}
+		}
+		id := requestWorkspaceID(r)
+		previous, existed := a.store.state.WorkspaceArtifactPolicies[id]
+		policy := defaultArtifactPolicy(previous)
+		policy.Enabled, policy.KeepCount, policy.GroupBy = in.Enabled, in.KeepCount, in.GroupBy
+		a.store.state.WorkspaceArtifactPolicies[id] = policy
+		if err := a.store.saveLocked(); err != nil {
+			if existed {
+				a.store.state.WorkspaceArtifactPolicies[id] = previous
+			} else {
+				delete(a.store.state.WorkspaceArtifactPolicies, id)
+			}
+			fail(w, 500, "保存工作区安装包策略失败")
+			return
+		}
+		writeJSON(w, 200, policy)
+		return
+	}
 	previous := a.store.state.ArtifactPolicy
 	policy := defaultArtifactPolicy(previous)
 	policy.Enabled, policy.KeepCount, policy.GroupBy = in.Enabled, in.KeepCount, in.GroupBy
@@ -262,10 +290,24 @@ func (a *App) cleanupArtifacts(automatic bool, preserveID string) (int, error) {
 		return 0, a.recordArtifactCleanupLocked(0, err)
 	}
 	policy := defaultArtifactPolicy(a.store.state.ArtifactPolicy)
-	if automatic && !policy.Enabled {
+	if automatic && !policy.Enabled && !isCloudMode() {
 		return 0, nil
 	}
 	candidates := artifactRetentionCandidates(a.store.state.Artifacts, a.store.state.Tasks, policy.KeepCount, preserveID, policy.GroupBy)
+	if isCloudMode() {
+		candidates = nil
+		groups := map[string][]Artifact{}
+		for _, v := range a.store.state.Artifacts {
+			groups[v.WorkspaceID] = append(groups[v.WorkspaceID], v)
+		}
+		for id, items := range groups {
+			p := defaultArtifactPolicy(a.store.state.WorkspaceArtifactPolicies[id])
+			if automatic && !p.Enabled {
+				continue
+			}
+			candidates = append(candidates, artifactRetentionCandidates(items, a.store.state.Tasks, p.KeepCount, preserveID, p.GroupBy)...)
+		}
+	}
 	count := 0
 	var cleanupErr error
 	for _, id := range candidates {
@@ -302,6 +344,30 @@ func (a *App) recordArtifactCleanupLocked(count int, cleanupErr error) error {
 
 func (a *App) cleanupArtifactsHTTP(w http.ResponseWriter, r *http.Request) {
 	if _, ok := a.require(w, r, ""); !ok {
+		return
+	}
+	if isCloudMode() {
+		a.store.mu.Lock()
+		defer a.store.mu.Unlock()
+		items := []Artifact{}
+		for _, v := range a.store.state.Artifacts {
+			if v.WorkspaceID == requestWorkspaceID(r) {
+				items = append(items, v)
+			}
+		}
+		p := defaultArtifactPolicy(a.store.state.WorkspaceArtifactPolicies[requestWorkspaceID(r)])
+		count := 0
+		for _, id := range artifactRetentionCandidates(items, a.store.state.Tasks, p.KeepCount, "", p.GroupBy) {
+			deleted, err := a.deleteArtifactLocked(id)
+			if err != nil {
+				fail(w, 409, err.Error())
+				return
+			}
+			if deleted {
+				count++
+			}
+		}
+		writeJSON(w, 200, map[string]int{"deleted": count})
 		return
 	}
 	count, err := a.cleanupArtifacts(false, "")

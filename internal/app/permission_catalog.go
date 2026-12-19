@@ -30,14 +30,14 @@ type MenuItem struct {
 	Enabled   bool   `json:"enabled"`   // 管理员是否设置为显示
 }
 
-// Workspace 是顶部工作区，无任何可访问子页面时不展示。
-type Workspace struct {
+// NavigationWorkspace 是顶部导航分组，无任何可访问子页面时不展示。
+type NavigationWorkspace struct {
 	Code  string `json:"code"`  // 工作区编码
 	Label string `json:"label"` // 显示名称
 	Icon  string `json:"icon"`  // 图标名称
 }
 
-var workspaceCatalog = []Workspace{
+var workspaceCatalog = []NavigationWorkspace{
 	{Code: "release", Label: "发布运维", Icon: "box"},
 	{Code: "servers", Label: "服务器", Icon: "server"},
 	{Code: "database", Label: "数据库", Icon: "database"},

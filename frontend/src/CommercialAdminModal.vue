@@ -26,7 +26,7 @@ const emit = defineEmits<{
   openConsole: []
 }>()
 
-type AdminTab = 'overview' | 'pricing' | 'epay' | 'users' | 'redeem' | 'licenses' | 'smtp' | 'captcha' | 'distribution' | 'relays' | 'oauth'
+type AdminTab = 'overview' | 'pricing' | 'epay' | 'users' | 'redeem' | 'licenses' | 'smtp' | 'captcha' | 'distribution' | 'relays' | 'oauth' | 'announcements'
 const tab = ref<AdminTab>('overview')
 const busy = ref(false)
 const error = ref('')
@@ -181,6 +181,138 @@ const distributionStatus = ref<any>(null)
 const relayNodes = ref<any[]>([])
 const relayInstallCommand = ref('')
 const relayForm = reactive({ name: '', host: '', port: 18443, monthlyQuotaGb: 0, resetDay: 1, note: '', isPremium: false })
+const relayLatencies = reactive<Record<string, { ok: boolean; latencyMs: number; error?: string; checkedAt?: string }>>({})
+const pingingRelays = ref(false)
+const announcements = ref<any[]>([])
+const editingAnnouncementId = ref('')
+const announcementForm = reactive({
+  title: '',
+  content: '',
+  category: 'info',
+  pinned: false,
+  popup: true,
+  published: true,
+})
+
+function resetAnnouncementForm() {
+  editingAnnouncementId.value = ''
+  announcementForm.title = ''
+  announcementForm.content = ''
+  announcementForm.category = 'info'
+  announcementForm.pinned = false
+  announcementForm.popup = true
+  announcementForm.published = true
+}
+
+function editAnnouncement(item: any) {
+  editingAnnouncementId.value = item.id
+  announcementForm.title = item.title || ''
+  announcementForm.content = item.content || ''
+  announcementForm.category = item.category || 'info'
+  announcementForm.pinned = Boolean(item.pinned)
+  announcementForm.popup = Boolean(item.popup)
+  announcementForm.published = Boolean(item.published)
+}
+
+function announcementCategoryLabel(cat: string) {
+  const map: Record<string, string> = {
+    info: '通知',
+    update: '更新',
+    activity: '活动',
+    maintenance: '维护',
+    important: '重要',
+  }
+  return map[cat] || '通知'
+}
+
+async function saveAnnouncement() {
+  error.value = ''
+  feedback.value = ''
+  try {
+    const payload = {
+      title: announcementForm.title.trim(),
+      content: announcementForm.content.trim(),
+      category: announcementForm.category,
+      pinned: announcementForm.pinned,
+      popup: announcementForm.popup,
+      published: announcementForm.published,
+    }
+    if (editingAnnouncementId.value) {
+      await request(`/api/admin/commercial/announcements/${encodeURIComponent(editingAnnouncementId.value)}`, 'PATCH', payload)
+      feedback.value = '公告已更新'
+    } else {
+      await request('/api/admin/commercial/announcements', 'POST', payload)
+      feedback.value = '公告已发布'
+    }
+    resetAnnouncementForm()
+    const data = await request('/api/admin/commercial/announcements')
+    announcements.value = data.items || []
+  } catch (e) {
+    error.value = (e as Error).message || '保存公告失败'
+  }
+}
+
+async function toggleAnnouncementFlag(item: any, field: 'pinned' | 'popup' | 'published') {
+  error.value = ''
+  feedback.value = ''
+  try {
+    await request(`/api/admin/commercial/announcements/${encodeURIComponent(item.id)}`, 'PATCH', {
+      [field]: !item[field],
+    })
+    const data = await request('/api/admin/commercial/announcements')
+    announcements.value = data.items || []
+  } catch (e) {
+    error.value = (e as Error).message || '更新公告失败'
+  }
+}
+
+async function deleteAnnouncement(item: any) {
+  if (!window.confirm(`确认删除公告「${item.title}」吗？`)) return
+  error.value = ''
+  feedback.value = ''
+  try {
+    await request(`/api/admin/commercial/announcements/${encodeURIComponent(item.id)}`, 'DELETE')
+    if (editingAnnouncementId.value === item.id) resetAnnouncementForm()
+    feedback.value = '公告已删除'
+    const data = await request('/api/admin/commercial/announcements')
+    announcements.value = data.items || []
+  } catch (e) {
+    error.value = (e as Error).message || '删除公告失败'
+  }
+}
+
+function relayLatencyText(id: string) {
+  const res = relayLatencies[id]
+  if (!res) return '未测速'
+  if (!res.ok || res.latencyMs < 0) return res.error || '超时'
+  return `${res.latencyMs} ms`
+}
+
+function relayLatencyTone(id: string) {
+  const res = relayLatencies[id]
+  if (!res) return 'muted'
+  if (!res.ok || res.latencyMs < 0 || res.latencyMs > 200) return 'warn'
+  if (res.latencyMs <= 80) return 'ok'
+  return 'warn'
+}
+
+async function pingRelays(ids?: string[]) {
+  if (pingingRelays.value) return
+  pingingRelays.value = true
+  error.value = ''
+  try {
+    const data = await request('/api/admin/commercial/relays/ping', 'POST', ids?.length ? { ids } : {})
+    const results = Array.isArray(data.results) ? data.results : []
+    for (const r of results) {
+      if (r && r.id) relayLatencies[r.id] = r
+    }
+    feedback.value = ids?.length ? '已完成节点延迟测速' : `已完成 ${results.length} 个中继节点的批量测速`
+  } catch (e) {
+    error.value = (e as Error).message || '中继测速失败'
+  } finally {
+    pingingRelays.value = false
+  }
+}
 const pointsConfig = reactive({ enabled: false, intervalSeconds: 3600, pointsPerInterval: 1, premiumMultiplier: 2, dailyCapPerNode: 48, maxRelaysPerUser: 5, products: [] as any[] })
 const pointsLoaded = ref(false)
 const intervalUnit = ref<'hours' | 'seconds'>('hours')
@@ -344,6 +476,9 @@ async function loadTab(nextTab = tab.value) {
       const data = await request('/api/admin/commercial/pricing')
       pricingPlans.value = (data.plans || []).map((p: any) => ({
         ...p,
+        maxCreateOrgs: p.maxCreateOrgs ?? 0,
+        maxJoinOrgs: p.maxJoinOrgs ?? 0,
+        maxOrgMembers: p.maxOrgMembers ?? 0,
         monthlyYuan: Number(((p.monthlyPriceCents || 0) / 100).toFixed(2)),
         yearlyYuan: Number(((p.yearlyPriceCents || 0) / 100).toFixed(2)),
         featuresText: (p.features || []).join('\n'),
@@ -376,6 +511,9 @@ async function loadTab(nextTab = tab.value) {
       const data = await request('/api/admin/commercial/distribution')
       distributionStatus.value = data
       Object.assign(distributionForm, data.config, { mirrors: (data.config?.mirrors || []).join('\n') })
+    } else if (nextTab === 'announcements') {
+      const data = await request('/api/admin/commercial/announcements')
+      announcements.value = data.items || []
     } else if (nextTab === 'relays') {
       const data = await request('/api/admin/commercial/relays')
       relayNodes.value = data.nodes || []
@@ -693,6 +831,9 @@ async function savePricing() {
       yearlyPriceCents: p.code === 'free' ? 0 : Math.max(0, Math.round((Number(p.yearlyYuan) || 0) * 100)),
       maxServers: Math.max(0, Number(p.maxServers) || 0),
       maxDevices: Math.max(0, Number(p.maxDevices) || 0),
+      maxCreateOrgs: Math.max(0, Math.floor(Number(p.maxCreateOrgs) || 0)),
+      maxJoinOrgs: Math.max(0, Math.floor(Number(p.maxJoinOrgs) || 0)),
+      maxOrgMembers: Math.max(0, Math.floor(Number(p.maxOrgMembers) || 0)),
       aiQuotaMonthly: 0,
       entitlements: Array.isArray(p.entitlements) ? p.entitlements : [],
       features: String(p.featuresText || '').split(/\r?\n/).map((line: string) => line.trim()).filter(Boolean),
@@ -819,6 +960,10 @@ watch(() => props.open, (v) => {
             <button type="button" :class="{ active: tab === 'distribution' }" @click="switchTab('distribution')">
               <Icon name="download" :size="15" />
               <span>发布与下载</span>
+            </button>
+            <button type="button" :class="{ active: tab === 'announcements' }" @click="switchTab('announcements')">
+              <Icon name="bell" :size="15" />
+              <span>公告管理</span>
             </button>
             <button type="button" :class="{ active: tab === 'relays' }" @click="switchTab('relays')">
               <Icon name="globe" :size="15" />
@@ -1163,6 +1308,72 @@ watch(() => props.open, (v) => {
             </div>
           </div>
 
+          <!-- 公告管理 -->
+          <div v-else-if="tab === 'announcements'" class="adm-panel">
+            <header class="adm-panel-head">
+              <div>
+                <h2>公告管理</h2>
+                <p>发布后可在官网首页弹窗提示用户（点击已读不再重复弹出），并在顶部小铃铛内分页浏览全部历史公告。</p>
+              </div>
+              <button type="button" class="adm-btn-ghost" :disabled="busy" @click="loadTab('announcements')">
+                <Icon name="refresh" :size="14" />
+                <span>刷新</span>
+              </button>
+            </header>
+
+            <div class="adm-card">
+              <form class="adm-form-grid" @submit.prevent="saveAnnouncement">
+                <label class="span-2"><span>公告标题</span><input v-model="announcementForm.title" maxlength="120" placeholder="例如：云舵 v0.2.65 更新：支持多租户组织与第三方登录" required></label>
+                <label><span>公告分类</span>
+                  <select v-model="announcementForm.category">
+                    <option value="info">通知</option>
+                    <option value="update">更新</option>
+                    <option value="activity">活动</option>
+                    <option value="maintenance">维护</option>
+                    <option value="important">重要</option>
+                  </select>
+                </label>
+                <div class="adm-row-actions">
+                  <label class="adm-check"><input v-model="announcementForm.pinned" type="checkbox"><span>置顶</span></label>
+                  <label class="adm-check"><input v-model="announcementForm.popup" type="checkbox"><span>首页弹窗</span></label>
+                  <label class="adm-check"><input v-model="announcementForm.published" type="checkbox"><span>立即发布</span></label>
+                </div>
+                <label class="span-2"><span>公告正文</span><textarea v-model="announcementForm.content" rows="5" maxlength="8000" placeholder="输入公告正文内容（支持换行）" required></textarea></label>
+                <div class="adm-form-foot span-2">
+                  <span class="adm-hint">首页仅自动弹出最新一条勾选了「首页弹窗」且用户尚未点已读的公告。</span>
+                  <div class="adm-row-actions">
+                    <button v-if="editingAnnouncementId" type="button" class="adm-btn-ghost" @click="resetAnnouncementForm">取消编辑</button>
+                    <button type="submit" class="adm-btn-primary" :disabled="busy">{{ editingAnnouncementId ? '保存修改' : '发布公告' }}</button>
+                  </div>
+                </div>
+              </form>
+            </div>
+
+            <div v-if="announcements.length" class="adm-grouped-list">
+              <div v-for="item in announcements" :key="item.id" class="adm-grouped-row">
+                <div class="adm-row-meta">
+                  <div class="adm-row-title">
+                    <strong>{{ item.title }}</strong>
+                    <span class="adm-tag" :class="item.category === 'important' ? 'warn' : 'ok'">{{ announcementCategoryLabel(item.category) }}</span>
+                    <span v-if="item.pinned" class="adm-tag ok">置顶</span>
+                    <span v-if="item.popup" class="adm-tag warn">首页弹窗</span>
+                    <span class="adm-tag" :class="item.published ? 'ok' : 'muted'">{{ item.published ? '已发布' : '草稿' }}</span>
+                  </div>
+                  <small>{{ item.content.slice(0, 140) }}{{ item.content.length > 140 ? '…' : '' }}</small>
+                  <small>发布人：{{ item.createdBy || '管理员' }} · {{ new Date(item.createdAt).toLocaleString() }}</small>
+                </div>
+                <div class="adm-row-actions">
+                  <button type="button" class="adm-btn-ghost sm" :disabled="busy" @click="toggleAnnouncementFlag(item, 'pinned')">{{ item.pinned ? '取消置顶' : '置顶' }}</button>
+                  <button type="button" class="adm-btn-ghost sm" :disabled="busy" @click="toggleAnnouncementFlag(item, 'popup')">{{ item.popup ? '关弹窗' : '开弹窗' }}</button>
+                  <button type="button" class="adm-btn-ghost sm" :disabled="busy" @click="toggleAnnouncementFlag(item, 'published')">{{ item.published ? '下线' : '发布' }}</button>
+                  <button type="button" class="adm-btn-ghost sm" :disabled="busy" @click="editAnnouncement(item)">编辑</button>
+                  <button type="button" class="adm-btn-danger sm" :disabled="busy" @click="deleteAnnouncement(item)">删除</button>
+                </div>
+              </div>
+            </div>
+            <div v-else class="adm-empty">暂无公告，填写上方表单即可发布第一条公告。</div>
+          </div>
+
           <!-- 6. 官方中继池 -->
           <div v-else-if="tab === 'relays'" class="adm-panel">
             <header class="adm-panel-head">
@@ -1170,10 +1381,16 @@ watch(() => props.open, (v) => {
                 <h2>官方中继池</h2>
                 <p>端到端 TLS 密文透传（锁定官方域名 SNI，不解密不落盘），客户端自动测速优选低延迟节点。</p>
               </div>
-              <button type="button" class="adm-btn-ghost" :disabled="busy" @click="loadTab('relays')">
-                <Icon name="refresh" :size="14" />
-                <span>刷新状态</span>
-              </button>
+              <div class="adm-row-actions">
+                <button type="button" class="adm-btn-primary" :disabled="busy || pingingRelays || !relayNodes.length" @click="pingRelays()">
+                  <Icon name="activity" :size="14" />
+                  <span>{{ pingingRelays ? '测速中…' : '批量测速' }}</span>
+                </button>
+                <button type="button" class="adm-btn-ghost" :disabled="busy" @click="loadTab('relays')">
+                  <Icon name="refresh" :size="14" />
+                  <span>刷新状态</span>
+                </button>
+              </div>
             </header>
 
             <div class="adm-card">
@@ -1215,6 +1432,9 @@ watch(() => props.open, (v) => {
                     <span class="adm-tag" :class="node.status === 'online' ? 'ok' : node.status === 'draining' ? 'warn' : 'muted'">
                       {{ relayStatusLabel(node.status) }}
                     </span>
+                    <span class="adm-tag" :class="relayLatencyTone(node.id)" :title="relayLatencies[node.id]?.checkedAt || '点击测速获取延迟'">
+                      {{ relayLatencyText(node.id) }}
+                    </span>
                   </div>
                   <small>
                     {{ node.host ? `${node.host}:${node.port}` : `待上报:${node.port}` }} · 连接 {{ node.activeConns || 0 }}
@@ -1225,6 +1445,7 @@ watch(() => props.open, (v) => {
                   <small>{{ node.ownerUserId ? `用户贡献：${node.ownerName || node.ownerUserId}` : '官方节点' }} · 累计在线 {{ formatOnlineTime(node.totalOnlineSeconds ?? node.onlineSeconds) }} · 累计产出 {{ node.totalPointsEarned ?? node.pointsEarned ?? 0 }} 积分</small>
                 </div>
                 <div class="adm-row-actions">
+                  <button type="button" class="adm-btn-ghost sm" :disabled="busy || pingingRelays" @click="pingRelays([node.id])">测速</button>
                   <button type="button" class="adm-btn-ghost sm" :disabled="busy" @click="togglePremiumRelay(node)">{{ node.isPremium ? '取消优质' : '设为优质' }}</button>
                   <button type="button" class="adm-btn-ghost sm" :disabled="busy" @click="toggleRelayNode(node)">{{ node.enabled ? '停用' : '启用' }}</button>
                   <button type="button" class="adm-btn-ghost sm" :disabled="busy" @click="rotateRelayToken(node)">重置命令</button>
@@ -1411,6 +1632,9 @@ watch(() => props.open, (v) => {
                   <label v-if="plan.code !== 'free'"><span>月付价格（元）</span><input v-model.number="plan.monthlyYuan" type="number" step="0.01" min="0"></label>
                   <label v-if="plan.code !== 'free'"><span>年付价格（元）</span><input v-model.number="plan.yearlyYuan" type="number" step="0.01" min="0"></label>
                   <label><span>服务器上限（0 为不限）</span><input v-model.number="plan.maxServers" type="number" min="0"></label>
+                  <label><span>可创建组织数（0 为不限）</span><input v-model.number="plan.maxCreateOrgs" type="number" min="0" step="1"></label>
+                  <label><span>可加入组织数（0 为不限）</span><input v-model.number="plan.maxJoinOrgs" type="number" min="0" step="1"></label>
+                  <label><span>单组织成员上限（0 为不限）</span><input v-model.number="plan.maxOrgMembers" type="number" min="0" step="1"></label>
                   <label><span>设备上限（0 为不限）</span><input v-model.number="plan.maxDevices" type="number" min="0"></label>
                   <label class="span-2">
                     <span>官网定价页特性清单（每行一条）</span>
