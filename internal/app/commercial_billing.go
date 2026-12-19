@@ -813,6 +813,7 @@ func (a *App) applyPaidOrderLocked(orderIdx int, tradeNo string, now time.Time) 
 	a.store.state.PaymentOrders[orderIdx].PaidAt = &paidAt
 
 	a.store.state.Subscriptions[targetUser.ID] = UserSubscription{
+		BonusServers: current.BonusServers, BonusDevices: current.BonusDevices, PremiumRelayExpiresAt: current.PremiumRelayExpiresAt, PointsBalance: current.PointsBalance,
 		UserID:                 targetUser.ID,
 		Email:                  targetUser.Email,
 		Plan:                   targetPlan,
@@ -940,6 +941,9 @@ func parseEd25519PublicKeyPEM(pemStr string) (ed25519.PublicKey, error) {
 
 // LicenseStatusView 描述当前实例已激活授权令牌的实时校验状态。
 type LicenseStatusView struct {
+	BonusServers int `json:"bonusServers,omitempty"` // 令牌额度已包含的永久服务器加成
+	BonusDevices int `json:"bonusDevices,omitempty"` // 令牌额度已包含的永久设备加成
+
 	Active       bool     `json:"active"`
 	Source       string   `json:"source,omitempty"` // cloud / offline / none
 	Status       string   `json:"status"`           // none / active / grace / expired / invalid
@@ -1028,6 +1032,7 @@ func (a *App) evaluateInstalledLicenseLocked(now time.Time) LicenseStatusView {
 		}
 	}
 	return LicenseStatusView{
+		BonusServers: payload.BonusServers, BonusDevices: payload.BonusDevices,
 		Active:       active,
 		Source:       src,
 		Status:       status,

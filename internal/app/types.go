@@ -79,11 +79,18 @@ type CaptchaConfig struct {
 
 // UserSubscription 记录云端模式或商业化账号的订阅套餐、额度与权益。
 type UserSubscription struct {
+	BonusServers           int        `json:"bonusServers,omitempty"`          // 永久额外服务器数
+	BonusDevices           int        `json:"bonusDevices,omitempty"`          // 永久额外在线设备数
+	PremiumRelayExpiresAt  *time.Time `json:"premiumRelayExpiresAt,omitempty"` // 优质中继自动连接到期时间
+	PointsBalance          int64      `json:"pointsBalance,omitempty"`         // 当前可用积分
+	BaseMaxServers         int        `json:"baseMaxServers"`                  // 套餐基础服务器上限
+	BaseMaxDevices         int        `json:"baseMaxDevices"`                  // 套餐基础设备上限
+	quotaApplied           bool       // 内存视图是否已叠加永久配额
 	UserID                 string     `json:"userId"`                           // 对应账号编号
 	Email                  string     `json:"email,omitempty"`                  // 绑定邮箱快照
 	Plan                   string     `json:"plan"`                             // 套餐等级：free / pro / team / enterprise
 	ExpiresAt              *time.Time `json:"expiresAt,omitempty"`              // 订阅到期时间，免费版或永久授权可为空
-	BillingPriceCents      int        `json:"billingPriceCents,omitempty"`       // 合并后的计费基准价值，单位分，用于跨套餐价值折算
+	BillingPriceCents      int        `json:"billingPriceCents,omitempty"`      // 合并后的计费基准价值，单位分，用于跨套餐价值折算
 	BillingDurationSeconds int64      `json:"billingDurationSeconds,omitempty"` // 价格对应的有效秒数，续期后按剩余价值合并计费基准
 	MaxServers             int        `json:"maxServers"`                       // 服务器上限（0 或负数表示不限）
 	MaxDevices             int        `json:"maxDevices"`                       // 设备上限（0 或负数表示不限）
@@ -97,16 +104,16 @@ type UserSubscription struct {
 
 // RedeemCode 记录商业管理后台批量生成的套餐兑换码。
 type RedeemCode struct {
-	Code         string     `json:"code"`                   // 兑换码，格式 OPSD-XXXX-XXXX-XXXX
-	Plan         string     `json:"plan"`                   // 目标套餐：pro / team / enterprise
-	DurationDays int        `json:"durationDays"`           // 有效天数
-	Note         string     `json:"note,omitempty"`         // 备注说明
-	CreatedBy    string     `json:"createdBy,omitempty"`    // 创建人用户名
-	CreatedAt    time.Time  `json:"createdAt"`              // 创建时间
-	UsedBy       string     `json:"usedBy,omitempty"`       // 核销用户编号
-	UsedByName   string     `json:"usedByName,omitempty"`   // 核销用户显示名
-	UsedAt       *time.Time `json:"usedAt,omitempty"`       // 核销时间
-	Revoked      bool       `json:"revoked,omitempty"`      // 是否已作废
+	Code         string     `json:"code"`                 // 兑换码，格式 OPSD-XXXX-XXXX-XXXX
+	Plan         string     `json:"plan"`                 // 目标套餐：pro / team / enterprise
+	DurationDays int        `json:"durationDays"`         // 有效天数
+	Note         string     `json:"note,omitempty"`       // 备注说明
+	CreatedBy    string     `json:"createdBy,omitempty"`  // 创建人用户名
+	CreatedAt    time.Time  `json:"createdAt"`            // 创建时间
+	UsedBy       string     `json:"usedBy,omitempty"`     // 核销用户编号
+	UsedByName   string     `json:"usedByName,omitempty"` // 核销用户显示名
+	UsedAt       *time.Time `json:"usedAt,omitempty"`     // 核销时间
+	Revoked      bool       `json:"revoked,omitempty"`    // 是否已作废
 }
 
 // IssuedLicense 记录管理员签发的企业或飞牛离线 License 元数据。
@@ -125,21 +132,21 @@ type IssuedLicense struct {
 
 // PlanPricingConfig 记录商业管理后台可配置的套餐定价、配额、权益与官网展示文案。
 type PlanPricingConfig struct {
-	Code              string   `json:"code"`                        // 套餐标识：free / pro / team / enterprise
-	Name              string   `json:"name"`                        // 套餐展示名称
-	Subtitle          string   `json:"subtitle,omitempty"`          // 套餐定位副标题
-	Badge             string   `json:"badge,omitempty"`             // 推荐徽标文案（如 推荐 / 团队首选）
-	Highlighted       bool     `json:"highlighted,omitempty"`       // 是否在官网定价页高亮推荐
-	Purchasable       bool     `json:"purchasable"`                 // 是否允许用户在线通过易支付购买
-	ContactSales      bool     `json:"contactSales,omitempty"`      // 是否以“联系商务/离线授权”为主引导
-	MonthlyPriceCents int      `json:"monthlyPriceCents"`           // 月付价格（单位：分，0 表示免费或按需议价）
-	YearlyPriceCents  int      `json:"yearlyPriceCents"`            // 年付价格（单位：分，0 表示不提供年付或按需议价）
-	MaxServers        int      `json:"maxServers"`                  // 服务器上限（0 表示不限）
-	MaxDevices        int      `json:"maxDevices"`                  // 设备上限（0 表示不限）
-	AIQuotaMonthly    int      `json:"aiQuotaMonthly"`              // 每月 AI 额度（0 表示不限）
-	Entitlements      []string `json:"entitlements,omitempty"`      // 权益代码清单
-	Features          []string `json:"features,omitempty"`          // 官网定价页展示的特性清单
-	SortOrder         int      `json:"sortOrder,omitempty"`         // 排序权重
+	Code              string   `json:"code"`                   // 套餐标识：free / pro / team / enterprise
+	Name              string   `json:"name"`                   // 套餐展示名称
+	Subtitle          string   `json:"subtitle,omitempty"`     // 套餐定位副标题
+	Badge             string   `json:"badge,omitempty"`        // 推荐徽标文案（如 推荐 / 团队首选）
+	Highlighted       bool     `json:"highlighted,omitempty"`  // 是否在官网定价页高亮推荐
+	Purchasable       bool     `json:"purchasable"`            // 是否允许用户在线通过易支付购买
+	ContactSales      bool     `json:"contactSales,omitempty"` // 是否以“联系商务/离线授权”为主引导
+	MonthlyPriceCents int      `json:"monthlyPriceCents"`      // 月付价格（单位：分，0 表示免费或按需议价）
+	YearlyPriceCents  int      `json:"yearlyPriceCents"`       // 年付价格（单位：分，0 表示不提供年付或按需议价）
+	MaxServers        int      `json:"maxServers"`             // 服务器上限（0 表示不限）
+	MaxDevices        int      `json:"maxDevices"`             // 设备上限（0 表示不限）
+	AIQuotaMonthly    int      `json:"aiQuotaMonthly"`         // 每月 AI 额度（0 表示不限）
+	Entitlements      []string `json:"entitlements,omitempty"` // 权益代码清单
+	Features          []string `json:"features,omitempty"`     // 官网定价页展示的特性清单
+	SortOrder         int      `json:"sortOrder,omitempty"`    // 排序权重
 }
 
 // EpayConfig 保存商业管理后台配置的易支付（彩虹易支付协议）商户参数，商户密钥密文存储不返回给前端。
@@ -155,29 +162,29 @@ type EpayConfig struct {
 
 // PaymentOrder 记录用户通过易支付购买或续费套餐的订单流水。
 type PaymentOrder struct {
-	OrderNo      string     `json:"orderNo"`                // 商户订单号（out_trade_no）
-	TradeNo      string     `json:"tradeNo,omitempty"`      // 易支付平台交易号（trade_no）
-	UserID       string     `json:"userId"`                 // 下单用户编号
-	Username     string     `json:"username,omitempty"`     // 下单用户名快照
-	Email        string     `json:"email,omitempty"`        // 下单邮箱快照
-	Plan         string     `json:"plan"`                   // 购买套餐：pro / team / enterprise
-	PlanName     string     `json:"planName,omitempty"`     // 套餐名称快照
-	BillingCycle string     `json:"billingCycle"`           // 计费周期：monthly / yearly
-	DurationDays int        `json:"durationDays"`           // 折算有效天数（月付 30 天 / 年付 365 天）
-	AmountCents  int        `json:"amountCents"`            // 实付金额（单位：分）
-	PayType      string     `json:"payType"`                // 支付方式：alipay / wxpay / qqpay
-	Status       string     `json:"status"`                 // 订单状态：pending / paid / closed / failed
-	CreatedAt    time.Time  `json:"createdAt"`              // 创建时间
-	PaidAt       *time.Time `json:"paidAt,omitempty"`       // 支付到账时间
+	OrderNo      string     `json:"orderNo"`            // 商户订单号（out_trade_no）
+	TradeNo      string     `json:"tradeNo,omitempty"`  // 易支付平台交易号（trade_no）
+	UserID       string     `json:"userId"`             // 下单用户编号
+	Username     string     `json:"username,omitempty"` // 下单用户名快照
+	Email        string     `json:"email,omitempty"`    // 下单邮箱快照
+	Plan         string     `json:"plan"`               // 购买套餐：pro / team / enterprise
+	PlanName     string     `json:"planName,omitempty"` // 套餐名称快照
+	BillingCycle string     `json:"billingCycle"`       // 计费周期：monthly / yearly
+	DurationDays int        `json:"durationDays"`       // 折算有效天数（月付 30 天 / 年付 365 天）
+	AmountCents  int        `json:"amountCents"`        // 实付金额（单位：分）
+	PayType      string     `json:"payType"`            // 支付方式：alipay / wxpay / qqpay
+	Status       string     `json:"status"`             // 订单状态：pending / paid / closed / failed
+	CreatedAt    time.Time  `json:"createdAt"`          // 创建时间
+	PaidAt       *time.Time `json:"paidAt,omitempty"`   // 支付到账时间
 }
 
 // InstalledLicense 保存本机引擎或企业离线自托管实例当前激活的 Ed25519 授权令牌。
 type InstalledLicense struct {
-	Token       string    `json:"token"`                 // 完整 OPS1.<payload>.<sig> 授权令牌
-	PublicKey   string    `json:"publicKey,omitempty"`   // 验签所用 Ed25519 公钥 PEM
-	Source      string    `json:"source,omitempty"`      // 授权来源：cloud / offline
-	InstalledAt time.Time `json:"installedAt"`           // 激活时间
-	UpdatedAt   time.Time `json:"updatedAt,omitempty"`   // 最近刷新时间
+	Token       string    `json:"token"`               // 完整 OPS1.<payload>.<sig> 授权令牌
+	PublicKey   string    `json:"publicKey,omitempty"` // 验签所用 Ed25519 公钥 PEM
+	Source      string    `json:"source,omitempty"`    // 授权来源：cloud / offline
+	InstalledAt time.Time `json:"installedAt"`         // 激活时间
+	UpdatedAt   time.Time `json:"updatedAt,omitempty"` // 最近刷新时间
 }
 type Site struct {
 	ContainerID string   `json:"containerId,omitempty"` // 网站配置来源容器的完整编号；旧发现快照没有该字段
@@ -361,20 +368,20 @@ type BackupPolicy struct {
 	LastError     string     `json:"lastError,omitempty"`   // 最近一次清理失败原因，不包含认证资料
 }
 type State struct {
-	Databases             []DatabaseConnection        `json:"databases,omitempty"`        // 数据库连接配置，密码加密保存
-	AIMemories            []AIMemory                  `json:"aiMemories,omitempty"`       // 按账号隔离的候选与已确认长期记忆
-	AIMemorySettings      map[string]AIMemorySettings `json:"aiMemorySettings,omitempty"` // 按账号保存提取和召回开关
-	AIImages              map[string]AIStoredImage    `json:"aiImages,omitempty"`         // 按账号保存聊天图片的元数据，文件单独存放
-	AIConversations       []AIConversation            `json:"aiConversations,omitempty"`  // 按账号隔离的连续聊天会话，历史问答可迁入
-	AIPreferences         map[string]AIPreference     `json:"aiPreferences,omitempty"`    // 按账号保存悬浮助手是否显示
-	NoticeStates          map[string]NoticeState      `json:"noticeStates,omitempty"`     // 按账号编号保存通知已读和清空状态，不删除发布或 AI 历史
-	AIConfig              AIConfig                    `json:"aiConfig"`                   // 旧版全局配置，仅保留兼容存档，不作为账号调用的后备配置
-	AIConfigs             map[string]AIConfig         `json:"aiConfigs,omitempty"`        // 按账号编号隔离的平台、默认模型和加密接口密钥
+	Databases              []DatabaseConnection        `json:"databases,omitempty"`              // 数据库连接配置，密码加密保存
+	AIMemories             []AIMemory                  `json:"aiMemories,omitempty"`             // 按账号隔离的候选与已确认长期记忆
+	AIMemorySettings       map[string]AIMemorySettings `json:"aiMemorySettings,omitempty"`       // 按账号保存提取和召回开关
+	AIImages               map[string]AIStoredImage    `json:"aiImages,omitempty"`               // 按账号保存聊天图片的元数据，文件单独存放
+	AIConversations        []AIConversation            `json:"aiConversations,omitempty"`        // 按账号隔离的连续聊天会话，历史问答可迁入
+	AIPreferences          map[string]AIPreference     `json:"aiPreferences,omitempty"`          // 按账号保存悬浮助手是否显示
+	NoticeStates           map[string]NoticeState      `json:"noticeStates,omitempty"`           // 按账号编号保存通知已读和清空状态，不删除发布或 AI 历史
+	AIConfig               AIConfig                    `json:"aiConfig"`                         // 旧版全局配置，仅保留兼容存档，不作为账号调用的后备配置
+	AIConfigs              map[string]AIConfig         `json:"aiConfigs,omitempty"`              // 按账号编号隔离的平台、默认模型和加密接口密钥
 	AIConfigAccountScoped  bool                        `json:"aiConfigAccountScoped"`            // 已完成账号隔离升级，防止后续删减账号时重新分配旧全局配置
 	JarDirsDefaultMigrated bool                        `json:"jarDirsDefaultMigrated,omitempty"` // 已完成历史服务器默认 JAR 目录迁移，新建服务器不再默认 /ldmc
-	AIRecords             []AIRecord                  `json:"aiRecords,omitempty"`        // 持久化 AI 询问、测试、用量和估算费用
-	Notifications         []NotificationChannel       `json:"notifications,omitempty"`    // 管理员配置的通知渠道，认证配置加密保存
-	Scripts               []RemoteScript              `json:"scripts"`                    // 只保存远程脚本绑定，不保存脚本正文
+	AIRecords              []AIRecord                  `json:"aiRecords,omitempty"`              // 持久化 AI 询问、测试、用量和估算费用
+	Notifications          []NotificationChannel       `json:"notifications,omitempty"`          // 管理员配置的通知渠道，认证配置加密保存
+	Scripts                []RemoteScript              `json:"scripts"`                          // 只保存远程脚本绑定，不保存脚本正文
 
 	SMTPConfig       *SMTPConfig                 `json:"smtpConfig,omitempty"`       // 商业化邮件发信配置，密码密文保存
 	CaptchaConfig    *CaptchaConfig              `json:"captchaConfig,omitempty"`    // 商业化人机验证配置，Secret Key 密文保存
@@ -395,4 +402,41 @@ type State struct {
 	Users          []User                                 `json:"users"`          // 账号列表，其中密码仅保存哈希
 	Artifacts      []Artifact                             `json:"artifacts"`      // 已上传并通过校验的安装包记录
 	Tasks          []Task                                 `json:"tasks"`          // 持久化发布及恢复任务记录
+}
+
+// applyBonusQuota 仅对有限套餐叠加永久配额，重复调用不会重复增加。
+func applyBonusQuota(sub *UserSubscription) {
+	if sub.quotaApplied {
+		return
+	}
+	sub.BaseMaxServers, sub.BaseMaxDevices = sub.MaxServers, sub.MaxDevices
+	if sub.MaxServers > 0 {
+		sub.MaxServers = effectiveQuotaLimit(sub.MaxServers, sub.BonusServers)
+	}
+	if sub.MaxDevices > 0 {
+		sub.MaxDevices = effectiveQuotaLimit(sub.MaxDevices, sub.BonusDevices)
+	}
+	sub.quotaApplied = true
+}
+
+// baseSubscription 将展示视图转回可持久化的基础配额，避免下次读取重复叠加。
+func baseSubscription(sub UserSubscription) UserSubscription {
+	if sub.quotaApplied {
+		sub.MaxServers, sub.MaxDevices = sub.BaseMaxServers, sub.BaseMaxDevices
+	}
+	sub.BaseMaxServers, sub.BaseMaxDevices = sub.MaxServers, sub.MaxDevices
+	sub.quotaApplied = false
+	return sub
+}
+
+// effectiveQuotaLimit 对有限基础额度做饱和加法，避免溢出后被误判为不限额度。
+func effectiveQuotaLimit(base, bonus int) int {
+	if base <= 0 || bonus <= 0 {
+		return base
+	}
+	maxInt := int(^uint(0) >> 1)
+	if base > maxInt-bonus {
+		return maxInt
+	}
+	return base + bonus
 }

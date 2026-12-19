@@ -3,7 +3,7 @@
 // 云端登录 / 邮箱验证码注册 / 找回密码弹窗：支持内置图形验证码、Cloudflare Turnstile 与中英文切换。
 import { computed, nextTick, onUnmounted, reactive, ref, watch } from 'vue'
 import Icon from './Icon.vue'
-import { messages } from './i18n'
+import { accountMessages, messages } from './i18n'
 
 declare global {
   interface Window {
@@ -18,6 +18,7 @@ declare global {
 const props = defineProps<{
   open: boolean
   initialMode?: 'login' | 'register' | 'reset'
+  initialEmail?: string
   registrationEnabled?: boolean
   smtpConfigured?: boolean
   captchaProvider?: 'builtin' | 'turnstile' | 'off'
@@ -31,6 +32,21 @@ const emit = defineEmits<{
 }>()
 
 const t = computed(() => messages.value.auth)
+const detectedTheme = ref<'dark' | 'light'>('dark')
+const oauthProviders = ref<{ provider: string; label: string; enabled: boolean }[]>([])
+async function loadOAuthProviders() {
+  oauthProviders.value = []
+  try {
+    const res = await fetch('/api/auth/oauth/providers', { cache: 'no-store' })
+    if (!res.ok) return
+    const data = await res.json()
+    oauthProviders.value = (Array.isArray(data.providers) ? data.providers : []).filter((p: { provider: string; enabled: boolean }) => p.enabled && ['github', 'google', 'nodeloc'].includes(p.provider))
+  } catch { /* 未挂载第三方登录接口时保留原登录表单。 */ }
+}
+function startOAuth(provider: string) {
+  const next = encodeURIComponent(location.pathname + location.search)
+  location.assign(`/api/auth/oauth/${provider}/start?intent=login&next=${next}`)
+}
 const mode = ref<'login' | 'register' | 'reset'>(props.initialMode || 'login')
 const busy = ref(false)
 const sendingCode = ref(false)
@@ -204,16 +220,19 @@ watch(() => props.turnstileSiteKey, (v) => {
 
 watch(() => props.open, (v) => {
   if (v) {
+    detectedTheme.value = document.querySelector('.yd-shell')?.getAttribute('data-theme') === 'light' ? 'light' : 'dark'
     mode.value = props.initialMode || 'login'
+    if (props.initialEmail) form.email = props.initialEmail
     error.value = ''
     feedback.value = ''
     if (props.captchaProvider) effectiveCaptchaProvider.value = props.captchaProvider
     if (props.turnstileSiteKey) effectiveSiteKey.value = props.turnstileSiteKey
+    void loadOAuthProviders()
     void refreshCaptcha(true)
   } else {
     cleanupTurnstile()
   }
-})
+}, { immediate: true })
 
 watch(() => props.initialMode, (m) => {
   if (m && props.open) mode.value = m
@@ -385,7 +404,7 @@ onUnmounted(() => {
 <template>
   <Teleport to="body">
     <div v-if="open" class="cloud-modal-backdrop" @click.self="emit('close')">
-      <section class="cloud-auth-dialog" role="dialog" aria-modal="true" :aria-label="title">
+      <section class="cloud-auth-dialog" :data-theme="theme || detectedTheme" role="dialog" aria-modal="true" :aria-label="title">
         <header class="cloud-auth-head">
           <div>
             <span class="cloud-auth-eyebrow">{{ t.eyebrow }}</span>
@@ -493,6 +512,16 @@ onUnmounted(() => {
             <span>{{ busy ? t.processing : (mode === 'login' ? t.submitLogin : mode === 'register' ? t.submitRegister : t.submitReset) }}</span>
           </button>
         </form>
+        <div v-if="mode !== 'reset' && oauthProviders.length" class="cloud-oauth">
+          <span>{{ accountMessages.oauthDivider }}</span>
+          <div class="cloud-oauth-buttons">
+            <button v-for="provider in oauthProviders" :key="provider.provider" type="button" :disabled="busy" @click="startOAuth(provider.provider)">
+              <Icon v-if="provider.provider === 'github'" name="github" :size="15" />
+              <span v-else aria-hidden="true">{{ provider.provider === 'google' ? 'G' : 'N' }}</span>
+              {{ provider.provider === 'github' ? 'GitHub' : provider.provider === 'google' ? 'Google' : 'NodeLoc' }}
+            </button>
+          </div>
+        </div>
       </section>
     </div>
   </Teleport>
@@ -711,4 +740,23 @@ onUnmounted(() => {
   opacity: 0.6;
   cursor: not-allowed;
 }
+.cloud-oauth { display: grid; gap: 12px; text-align: center; color: var(--muted, #94a3b8); font-size: 12px; border-top: 1px solid var(--border, #334155); padding-top: 16px; }
+.cloud-oauth-buttons { display: flex; gap: 8px; flex-wrap: wrap; }
+.cloud-oauth-buttons button { flex: 1; padding: 10px; border-radius: 10px; border: 1px solid var(--border, #334155); background: var(--card, #1e293b); color: var(--text, #f1f5f9); cursor: pointer; }
+.cloud-oauth-buttons button span { margin-right: 4px; }
+.cloud-oauth-buttons button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
+.cloud-auth-dialog { --text: #f3f4f6; --card: #1e293b; --border: #334155; --muted: #94a3b8; }
+.cloud-auth-dialog[data-theme="light"] { --text: #141821; --card: #f1f3f7; --border: #d6dbe4; --muted: #5d6474; background: #fafaf8; color: var(--text); border-color: var(--border); }
+.cloud-auth-dialog[data-theme="light"] .cloud-field { color: #475569; }
+.cloud-auth-dialog[data-theme="light"] .cloud-field input,
+.cloud-auth-dialog[data-theme="light"] .cloud-close-btn { background: #fff; color: var(--text); border-color: var(--border); }
+.cloud-auth-dialog[data-theme="light"] .cloud-auth-tabs { background: #e9edf2; }
+.cloud-auth-dialog[data-theme="light"] .cloud-auth-tabs button { color: #475569; }
+.cloud-auth-dialog[data-theme="light"] .cloud-auth-tabs button.active { color: #1d4ed8; background: #dbeafe; }
+.cloud-auth-dialog[data-theme="light"] .cloud-check { color: #475569; }
+.cloud-auth-dialog[data-theme="light"] .cloud-code-btn { color: #1d4ed8; }
+.cloud-auth-dialog[data-theme="light"] .cloud-warn { color: #92400e; }
+.cloud-auth-dialog[data-theme="light"] .cloud-error,
+.cloud-auth-dialog[data-theme="light"] .cloud-turnstile-err { color: #b91c1c; }
+.cloud-auth-dialog[data-theme="light"] .cloud-ok { color: #047857; }
 </style>

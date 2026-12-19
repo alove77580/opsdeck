@@ -128,7 +128,7 @@ func (a *App) accountDevicesHTTP(w http.ResponseWriter, r *http.Request) {
 	now := a.sessionNow()
 
 	a.store.mu.RLock()
-	sub := a.effectiveSubscriptionLocked(u, now)
+	sub := a.effectiveEntitlementsLocked(u, now)
 	a.store.mu.RUnlock()
 
 	a.mu.Lock()
@@ -178,9 +178,10 @@ func (a *App) accountDevicesHTTP(w http.ResponseWriter, r *http.Request) {
 	})
 
 	writeJSON(w, 200, map[string]any{
-		"devices":    devices,
-		"used":       len(devices),
-		"maxDevices": sub.MaxDevices,
+		"devices":        devices,
+		"used":           len(devices),
+		"maxDevices":     sub.MaxDevices,
+		"baseMaxDevices": sub.BaseMaxDevices, "bonusDevices": sub.BonusDevices,
 	})
 }
 
@@ -252,7 +253,7 @@ func (a *App) accountServersHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	now := a.sessionNow()
 	a.store.mu.RLock()
-	sub := a.effectiveSubscriptionLocked(u, now)
+	sub := a.effectiveEntitlementsLocked(u, now)
 	list := make([]accountServerItem, 0, len(a.store.state.Servers))
 	for _, s := range a.store.state.Servers {
 		if !z.canServer("server.view", s.ID) {
@@ -272,9 +273,10 @@ func (a *App) accountServersHTTP(w http.ResponseWriter, r *http.Request) {
 	a.store.mu.RUnlock()
 
 	writeJSON(w, 200, map[string]any{
-		"servers":    list,
-		"used":       len(list),
-		"maxServers": sub.MaxServers,
+		"servers":        list,
+		"used":           len(list),
+		"maxServers":     sub.MaxServers,
+		"baseMaxServers": sub.BaseMaxServers, "bonusServers": sub.BonusServers,
 	})
 }
 

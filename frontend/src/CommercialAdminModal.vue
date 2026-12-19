@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 作者：Lethe；创建日期：2026-12-18。
 // 商业化管理后台（仅超级管理员可用）：采用与个人控制台一致的左侧悬浮导航卡片 + 右侧分组列表双栏布局，
-// 完整涵盖运营概览、用户与套餐、兑换码、离线 License、发布分发、官方中继池、人机验证与 SMTP 发信。
+// 完整涵盖运营概览、用户与套餐、兑换码、离线 License、发布分发、官方中继池、第三方登录、人机验证与 SMTP 发信。
 import { computed, reactive, ref, watch } from 'vue'
 import Icon from './Icon.vue'
 import PlanAvatar from './PlanAvatar.vue'
@@ -26,7 +26,7 @@ const emit = defineEmits<{
   openConsole: []
 }>()
 
-type AdminTab = 'overview' | 'pricing' | 'epay' | 'users' | 'redeem' | 'licenses' | 'smtp' | 'captcha' | 'distribution' | 'relays'
+type AdminTab = 'overview' | 'pricing' | 'epay' | 'users' | 'redeem' | 'licenses' | 'smtp' | 'captcha' | 'distribution' | 'relays' | 'oauth'
 const tab = ref<AdminTab>('overview')
 const busy = ref(false)
 const error = ref('')
@@ -61,7 +61,139 @@ const distributionForm = reactive({ enabled: true, repository: 'alove77580/opsde
 const distributionStatus = ref<any>(null)
 const relayNodes = ref<any[]>([])
 const relayInstallCommand = ref('')
-const relayForm = reactive({ name: '', host: '', port: 18443, monthlyQuotaGb: 0, resetDay: 1, note: '' })
+const relayForm = reactive({ name: '', host: '', port: 18443, monthlyQuotaGb: 0, resetDay: 1, note: '', isPremium: false })
+const pointsConfig = reactive({ enabled: false, intervalSeconds: 3600, pointsPerInterval: 1, premiumMultiplier: 2, dailyCapPerNode: 48, maxRelaysPerUser: 5, products: [] as any[] })
+const pointsLoaded = ref(false)
+const intervalUnit = ref<'hours' | 'seconds'>('hours')
+const intervalValue = computed({
+  get: () => pointsConfig.intervalSeconds / (intervalUnit.value === 'hours' ? 3600 : 1),
+  set: (value: number) => { pointsConfig.intervalSeconds = Number(value) * (intervalUnit.value === 'hours' ? 3600 : 1) },
+})
+type OAuthProvider = 'github' | 'google' | 'nodeloc'
+const oauthProviders: { id: OAuthProvider; name: string; scope: string; applicationUrl?: string; explanation: string }[] = [
+  { id: 'github', name: 'GitHub', scope: 'read:user user:email', applicationUrl: 'https://github.com/settings/developers', explanation: '默认权限 read:user user:email，用于读取昵称、头像与已验证主邮箱。' },
+  { id: 'google', name: 'Google', scope: 'openid email profile', applicationUrl: 'https://console.cloud.google.com/apis/credentials', explanation: '需在 OAuth 同意屏幕中添加 openid email profile 权限范围。' },
+  { id: 'nodeloc', name: 'NodeLoc（OpenID Connect / NL）', scope: 'openid profile email nodeloc.tier', explanation: '回调地址必须与 NodeLoc 应用登记完全一致，含协议、路径与末尾斜杠。' },
+]
+const nodeLocEndpoints = [
+  { key: 'discoveryUrl', label: 'Discovery 接口地址', value: 'https://www.nodeloc.com/.well-known/openid-configuration' },
+  { key: 'authorizeUrl', label: '授权（Authorize）', value: 'https://www.nodeloc.com/oauth-provider/authorize' },
+  { key: 'tokenUrl', label: '换令牌（Token）', value: 'https://www.nodeloc.com/oauth-provider/token' },
+  { key: 'userinfoUrl', label: '用户信息（UserInfo）', value: 'https://www.nodeloc.com/oauth-provider/userinfo' },
+  { key: 'jwksUrl', label: '公钥（JWKS）', value: 'https://www.nodeloc.com/.well-known/jwks.json' },
+  { key: 'logoutUrl', label: '退出登录（Logout）', value: 'https://www.nodeloc.com/oauth-provider/logout' },
+]
+const oauthForm = reactive({ publicBaseUrl: '', ...Object.fromEntries(oauthProviders.map(p => [p.id, { enabled: false, clientId: '', clientSecret: '', hasSecret: false, scope: p.scope }])) } as { publicBaseUrl: string } & Record<OAuthProvider, any>)
+const oauthGuides = ref<any>(null)
+const oauthLoaded = ref(false)
+const oauthBase = computed(() => (oauthForm.publicBaseUrl.trim() || window.location.origin).replace(/\/+$/, ''))
+const copied = reactive<Record<string, boolean>>({})
+
+function oauthParameters(provider: OAuthProvider) {
+  const callback = `${oauthBase.value}/api/auth/oauth/${provider}/callback`
+  if (provider === 'github') return [{ label: 'Homepage URL', value: oauthBase.value }, { label: 'Authorization callback URL', value: callback }]
+  if (provider === 'google') return [{ label: '已获授权的 JavaScript 来源', value: oauthBase.value }, { label: '已获授权的重定向 URI', value: callback }]
+  return [{ label: '回调地址 (redirect_uri)', value: callback }, ...nodeLocEndpoints.map(endpoint => ({ ...endpoint, value: oauthForm.nodeloc[endpoint.key]?.trim() || endpoint.value })), { label: '默认权限范围（Scope）', value: 'openid profile email nodeloc.tier' }]
+}
+
+function oauthStatus(provider: OAuthProvider) {
+  const config = oauthForm[provider]
+  if (!config.clientId.trim() || !(config.hasSecret || config.clientSecret.trim())) return '未配置'
+  return config.enabled ? '已启用' : '未启用'
+}
+
+async function saveOAuth() {
+  busy.value = true; error.value = ''; feedback.value = ''
+  try {
+    const base = new URL(oauthBase.value)
+    if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password || base.pathname !== '/' || base.search || base.hash) throw new Error('站点公网根地址必须是 http:// 或 https:// 域名，不能包含路径、参数或账号信息')
+    for (const provider of oauthProviders) {
+      const c = oauthForm[provider.id]
+      if (c.enabled && !c.clientId.trim()) throw new Error(`请填写 ${provider.name} 的 Client ID 后再启用`)
+      if (c.enabled && !c.hasSecret && !c.clientSecret.trim()) throw new Error(`请填写 ${provider.name} 的 Client Secret 后再启用；当前没有已保存的密钥`)
+    }
+    const payload: { publicBaseUrl: string; providers: Record<string, any> } = { publicBaseUrl: oauthForm.publicBaseUrl.trim() ? base.origin : '', providers: {} }
+    for (const provider of oauthProviders) {
+      const config = oauthForm[provider.id]
+      payload.providers[provider.id] = { enabled: config.enabled, clientId: config.clientId.trim(), clientSecret: config.clientSecret, scope: config.scope.trim() || provider.scope }
+      for (const key of ['issuer', ...nodeLocEndpoints.map(endpoint => endpoint.key)]) {
+        if (typeof config[key] === 'string') payload.providers[provider.id][key] = config[key].trim()
+      }
+    }
+    await request('/api/admin/commercial/oauth', 'POST', payload)
+    for (const provider of oauthProviders) {
+      const c = oauthForm[provider.id]
+      c.hasSecret = Boolean(c.hasSecret || c.clientSecret.trim())
+      c.clientSecret = ''
+    }
+    oauthForm.publicBaseUrl = payload.publicBaseUrl
+    feedback.value = '第三方登录配置已保存'
+  } catch (e) { error.value = (e as Error).message || '请填写有效的站点公网根地址' }
+  finally { busy.value = false }
+}
+
+function quotaLabel(u: any, kind: 'Servers' | 'Devices') {
+  const base = u[`baseMax${kind}`] ?? u[`base${kind}`] ?? u[`max${kind}`]
+  const bonus = Number(u[`bonus${kind}`]) || 0
+  if (base === undefined || base === null) return `基础待同步 + ${bonus} = 待同步`
+  return Number(base) <= 0 ? `不限 + ${bonus} = 不限` : `${base} + ${bonus} = ${Number(base) + bonus}`
+}
+
+function premiumLabel(value: string) {
+  if (!value) return '未开通优质中继'
+  const date = new Date(value)
+  if (!Number.isFinite(date.getTime())) return '优质中继到期时间待同步'
+  return `${date.getTime() > Date.now() ? '优质中继有效' : '优质中继已到期'} · ${date.toLocaleString('zh-CN')}`
+}
+
+function localDateTime(value: string) {
+  if (!value) return ''
+  const date = new Date(value)
+  return Number.isFinite(date.getTime()) ? new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16) : ''
+}
+
+function adjustBonus(u: any, key: 'bonusServers' | 'bonusDevices', delta: number) {
+  u[key] = Math.max(0, (Number(u[key]) || 0) + delta)
+}
+
+function setPremiumDays(u: any, days: number) {
+  u._addPremiumRelayDays = days
+  u._premiumExpiresInput = days ? undefined : ''
+}
+
+function formatOnlineTime(seconds = 0) {
+  const minutes = Math.floor(Math.max(0, Number(seconds) || 0) / 60)
+  return `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分钟`
+}
+
+async function savePointsConfig() {
+  busy.value = true; error.value = ''; feedback.value = ''
+  try {
+    if (!Number.isInteger(pointsConfig.intervalSeconds) || pointsConfig.intervalSeconds < 1 || pointsConfig.intervalSeconds > 2592000) throw new Error('结算周期必须为 1 秒至 30 天之间的整数秒数')
+    for (const key of ['pointsPerInterval', 'dailyCapPerNode', 'maxRelaysPerUser'] as const) {
+      if (!Number.isSafeInteger(pointsConfig[key]) || pointsConfig[key] < 1) throw new Error('基础积分、每日积分上限和中继数量必须为正整数')
+    }
+    if (!Number.isSafeInteger(pointsConfig.premiumMultiplier) || pointsConfig.premiumMultiplier < 1 || pointsConfig.premiumMultiplier > 100) throw new Error('优质节点倍率必须为 1 至 100 的整数')
+    for (const product of pointsConfig.products) {
+      if (!product.name?.trim() || !['bonus_servers', 'bonus_devices', 'premium_relay_days'].includes(product.type) || !Number.isSafeInteger(product.quantity) || product.quantity < 1 || !Number.isSafeInteger(product.pointsCost) || product.pointsCost < 1) throw new Error('请完整填写商品名称、类型，以及大于 0 的整数奖励数量和所需积分')
+    }
+    const { products, ...config } = pointsConfig
+    const items = products.map(product => ({ id: product.id, name: product.name.trim(), rewardType: product.type, rewardAmount: product.quantity, cost: product.pointsCost, enabled: Boolean(product.enabled) }))
+    await request('/api/admin/commercial/points-config', 'POST', { config, items })
+    feedback.value = '中继积分规则与兑换商品已保存'
+  } catch (e) { error.value = (e as Error).message }
+  finally { busy.value = false }
+}
+
+async function togglePremiumRelay(node: any) {
+  busy.value = true; error.value = ''; feedback.value = ''
+  try {
+    await request(`/api/admin/commercial/relays/${encodeURIComponent(node.id)}`, 'PATCH', { isPremium: !node.isPremium })
+    await loadTab('relays')
+    feedback.value = node.isPremium ? '已取消优质中继' : '已设为优质中继'
+  } catch (e) { error.value = (e as Error).message }
+  finally { busy.value = false }
+}
 
 const displayName = computed(() => props.user?.name || props.user?.username || '超级管理员')
 const displayEmail = computed(() => props.user?.email || props.user?.username || '商业化运营中心')
@@ -125,6 +257,23 @@ async function loadTab(nextTab = tab.value) {
     } else if (nextTab === 'relays') {
       const data = await request('/api/admin/commercial/relays')
       relayNodes.value = data.nodes || []
+      pointsLoaded.value = false
+      const pointsData = await request('/api/admin/commercial/points-config')
+      Object.assign(pointsConfig, pointsData.config || pointsData)
+      pointsConfig.products = (pointsData.items || (pointsData.config || pointsData).products || []).map((item: any) => ({ ...item, type: item.rewardType ?? item.type, quantity: item.rewardAmount ?? item.quantity, pointsCost: item.cost ?? item.pointsCost }))
+      intervalUnit.value = pointsConfig.intervalSeconds % 3600 === 0 ? 'hours' : 'seconds'
+      pointsLoaded.value = true
+    } else if (nextTab === 'oauth') {
+      oauthLoaded.value = false
+      const data = await request('/api/admin/commercial/oauth')
+      const config = data.config || data
+      oauthForm.publicBaseUrl = config.publicBaseUrl || ''
+      for (const provider of oauthProviders) {
+        const c = config.providers?.[provider.id] || config[provider.id] || {}
+        oauthForm[provider.id] = { ...c, enabled: Boolean(c.enabled), clientId: c.clientId || '', clientSecret: '', hasSecret: Boolean(c.hasSecret || c.hasClientSecret), scope: c.scope || provider.scope }
+      }
+      oauthGuides.value = data.guides || data.guide || config.guides || config.guide || null
+      oauthLoaded.value = true
     } else if (nextTab === 'captcha') {
       const data = await request('/api/admin/commercial/captcha')
       const c = data.config || {}
@@ -160,19 +309,33 @@ function switchTab(next: AdminTab) {
 }
 
 async function saveUserRow(u: any) {
+  if (busy.value) return
+  busy.value = true
   error.value = ''
   feedback.value = ''
   try {
+    for (const key of ['bonusServers', 'bonusDevices'] as const) {
+      if (!Number.isSafeInteger(Number(u[key] ?? 0)) || Number(u[key] ?? 0) < 0) throw new Error('额外服务器数和在线设备数必须为非负整数')
+    }
+    const pointsDelta = Number(u._pointsDelta || 0)
+    if (!Number.isSafeInteger(pointsDelta)) throw new Error('积分调整值必须是整数，可正可负')
+    if (u._premiumExpiresInput && !Number.isFinite(new Date(u._premiumExpiresInput).getTime())) throw new Error('请选择有效的优质中继到期时间')
     await request(`/api/admin/commercial/users/${encodeURIComponent(u.id)}`, 'POST', {
       plan: u.plan,
       expiresAt: u._expiresInput !== undefined ? u._expiresInput : undefined,
-      disabled: Boolean(u.disabled)
+      disabled: Boolean(u.disabled),
+      bonusServers: Number(u.bonusServers ?? 0),
+      bonusDevices: Number(u.bonusDevices ?? 0),
+      premiumRelayExpiresAt: u._premiumExpiresInput === undefined ? undefined : u._premiumExpiresInput ? new Date(u._premiumExpiresInput).toISOString() : '',
+      addPremiumRelayDays: u._addPremiumRelayDays || undefined,
+      pointsDelta,
+      pointsNote: String(u._pointsNote || '').trim(),
     })
-    feedback.value = `已保存账号 ${u.username} 的套餐与状态`
+    feedback.value = `已保存账号 ${u.username} 的套餐、权益与积分`
     await loadTab('users')
   } catch (e) {
     error.value = (e as Error).message
-  }
+  } finally { busy.value = false }
 }
 
 async function createRedeemCodes() {
@@ -294,6 +457,8 @@ async function saveCaptcha() {
 async function copyText(text: string, label = '内容') {
   try {
     await navigator.clipboard.writeText(text)
+    copied[text] = true
+    window.setTimeout(() => { delete copied[text] }, 1800)
     feedback.value = `已复制${label}到剪贴板`
   } catch {
     error.value = '复制失败，请手动选中复制'
@@ -347,12 +512,14 @@ async function createRelayNode() {
       port: Number(relayForm.port) || 18443,
       monthlyQuotaGb: Number(relayForm.monthlyQuotaGb) || 0,
       resetDay: Number(relayForm.resetDay) || 1,
-      note: relayForm.note.trim()
+      note: relayForm.note.trim(),
+      isPremium: relayForm.isPremium,
     })
     relayInstallCommand.value = data.installCommand || ''
     relayForm.name = ''
     relayForm.host = ''
     relayForm.note = ''
+    relayForm.isPremium = false
     await loadTab('relays')
     feedback.value = '中继节点已登记，请复制下方一键安装命令到服务器执行'
   } catch (e) { error.value = (e as Error).message }
@@ -536,6 +703,10 @@ watch(() => props.open, (v) => {
               <span>官方中继池</span>
               <em v-if="relayNodes.length" class="adm-count">{{ onlineRelaysCount }}/{{ relayNodes.length }}</em>
             </button>
+            <button type="button" :class="{ active: tab === 'oauth' }" @click="switchTab('oauth')">
+              <Icon name="key" :size="15" />
+              <span>第三方登录</span>
+            </button>
             <button type="button" :class="{ active: tab === 'captcha' }" @click="switchTab('captcha')">
               <Icon name="shield" :size="15" />
               <span>人机验证</span>
@@ -615,7 +786,7 @@ watch(() => props.open, (v) => {
             <header class="adm-panel-head">
               <div>
                 <h2>用户与套餐管理</h2>
-                <p>快速调整账号套餐等级、订阅到期日与封禁状态。</p>
+                <p>调整套餐、配额、优质中继权益与积分；配额按基础 + 额外 = 生效上限展示。</p>
               </div>
               <span class="adm-quota-pill">共 {{ users.length }} 位用户</span>
             </header>
@@ -630,6 +801,9 @@ watch(() => props.open, (v) => {
                       <span v-if="u.disabled" class="adm-tag danger">已禁用</span>
                     </div>
                     <small>{{ u.email || '未绑定邮箱' }}</small>
+                    <small>服务器配额：{{ quotaLabel(u, 'Servers') }}</small>
+                    <small>在线设备配额：{{ quotaLabel(u, 'Devices') }}</small>
+                    <small>可用积分：{{ u.pointsBalance ?? 0 }} · {{ premiumLabel(u.premiumRelayExpiresAt) }}</small>
                   </div>
                 </div>
                 <div class="adm-user-controls">
@@ -648,8 +822,32 @@ watch(() => props.open, (v) => {
                     <input v-model="u.disabled" type="checkbox">
                     <span>禁用</span>
                   </label>
-                  <button type="button" class="adm-btn-primary sm" @click="saveUserRow(u)">保存</button>
+                  <button type="button" class="adm-btn-primary sm" :disabled="busy" @click="saveUserRow(u)">保存</button>
                 </div>
+                <details class="adm-user-editor">
+                  <summary>调整配额、优质中继与积分</summary>
+                  <form class="adm-form-grid adm-details-body" @submit.prevent="saveUserRow(u)">
+                    <label>
+                      <span>额外服务器数</span>
+                      <input v-model.number="u.bonusServers" type="number" min="0" step="1" placeholder="0">
+                      <span class="adm-quick-chips"><button v-for="delta in [1, 5, -1]" :key="delta" type="button" class="adm-chip-btn" @click="adjustBonus(u, 'bonusServers', delta)">{{ delta > 0 ? '+' : '' }}{{ delta }}</button></span>
+                    </label>
+                    <label>
+                      <span>额外在线设备数</span>
+                      <input v-model.number="u.bonusDevices" type="number" min="0" step="1" placeholder="0">
+                      <span class="adm-quick-chips"><button v-for="delta in [1, 5, -1]" :key="delta" type="button" class="adm-chip-btn" @click="adjustBonus(u, 'bonusDevices', delta)">{{ delta > 0 ? '+' : '' }}{{ delta }}</button></span>
+                    </label>
+                    <label class="span-2">
+                      <span>优质中继到期时间（本地时间）</span>
+                      <input type="datetime-local" :value="u._premiumExpiresInput !== undefined ? u._premiumExpiresInput : localDateTime(u.premiumRelayExpiresAt)" @input="u._premiumExpiresInput = ($event.target as HTMLInputElement).value; u._addPremiumRelayDays = 0">
+                      <span class="adm-quick-chips"><button v-for="days in [7, 30, 0]" :key="days" type="button" class="adm-chip-btn" @click="setPremiumDays(u, days)">{{ days ? `+${days}天` : '清空' }}</button></span>
+                      <small v-if="u._addPremiumRelayDays" class="adm-hint">保存后从当前有效到期时间或现在延长 {{ u._addPremiumRelayDays }} 天。</small>
+                    </label>
+                    <label><span>积分增减（正数增加，负数扣除）</span><input v-model.number="u._pointsDelta" type="number" step="1" placeholder="0"></label>
+                    <label><span>积分调整备注</span><input v-model="u._pointsNote" placeholder="例如：活动奖励、人工纠正"></label>
+                    <div class="adm-form-foot span-2"><small class="adm-hint">所有调整在保存后生效。</small><button type="submit" class="adm-btn-primary" :disabled="busy">保存账号与权益</button></div>
+                  </form>
+                </details>
               </div>
             </div>
             <div v-else class="adm-empty">{{ busy ? '正在加载用户列表…' : '暂无用户记录' }}</div>
@@ -811,6 +1009,7 @@ watch(() => props.open, (v) => {
                 <label><span>月流量上限 GB（0 不限，90% 自动排空）</span><input v-model.number="relayForm.monthlyQuotaGb" type="number" min="0" max="1000000"></label>
                 <label><span>每月流量重置日（1-28）</span><input v-model.number="relayForm.resetDay" type="number" min="1" max="28" required></label>
                 <label><span>节点备注（仅管理员可见）</span><input v-model="relayForm.note" placeholder="例如：1C1G · 200GB/月"></label>
+                <label class="adm-check span-2"><input v-model="relayForm.isPremium" type="checkbox"><span>标记为优质中继</span></label>
                 <div class="adm-form-foot span-2">
                   <div class="adm-quick-chips">
                     <button type="button" class="adm-chip-btn" @click="relayForm.monthlyQuotaGb = 0">不限流量</button>
@@ -837,6 +1036,7 @@ watch(() => props.open, (v) => {
                 <div class="adm-row-meta">
                   <div class="adm-row-title">
                     <strong>{{ node.name }}</strong>
+                    <span v-if="node.isPremium" class="adm-tag warn">优质 · {{ node.premiumMultiplier ?? pointsConfig.premiumMultiplier }} 倍积分</span>
                     <span class="adm-tag" :class="node.status === 'online' ? 'ok' : node.status === 'draining' ? 'warn' : 'muted'">
                       {{ relayStatusLabel(node.status) }}
                     </span>
@@ -847,8 +1047,10 @@ watch(() => props.open, (v) => {
                     （每月 {{ node.resetDay || 1 }} 日重置）
                     <template v-if="node.note"> · {{ node.note }}</template>
                   </small>
+                  <small>{{ node.ownerUserId ? `用户贡献：${node.ownerName || node.ownerUserId}` : '官方节点' }} · 累计在线 {{ formatOnlineTime(node.totalOnlineSeconds ?? node.onlineSeconds) }} · 累计产出 {{ node.totalPointsEarned ?? node.pointsEarned ?? 0 }} 积分</small>
                 </div>
                 <div class="adm-row-actions">
+                  <button type="button" class="adm-btn-ghost sm" :disabled="busy" @click="togglePremiumRelay(node)">{{ node.isPremium ? '取消优质' : '设为优质' }}</button>
                   <button type="button" class="adm-btn-ghost sm" :disabled="busy" @click="toggleRelayNode(node)">{{ node.enabled ? '停用' : '启用' }}</button>
                   <button type="button" class="adm-btn-ghost sm" :disabled="busy" @click="rotateRelayToken(node)">重置命令</button>
                   <button type="button" class="adm-btn-danger sm" :disabled="busy" @click="deleteRelayNode(node)">删除</button>
@@ -856,6 +1058,69 @@ watch(() => props.open, (v) => {
               </div>
             </div>
             <div v-else class="adm-empty">暂未登记中继节点，新增节点并在服务器执行一键安装命令后即自动上线。</div>
+            <details class="adm-card" open>
+              <summary>中继积分规则与兑换商品</summary>
+              <form v-if="pointsLoaded" class="adm-form-grid adm-details-body" @submit.prevent="savePointsConfig">
+                <label class="adm-check span-2"><input v-model="pointsConfig.enabled" type="checkbox"><span>开启中继在线积分结算</span></label>
+                <label><span>结算周期</span><span class="adm-interval"><input v-model.number="intervalValue" type="number" :min="intervalUnit === 'hours' ? 1 / 3600 : 1" :step="intervalUnit === 'hours' ? 'any' : 1" required><select v-model="intervalUnit" aria-label="结算周期单位"><option value="hours">小时</option><option value="seconds">秒</option></select></span><small class="adm-hint">实际 {{ pointsConfig.intervalSeconds }} 秒</small></label>
+                <label><span>每周期基础积分</span><input v-model.number="pointsConfig.pointsPerInterval" type="number" min="1" max="1000000" step="1" required></label>
+                <label><span>优质节点倍率</span><input v-model.number="pointsConfig.premiumMultiplier" type="number" min="1" max="100" step="1" required></label>
+                <label><span>单节点每日积分上限</span><input v-model.number="pointsConfig.dailyCapPerNode" type="number" min="1" max="1000000000" step="1" required></label>
+                <label><span>每用户最大可添加中继数</span><input v-model.number="pointsConfig.maxRelaysPerUser" type="number" min="1" max="100" step="1" required></label>
+                <div class="span-2 adm-product-list">
+                  <strong>兑换商品</strong>
+                  <div v-for="(product, index) in pointsConfig.products" :key="product.id || index" class="adm-product adm-form-grid">
+                    <label><span>商品名称</span><input v-model="product.name" required></label>
+                    <label><span>奖励类型</span><select v-model="product.type"><option value="bonus_servers">服务器名额（bonus_servers）</option><option value="bonus_devices">在线设备名额（bonus_devices）</option><option value="premium_relay_days">优质中继天数（premium_relay_days）</option></select></label>
+                    <label><span>奖励数量</span><input v-model.number="product.quantity" type="number" min="1" step="1" required></label>
+                    <label><span>所需积分</span><input v-model.number="product.pointsCost" type="number" min="1" step="1" required></label>
+                    <label class="adm-check"><input v-model="product.enabled" type="checkbox"><span>启用商品</span></label>
+                  </div>
+                  <div v-if="!pointsConfig.products.length" class="adm-hint">暂无兑换商品</div>
+                </div>
+                <div class="adm-form-foot span-2"><small class="adm-hint">规则和商品统一保存后生效。</small><button type="submit" class="adm-btn-primary" :disabled="busy">保存积分规则与商品</button></div>
+              </form>
+              <p v-else class="adm-hint">{{ busy ? '正在加载积分规则…' : '积分规则加载失败，请刷新状态重试。' }}</p>
+            </details>
+          </div>
+
+          <!-- 第三方登录：回调地址随站点公网根地址实时预览。 -->
+          <div v-else-if="tab === 'oauth'" class="adm-panel">
+            <header class="adm-panel-head"><div><h2>第三方登录</h2><p>配置登录平台，将下方参数逐项复制到对应平台的应用设置。</p></div><button type="button" class="adm-btn-ghost" :disabled="busy" @click="loadTab('oauth')">重新加载</button></header>
+            <form v-if="oauthLoaded" class="adm-panel" @submit.prevent="saveOAuth">
+              <div class="adm-card adm-form-grid">
+                <label class="span-2"><span>站点公网根地址（publicBaseUrl）</span><input v-model="oauthForm.publicBaseUrl" type="url" :placeholder="oauthBase"><small class="adm-hint">用于拼接下方所有第三方平台的回调地址，生产环境请填 https:// 域名（末尾无需斜杠）</small></label>
+                <small class="adm-hint span-2">实时预览基准：{{ oauthBase }}{{ !oauthForm.publicBaseUrl.trim() ? '（当前 location.origin）' : '' }}</small>
+              </div>
+              <article v-for="provider in oauthProviders" :key="provider.id" class="adm-card adm-oauth-card">
+                <div class="adm-pricing-head"><strong>{{ provider.name }}</strong><span class="adm-tag" :class="oauthStatus(provider.id) === '已启用' ? 'ok' : 'muted'">{{ oauthStatus(provider.id) }}</span></div>
+                <div class="adm-form-grid">
+                  <label class="adm-check span-2"><input v-model="oauthForm[provider.id].enabled" type="checkbox"><span>启用 {{ provider.name }} 登录</span></label>
+                  <label><span>Client ID</span><input v-model="oauthForm[provider.id].clientId" autocomplete="off"></label>
+                  <label><span>Client Secret</span><input v-model="oauthForm[provider.id].clientSecret" type="password" autocomplete="new-password" :placeholder="oauthForm[provider.id].hasSecret ? '已保存密钥，留空保持不变' : '尚未保存密钥，启用前请填写'"><small class="adm-hint">{{ oauthForm[provider.id].hasSecret ? '已有密钥，留空保持不变。' : '首次启用必须填写 Client Secret。' }}</small></label>
+                  <label class="span-2"><span>Scope</span><input v-model="oauthForm[provider.id].scope" :placeholder="provider.scope"><small class="adm-hint">默认值：{{ provider.scope }}</small></label>
+                </div>
+                <section class="adm-oauth-guide" :aria-label="`${provider.name} 对接参数与回调地址`">
+                  <strong>对接参数与回调地址（一键复制）</strong>
+                  <p class="adm-hint" :class="{ 'adm-oauth-warning': provider.id === 'nodeloc' }">{{ provider.explanation }}</p>
+                  <div v-for="parameter in oauthParameters(provider.id)" :key="parameter.label" class="adm-copy-row">
+                    <div><small>{{ parameter.label }}</small><code>{{ parameter.value }}</code></div>
+                    <button type="button" class="adm-btn-ghost sm" :aria-label="`复制 ${provider.name} ${parameter.label}`" @click="copyText(parameter.value, parameter.label)">{{ copied[parameter.value] ? '已复制' : '复制' }}</button>
+                  </div>
+                  <a v-if="provider.applicationUrl" :href="provider.applicationUrl" target="_blank" rel="noopener noreferrer">打开 {{ provider.name }} 应用申请入口 ↗</a>
+                  <p v-if="typeof oauthGuides?.[provider.id] === 'string'" class="adm-hint">{{ oauthGuides[provider.id] }}</p>
+                </section>
+                <details v-if="provider.id === 'nodeloc'" class="adm-oauth-advanced">
+                  <summary>高级端点覆盖（仅自建 Discourse/OIDC 兼容站点需要修改）</summary>
+                  <div class="adm-form-grid adm-details-body">
+                    <label class="span-2"><span>签发方（Issuer）</span><input v-model="oauthForm.nodeloc.issuer" type="url" placeholder="https://www.nodeloc.com"><small class="adm-hint">自建站点需同步配置签发方；留空使用 NodeLoc 默认值。</small></label>
+                    <label v-for="endpoint in nodeLocEndpoints" :key="endpoint.key"><span>{{ endpoint.label }}</span><input v-model="oauthForm.nodeloc[endpoint.key]" type="url" :placeholder="endpoint.value"><small class="adm-hint">留空使用内置端点</small></label>
+                  </div>
+                </details>
+              </article>
+              <div class="adm-form-foot"><small class="adm-hint">密钥输入框留空时保留已有密钥。</small><button type="submit" class="adm-btn-primary" :disabled="busy">保存第三方登录配置</button></div>
+            </form>
+            <p v-else class="adm-empty">{{ busy ? '正在加载第三方登录配置…' : '配置加载失败，请重新加载后再保存。' }}</p>
           </div>
 
           <!-- 7. 人机验证 -->
@@ -1064,6 +1329,25 @@ watch(() => props.open, (v) => {
 </template>
 
 <style scoped>
+.adm-user-editor { flex: 1 0 100%; min-width: 0; }
+summary { cursor: pointer; font-size: 13px; color: var(--text, #e8ecf8); line-height: 1.6; }
+.adm-details-body { margin-top: 16px; }
+.adm-interval { display: flex; gap: 8px; }
+.adm-form-grid .adm-interval input { min-width: 0; width: 0; flex: 1 1 0; }
+.adm-form-grid .adm-interval select { width: 90px; flex: 0 0 90px; }
+.adm-product-list, .adm-oauth-card { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.adm-product { padding: 14px; border: 1px solid var(--border, rgba(255, 255, 255, 0.1)); border-radius: 12px; }
+.adm-oauth-guide { padding: 16px; border: 1px solid color-mix(in srgb, var(--accent, #3b82f6) 40%, transparent); border-radius: 12px; background: color-mix(in srgb, var(--accent, #3b82f6) 7%, transparent); }
+.adm-oauth-guide > strong { font-size: 13px; }
+.adm-oauth-guide a { display: inline-block; margin-top: 12px; color: var(--accent, #60a5fa); font-size: 12px; }
+.adm-oauth-warning { font-weight: 700; color: var(--text, #e8ecf8); }
+.adm-copy-row { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.1)); }
+.adm-copy-row > div { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.adm-copy-row small { color: var(--muted, #94a3b8); font-size: 12px; }
+.adm-copy-row code { font-size: 12px; overflow-wrap: anywhere; color: var(--text, #e8ecf8); user-select: text; }
+.adm-form-grid input, .adm-form-grid select { min-width: 0; width: 100%; }
+.adm-form-grid input[type="checkbox"] { width: auto; }
+.adm-oauth-advanced { min-width: 0; }
 .adm-backdrop {
   position: fixed;
   inset: 0;

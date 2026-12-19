@@ -1,10 +1,11 @@
 <script setup lang="ts">
 // 作者：Lethe；创建日期：2026-12-18。
 // 个人控制台：左侧悬浮导航卡片 + 右侧分组列表形态，支持总览、服务器、设备远程登出、头像上传与订阅兑换。
-import { computed, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import Icon from './Icon.vue'
 import PlanAvatar from './PlanAvatar.vue'
-import { formatRelativeTime, locale, messages } from './i18n'
+import CloudAuthModal from './CloudAuthModal.vue'
+import { accountMessages, formatRelativeTime, locale, messages } from './i18n'
 
 interface AccountUser {
   id?: string
@@ -71,7 +72,7 @@ interface ServerItem {
 }
 
 const t = computed(() => messages.value.console)
-const activeSection = ref<'overview' | 'servers' | 'devices' | 'subscription'>('devices')
+const activeSection = ref<'overview' | 'servers' | 'devices' | 'subscription' | 'relays' | 'points' | 'profile'>('devices')
 const loading = ref(false)
 const redeeming = ref(false)
 const uploadingAvatar = ref(false)
@@ -80,7 +81,7 @@ const error = ref('')
 const feedback = ref('')
 const redeemInput = ref('')
 const avatarInputRef = ref<HTMLInputElement | null>(null)
-const currentAvatar = ref('')
+const currentAvatar = ref<string | null>(null)
 
 const sub = ref<SubscriptionData | null>(null)
 const devices = ref<DeviceItem[]>([])
@@ -154,9 +155,9 @@ const entitlementLabels = computed<Record<string, string>>(() =>
       }
 )
 
-const displayName = computed(() => props.user?.name || props.user?.username || 'OpsDeck')
-const displayEmail = computed(() => props.user?.email || sub.value?.email || props.user?.username || '')
-const effectiveAvatar = computed(() => currentAvatar.value || props.user?.avatar || '')
+const displayName = computed(() => profile.value?.name || props.user?.name || props.user?.username || 'OpsDeck')
+const displayEmail = computed(() => profile.value?.email || props.user?.email || sub.value?.email || props.user?.username || '')
+const effectiveAvatar = computed(() => currentAvatar.value ?? props.user?.avatar ?? '')
 const effectivePlan = computed(() => sub.value?.plan || props.user?.plan || 'free')
 
 const devicesQuotaText = computed(() => {
@@ -495,8 +496,8 @@ async function onAvatarFileChange(event: Event) {
     const data = await res.json().catch(() => ({}))
     if (!res.ok) throw new Error(data.error || '上传头像失败')
     currentAvatar.value = data.avatar || compressed
-    feedback.value = '头像已更新'
-    emit('avatarUpdated', currentAvatar.value)
+    feedback.value = a.value.success
+    emit('avatarUpdated', currentAvatar.value || '')
   } catch (e) {
     error.value = (e as Error).message || '上传头像失败'
   } finally {
@@ -517,7 +518,7 @@ async function removeAvatar() {
     const data = await res.json().catch(() => ({}))
     if (!res.ok) throw new Error(data.error || '清除头像失败')
     currentAvatar.value = ''
-    feedback.value = '已恢复默认头像'
+    feedback.value = a.value.success
     emit('avatarUpdated', '')
   } catch (e) {
     error.value = (e as Error).message || '清除头像失败'
@@ -525,6 +526,205 @@ async function removeAvatar() {
     uploadingAvatar.value = false
   }
 }
+
+
+// 仅允许维护个人中继配置，优质标记由管理员评审。
+const a = accountMessages
+interface RelayItem {
+  id: string; name: string; host: string; port: number; enabled: boolean; status: string
+  monthlyQuotaGb: number; resetDay: number; note?: string; usedBytes?: number; quotaBytes?: number
+  isPremium?: boolean; onlineSeconds?: number; totalPointsEarned?: number
+}
+interface OAuthBinding { provider: string; enabled?: boolean; bound?: boolean; nickname?: string; avatar?: string; tierName?: string; trustLevel?: number; boundAt?: string }
+interface AccountProfile { id: string; username: string; name?: string; email?: string; avatar?: string; role?: string; hasPassword: boolean; smtpConfigured: boolean; cloudMode?: boolean; oauthBindings?: OAuthBinding[] }
+interface PointItem { id: string; name: string; description?: string; cost: number; rewardType?: string; rewardAmount?: number }
+interface PointLedger { id?: string; at: string; reason: string; delta: number; balance: number; note?: string }
+interface PointData { balance: number; totalEarned: number; totalSpent: number; premiumRelayExpiresAt?: string; bonusServers: number; bonusDevices: number; ledger: PointLedger[]; config?: Record<string, number>; items: PointItem[] }
+const sectionLoading = ref(false)
+const actionBusy = ref(false)
+const profile = ref<AccountProfile | null>(null)
+const profileName = ref('')
+const bindings = ref<OAuthBinding[]>([])
+const oauthProviders = ref<{ provider: string; enabled: boolean }[]>([])
+const relayNodes = ref<RelayItem[]>([])
+const maxUserRelays = ref(0)
+const pointsConfig = ref<Record<string, number>>({})
+const pointData = ref<PointData | null>(null)
+const quantities = reactive<Record<string, number>>({})
+const relayEditor = ref(false)
+const relayEditingId = ref('')
+const relayForm = reactive({ name: '', host: '', port: 18443, monthlyQuotaGb: 0, resetDay: 1, note: '' })
+const relaySecret = ref<{ token: string; installCommand: string } | null>(null)
+const passwordForm = reactive({ currentPassword: '', newPassword: '', confirmPassword: '' })
+const emailForm = reactive({ email: '', code: '', oldCode: '', password: '', method: 'code' })
+const changingEmail = ref(false)
+const showReset = ref(false)
+const codeCooldowns = reactive<Record<string, number>>({})
+const codeSending = ref('')
+const premiumDays = computed(() => Math.max(0, Math.ceil((new Date(pointData.value?.premiumRelayExpiresAt || '').getTime() - Date.now()) / 86400000)) || 0)
+const relayRules = computed(() => a.value.rules.replace('{hours}', String((pointsConfig.value.intervalSeconds ?? 3600) / 3600)).replace('{points}', String(pointsConfig.value.pointsPerInterval ?? 1)).replace('{multiplier}', String(pointsConfig.value.premiumMultiplier ?? 2)).replace('{cap}', String(pointsConfig.value.dailyCapPerNode ?? 0)))
+const providerCards = computed(() => ['github', 'google', 'nodeloc'].map(provider => ({ provider, label: provider === 'github' ? 'GitHub' : provider === 'google' ? 'Google' : 'NodeLoc', binding: bindings.value.find(b => b.provider === provider && b.bound !== false), enabled: bindings.value.some(b => b.provider === provider && b.enabled) || oauthProviders.value.some(p => p.provider === provider && p.enabled) })))
+const oauthNotice = ref<{ error: string; feedback: string } | null>(null)
+async function accountRequest(path: string, method = 'GET', payload?: unknown) {
+  const response = await fetch(path, { method, cache: 'no-store', headers: { 'Content-Type': 'application/json', 'X-AutoShip-Request': '1' }, ...(payload === undefined ? {} : { body: JSON.stringify(payload) }) })
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) throw new Error(data.error || a.value.failed)
+  return data
+}
+async function loadRelays() {
+  const data = await accountRequest('/api/account/relays')
+  relayNodes.value = Array.isArray(data.nodes) ? data.nodes : []
+  maxUserRelays.value = data.maxUserRelays ?? 0
+  pointsConfig.value = data.pointsConfig || {}
+}
+async function loadPoints() { pointData.value = await accountRequest('/api/account/points') }
+async function loadProfile() {
+  const data = await accountRequest('/api/account/profile')
+  profile.value = data.profile || data
+  profileName.value = profile.value?.name || ''
+  if (profile.value?.avatar !== undefined) currentAvatar.value = profile.value.avatar
+  if (Array.isArray(profile.value?.oauthBindings)) bindings.value = profile.value.oauthBindings
+  else {
+    const result = await accountRequest('/api/account/oauth/bindings')
+    bindings.value = Array.isArray(result.bindings) ? result.bindings : Array.isArray(result.oauthBindings) ? result.oauthBindings : []
+  }
+  const providers = await accountRequest('/api/auth/oauth/providers').catch(() => ({ providers: [] }))
+  oauthProviders.value = providers.providers || []
+}
+async function loadSection() {
+  sectionLoading.value = true
+  error.value = ''
+  try {
+    if (activeSection.value === 'relays') await loadRelays()
+    if (activeSection.value === 'points') await loadPoints()
+    if (activeSection.value === 'profile') await loadProfile()
+  } catch (e) { error.value = (e as Error).message }
+  finally {
+    sectionLoading.value = false
+    if (activeSection.value === 'profile' && oauthNotice.value) {
+      if (oauthNotice.value.error) error.value = oauthNotice.value.error
+      feedback.value = oauthNotice.value.feedback
+      oauthNotice.value = null
+    }
+  }
+}
+async function perform(action: () => Promise<void>) {
+  if (actionBusy.value) return
+  actionBusy.value = true
+  error.value = ''; feedback.value = ''
+  try { await action(); feedback.value = a.value.success }
+  catch (e) { error.value = (e as Error).message || a.value.failed }
+  finally { actionBusy.value = false }
+}
+function openRelayEditor(node?: RelayItem) {
+  relayEditingId.value = node?.id || ''
+  Object.assign(relayForm, { name: node?.name || '', host: node?.host || '', port: node?.port || 18443, monthlyQuotaGb: node?.monthlyQuotaGb || 0, resetDay: node?.resetDay || 1, note: node?.note || '' })
+  relayEditor.value = true
+}
+function saveRelay() {
+  void perform(async () => {
+    const { host, ...editable } = relayForm
+    const data = await accountRequest(`/api/account/relays${relayEditingId.value ? '/' + encodeURIComponent(relayEditingId.value) : ''}`, relayEditingId.value ? 'PATCH' : 'POST', relayEditingId.value ? editable : { ...editable, host })
+    if (data.token || data.installCommand) relaySecret.value = { token: data.token || '', installCommand: data.installCommand || '' }
+    relayEditor.value = false
+    await loadRelays()
+  })
+}
+function relayAction(node: RelayItem, action: 'toggle' | 'rotate' | 'delete') {
+  if (action === 'delete' && !window.confirm(a.value.confirmDelete)) return
+  if (action === 'rotate' && !window.confirm(a.value.confirmRotate)) return
+  void perform(async () => {
+    const data = await accountRequest(`/api/account/relays/${encodeURIComponent(node.id)}`, action === 'delete' ? 'DELETE' : 'PATCH', action === 'delete' ? undefined : action === 'rotate' ? { rotateToken: true } : { enabled: !node.enabled })
+    if (data.token || data.installCommand) relaySecret.value = { token: data.token || '', installCommand: data.installCommand || '' }
+    await loadRelays()
+  })
+}
+function formatUptime(seconds = 0) { const minutes = Math.floor(seconds / 60); return `${Math.floor(minutes / 60)} ${a.value.hours} ${minutes % 60} ${a.value.minutes}` }
+function relayStatus(status: string) {
+  const labels: Record<string, string> = { online: a.value.online, draining: a.value.draining, offline: a.value.offline, pending: a.value.pending, disabled: a.value.disabled }
+  return labels[status] || status
+}
+function relayQuota(node: RelayItem) { return node.quotaBytes || node.monthlyQuotaGb * 1024 ** 3 }
+function trafficPercent(node: RelayItem) { return relayQuota(node) > 0 ? Math.min(100, (node.usedBytes || 0) / relayQuota(node) * 100) : 0 }
+function gigabytes(bytes = 0) { return (bytes / 1024 ** 3).toFixed(2) + ' GB' }
+function pointCost(item: PointItem) { return Number(item.cost || 0) }
+function itemDescription(item: PointItem) {
+  if (item.description) return item.description
+  const amount = item.rewardAmount || 1
+  if (item.rewardType === 'bonus_servers') return a.value.serverReward.replace('{count}', String(amount))
+  if (item.rewardType === 'bonus_devices') return a.value.deviceReward.replace('{count}', String(amount))
+  if (item.rewardType === 'premium_relay_days') return a.value.premiumReward.replace('{days}', String(amount))
+  return item.name
+}
+function itemName(item: PointItem) {
+  const defaultNames = ['+1 台服务器（永久）', '+1 台在线设备（永久）', '优质中继自动连接 7 天', '优质中继自动连接 30 天']
+  return locale.value === 'en-US' && defaultNames.includes(item.name) ? itemDescription({ ...item, description: undefined }) : item.name
+}
+function redeemPoints(item: PointItem) {
+  const quantity = Number(quantities[item.id] || 1)
+  if (!Number.isInteger(quantity) || quantity < 1) return
+  void perform(async () => {
+    await accountRequest('/api/account/points/redeem', 'POST', { itemId: item.id, quantity })
+    await Promise.all([loadPoints(), loadAll()])
+    if (sub.value?.plan) emit('updated', sub.value.plan)
+  })
+}
+function ledgerReason(reason: string) { return ({ relay_uptime: a.value.relay_uptime, redeem_server: a.value.redeem_server, redeem_device: a.value.redeem_device, redeem_premium_relay: a.value.redeem_premium_relay, admin_adjust: a.value.admin_adjust } as Record<string, string>)[reason] || reason }
+function saveProfile() { void perform(async () => { await accountRequest('/api/account/profile', 'POST', { name: profileName.value.trim() }); await loadProfile() }) }
+function savePassword() {
+  if (passwordForm.newPassword.length < 12 || passwordForm.newPassword !== passwordForm.confirmPassword) { error.value = a.value.passwordMismatch; return }
+  void perform(async () => {
+    await accountRequest('/api/account/password', 'POST', { currentPassword: passwordForm.currentPassword, newPassword: passwordForm.newPassword })
+    Object.assign(passwordForm, { currentPassword: '', newPassword: '', confirmPassword: '' })
+    await loadProfile()
+  })
+}
+async function sendEmailCode(purpose: string) {
+  if (codeSending.value || (codeCooldowns[purpose] || 0) > Date.now()) return
+  codeSending.value = purpose; error.value = ''; feedback.value = ''
+  try {
+    await accountRequest('/api/account/email/send-code', 'POST', { purpose, email: purpose === 'change_email_old' ? profile.value?.email : emailForm.email.trim() })
+    codeCooldowns[purpose] = Date.now() + 60000
+    feedback.value = a.value.codeSent
+    // 冷却结束后恢复按钮，不保存验证码或密码。
+    window.setTimeout(() => { delete codeCooldowns[purpose] }, 60000)
+  } catch (e) { error.value = (e as Error).message }
+  finally { codeSending.value = '' }
+}
+function saveEmail() {
+  void perform(async () => {
+    const existing = Boolean(profile.value?.email)
+    await accountRequest(existing ? '/api/account/email/change' : '/api/account/email/bind', 'POST', existing ? { newEmail: emailForm.email.trim(), newCode: emailForm.code, ...(emailForm.method === 'password' ? { currentPassword: emailForm.password } : { oldCode: emailForm.oldCode }) } : { email: emailForm.email.trim(), code: emailForm.code })
+    Object.assign(emailForm, { email: '', code: '', oldCode: '', password: '', method: 'code' }); changingEmail.value = false
+    await loadProfile()
+  })
+}
+function bindOAuth(provider: string) { location.assign(`/api/auth/oauth/${provider}/start?intent=bind&next=/console`) }
+function unbindOAuth(provider: string) { void perform(async () => { await accountRequest(`/api/account/oauth/${provider}`, 'DELETE'); await loadProfile() }) }
+async function copySecret(value: string) {
+  try { await navigator.clipboard.writeText(value); feedback.value = a.value.copied }
+  catch { error.value = a.value.failed }
+}
+function consumeOAuthResult() {
+  const url = new URL(window.location.href)
+  const bound = url.searchParams.get('oauth_bound'); const oauthError = url.searchParams.get('oauth_error')
+  if (!bound && !oauthError) return
+  oauthNotice.value = { error: oauthError || '', feedback: oauthError ? '' : `${a.value.oauthSuccess} · ${bound}` }
+  activeSection.value = 'profile'
+  url.searchParams.delete('oauth_bound'); url.searchParams.delete('oauth_error')
+  history.replaceState(history.state, '', url.pathname + url.search + url.hash)
+}
+watch(activeSection, () => { if (props.open) { feedback.value = ''; void loadSection() } })
+watch(() => props.open, async open => {
+  if (open) {
+    consumeOAuthResult()
+    await loadSection()
+  } else {
+    relaySecret.value = null
+    Object.assign(passwordForm, { currentPassword: '', newPassword: '', confirmPassword: '' })
+    emailForm.password = ''; showReset.value = false
+  }
+}, { immediate: true })
 
 watch(() => props.open, (v) => {
   if (v) {
@@ -538,14 +738,14 @@ watch(() => props.open, (v) => {
 <template>
   <Teleport to="body" :disabled="embedded">
     <div v-if="open" class="console-backdrop" :class="{ embedded }" @click.self="emit('close')">
-      <section class="console-shell" :class="{ embedded }" :role="embedded ? undefined : 'dialog'" :aria-modal="embedded ? undefined : true" aria-label="个人控制台">
+      <section class="console-shell" :class="{ embedded }" :role="embedded ? undefined : 'dialog'" :aria-modal="embedded ? undefined : true" :aria-label="messages.nav.console">
         <!-- 左侧悬浮导航卡片（参考图 2 形态） -->
         <aside class="console-sidebar">
           <div class="sidebar-profile">
             <button
               type="button"
               class="sidebar-avatar-btn"
-              :title="uploadingAvatar ? '头像上传中…' : '点击更换头像（支持 PNG/JPG/WebP）'"
+              :title="uploadingAvatar ? a.loading : a.avatar"
               :disabled="uploadingAvatar"
               @click="triggerAvatarSelect"
             >
@@ -557,16 +757,16 @@ watch(() => props.open, (v) => {
               <small>{{ displayEmail }}</small>
               <div class="avatar-actions-inline">
                 <button type="button" class="avatar-link-btn" :disabled="uploadingAvatar" @click="triggerAvatarSelect">
-                  {{ uploadingAvatar ? '上传中…' : '更换头像' }}
+                  {{ uploadingAvatar ? a.loading : a.avatar }}
                 </button>
                 <button v-if="effectiveAvatar" type="button" class="avatar-link-btn muted" :disabled="uploadingAvatar" @click="removeAvatar">
-                  恢复默认
+                  {{ a.clearAvatar }}
                 </button>
               </div>
             </div>
           </div>
 
-          <nav class="sidebar-nav" aria-label="个人控制台导航">
+          <nav class="sidebar-nav" :aria-label="messages.nav.console">
             <button type="button" :class="{ active: activeSection === 'overview' }" @click="activeSection = 'overview'">
               <Icon name="grid" :size="15" />
               <span>{{ t.navOverview }}</span>
@@ -584,6 +784,9 @@ watch(() => props.open, (v) => {
             <button type="button" :class="{ active: activeSection === 'subscription' }" @click="activeSection = 'subscription'">
               <Icon name="credit-card" :size="15" />
               <span>{{ t.navSubscription }}</span>
+            </button>
+            <button v-for="section in (['relays', 'points', 'profile'] as const)" :key="section" type="button" :class="{ active: activeSection === section }" @click="activeSection = section">
+              <Icon :name="section === 'relays' ? 'globe' : section === 'points' ? 'credit-card' : 'user'" :size="15" /><span>{{ a[section] }}</span>
             </button>
           </nav>
 
@@ -607,13 +810,358 @@ watch(() => props.open, (v) => {
 
         <!-- 右侧内容面板 -->
         <div class="console-main">
-          <button v-if="!embedded" type="button" class="console-close" aria-label="关闭" @click="emit('close')">×</button>
+          <button v-if="!embedded" type="button" class="console-close" :aria-label="a.close" @click="emit('close')">×</button>
 
           <div v-if="loading" class="console-loading">{{ t.loading }}</div>
 
           <template v-else>
+            <div v-if="['relays', 'points', 'profile'].includes(activeSection)" class="panel-block account-extra">
+              <header class="panel-head">
+                <h2>
+                  {{ a[activeSection as 'relays' | 'points' | 'profile'] }}
+                </h2>
+                <button class="console-ghost" type="button" :disabled="sectionLoading || actionBusy" @click="loadSection">
+                  {{ a.retry }}
+                </button>
+              </header>
+              <p v-if="sectionLoading" class="panel-empty">
+                {{ a.loading }}
+              </p>
+              <template v-else-if="activeSection === 'relays'">
+                <div class="grouped-card account-stack">
+                  <div class="account-actions">
+                    <span class="quota-pill">
+                      {{ a.quota.replace('{used}', String(relayNodes.length)).replace('{max}', String(maxUserRelays)) }}
+                    </span>
+                    <button class="console-primary" type="button" :disabled="actionBusy || relayNodes.length >= maxUserRelays" @click="openRelayEditor()">
+                      {{ a.addRelay }}
+                    </button>
+                  </div>
+                  <p>
+                    {{ relayRules }}
+                  </p>
+                  <strong class="account-notice">
+                    {{ a.review }}
+                  </strong>
+                </div>
+                <form v-if="relayEditor" class="grouped-card account-form" @submit.prevent="saveRelay">
+                  <h4>
+                    {{ relayEditingId ? a.edit : a.addRelay }}
+                  </h4>
+                  <label>
+                    {{ a.name }}
+                    <input v-model="relayForm.name" maxlength="80" required>
+                  </label>
+                  <label v-if="!relayEditingId">
+                    {{ a.host }}
+                    <input v-model="relayForm.host" maxlength="253">
+                  </label>
+                  <div class="account-grid">
+                    <label>
+                      {{ a.port }}
+                      <input v-model.number="relayForm.port" type="number" min="1024" max="65535" required>
+                    </label>
+                    <label>
+                      {{ a.monthly }}
+                      <input v-model.number="relayForm.monthlyQuotaGb" type="number" min="0" max="1000000" required>
+                    </label>
+                    <label>
+                      {{ a.resetDay }}
+                      <input v-model.number="relayForm.resetDay" type="number" min="1" max="28" required>
+                    </label>
+                  </div>
+                  <label>
+                    {{ a.note }}
+                    <textarea v-model="relayForm.note" maxlength="200" rows="2">
+                    </textarea>
+                  </label>
+                  <div class="account-actions">
+                    <button class="console-primary" :disabled="actionBusy">
+                      {{ a.save }}
+                    </button>
+                    <button type="button" class="console-ghost" :disabled="actionBusy" @click="relayEditor = false">
+                      {{ a.cancel }}
+                    </button>
+                  </div>
+                </form>
+                <div v-if="relayNodes.length" class="grouped-list">
+                  <div v-for="node in relayNodes" :key="node.id" class="grouped-row">
+                    <div class="account-stack account-node-main">
+                      <div class="row-title">
+                        <strong>
+                          {{ node.name }}
+                        </strong>
+                        <span class="row-tag" :class="{ 'row-tag-accent': node.status === 'online', 'row-tag-warn': node.status === 'draining' }">
+                          {{ relayStatus(node.status) }}
+                        </span>
+                        <span class="row-tag">
+                          {{ node.isPremium ? a.premium + ' · ' + (pointsConfig.premiumMultiplier || 2) + 'x' : a.regular }}
+                        </span>
+                      </div>
+                      <small>
+                        {{ node.host || '—' }}:{{ node.port }}
+                      </small>
+                      <label class="account-traffic">
+                        {{ a.traffic }} · {{ gigabytes(node.usedBytes) }} / {{ relayQuota(node) ? gigabytes(relayQuota(node)) : t.unlimited }}
+                        <progress :value="trafficPercent(node)" max="100">
+                        </progress>
+                      </label>
+                      <small>
+                        {{ a.uptime }} {{ formatUptime(node.onlineSeconds) }} · {{ a.earned }} {{ node.totalPointsEarned ?? 0 }}
+                      </small>
+                      <small v-if="node.note">
+                        {{ node.note }}
+                      </small>
+                      <div class="account-actions">
+                        <button type="button" class="console-ghost" :disabled="actionBusy" @click="openRelayEditor(node)">
+                          {{ a.edit }}
+                        </button>
+                        <button type="button" class="console-ghost" :disabled="actionBusy" @click="relayAction(node, 'toggle')">
+                          {{ node.enabled ? a.disable : a.enable }}
+                        </button>
+                        <button type="button" class="console-ghost" :disabled="actionBusy" @click="relayAction(node, 'rotate')">
+                          {{ a.rotate }}
+                        </button>
+                        <button type="button" class="console-ghost account-danger" :disabled="actionBusy" @click="relayAction(node, 'delete')">
+                          {{ a.delete }}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <p v-else class="panel-empty">
+                  {{ a.empty }}
+                </p>
+              </template>
+              <template v-else-if="activeSection === 'points' && pointData">
+                <div class="account-grid account-stats">
+                  <div v-for="stat in [{ label: a.balance, value: pointData.balance }, { label: a.earned, value: pointData.totalEarned }, { label: a.spent, value: pointData.totalSpent }, { label: a.bonusServers, value: '+' + pointData.bonusServers }, { label: a.bonusDevices, value: '+' + pointData.bonusDevices }]" :key="stat.label" class="grouped-card">
+                    <small>
+                      {{ stat.label }}
+                    </small>
+                    <strong>
+                      {{ stat.value }}
+                    </strong>
+                  </div>
+                </div>
+                <div class="grouped-card account-stack">
+                  <strong>
+                    {{ a.premiumAccess }}
+                  </strong>
+                  <span>
+                    {{ !pointData.premiumRelayExpiresAt ? a.inactive : premiumDays > 0 ? formatDate(pointData.premiumRelayExpiresAt) + ' · ' + a.remaining.replace('{days}', String(premiumDays)) : a.expired + ' · ' + formatDate(pointData.premiumRelayExpiresAt) }}
+                  </span>
+                </div>
+                <div class="account-grid">
+                  <form v-for="item in pointData.items || []" :key="item.id" class="grouped-card account-form" @submit.prevent="redeemPoints(item)">
+                    <strong>
+                      {{ itemName(item) }}
+                    </strong>
+                    <p>
+                      {{ itemDescription(item) }}
+                    </p>
+                    <span>
+                      {{ pointCost(item) }} {{ a.pointUnit }}
+                    </span>
+                    <label>
+                      {{ a.quantity }}
+                      <input v-model.number="quantities[item.id]" type="number" min="1" max="1000" placeholder="1">
+                    </label>
+                    <button class="console-primary" :disabled="actionBusy || pointCost(item) * (quantities[item.id] || 1) > pointData.balance">
+                      {{ a.redeem }} · {{ pointCost(item) * (quantities[item.id] || 1) }}
+                    </button>
+                  </form>
+                </div>
+                <h4>
+                  {{ a.ledger }}
+                </h4>
+                <div v-if="pointData.ledger?.length" class="grouped-list">
+                  <div v-for="(entry, index) in pointData.ledger" :key="entry.id || index" class="grouped-row">
+                    <div class="account-stack">
+                      <strong>
+                        {{ ledgerReason(entry.reason) }}
+                      </strong>
+                      <small>
+                        {{ formatDate(entry.at) }}
+                      </small>
+                      <small>
+                        {{ a.afterBalance }} {{ entry.balance }}
+                        <template v-if="entry.note">
+                          · {{ entry.note }}
+                        </template>
+                      </small>
+                    </div>
+                    <strong :class="entry.delta >= 0 ? 'account-positive' : 'account-negative'">
+                      {{ entry.delta >= 0 ? '+' : '' }}{{ entry.delta }}
+                    </strong>
+                  </div>
+                </div>
+                <p v-else class="panel-empty">
+                  {{ a.empty }}
+                </p>
+              </template>
+              <template v-else-if="activeSection === 'profile' && profile">
+                <form class="grouped-card account-form" @submit.prevent="saveProfile">
+                  <h4>
+                    {{ a.basic }}
+                  </h4>
+                  <div class="account-actions">
+                    <PlanAvatar :avatar="effectiveAvatar" :name="displayName" :plan="effectivePlan" :size="48"/>
+                    <button class="console-ghost" type="button" :disabled="uploadingAvatar" @click="triggerAvatarSelect">
+                      {{ a.avatar }}
+                    </button>
+                    <button v-if="effectiveAvatar" class="console-ghost" type="button" :disabled="uploadingAvatar" @click="removeAvatar">
+                      {{ a.clearAvatar }}
+                    </button>
+                  </div>
+                  <label>
+                    {{ a.displayName }}
+                    <input v-model="profileName" maxlength="80" autocomplete="name" required>
+                  </label>
+                  <div>
+                    <button class="console-primary" :disabled="actionBusy">
+                      {{ a.save }}
+                    </button>
+                  </div>
+                </form>
+                <form class="grouped-card account-form" @submit.prevent="savePassword">
+                  <h4>
+                    {{ a.password }}
+                  </h4>
+                  <p v-if="!profile.hasPassword">
+                    {{ a.noPassword }}
+                  </p>
+                  <label v-if="profile.hasPassword">
+                    {{ a.currentPassword }}
+                    <input v-model="passwordForm.currentPassword" type="password" autocomplete="current-password" required>
+                  </label>
+                  <label>
+                    {{ a.newPassword }}
+                    <input v-model="passwordForm.newPassword" type="password" minlength="12" autocomplete="new-password" required>
+                  </label>
+                  <label>
+                    {{ a.confirmPassword }}
+                    <input v-model="passwordForm.confirmPassword" type="password" minlength="12" autocomplete="new-password" required>
+                  </label>
+                  <div>
+                    <button class="console-primary" :disabled="actionBusy">
+                      {{ a.save }}
+                    </button>
+                  </div>
+                </form>
+                <div class="grouped-card account-stack">
+                  <h4>
+                    {{ a.email }}
+                  </h4>
+                  <p v-if="!profile.smtpConfigured" class="account-notice">
+                    {{ a.smtp }}
+                  </p>
+                  <div v-if="profile.email" class="account-actions">
+                    <span>
+                      {{ profile.email }}
+                    </span>
+                    <button type="button" class="console-ghost" :disabled="!profile.smtpConfigured || actionBusy" @click="changingEmail = !changingEmail">
+                      {{ changingEmail ? a.cancel : a.changeEmail }}
+                    </button>
+                  </div>
+                  <form v-if="!profile.email || changingEmail" class="account-form" @submit.prevent="saveEmail">
+                    <template v-if="profile.email">
+                      <label>
+                        {{ a.verifyBy }}
+                        <select v-model="emailForm.method">
+                          <option value="code">
+                            {{ a.oldEmailCode }}
+                          </option>
+                          <option v-if="profile.hasPassword" value="password">
+                            {{ a.currentPassword }}
+                          </option>
+                        </select>
+                      </label>
+                      <label v-if="emailForm.method === 'password'">
+                        {{ a.currentPassword }}
+                        <input v-model="emailForm.password" type="password" autocomplete="current-password" required>
+                      </label>
+                      <label v-else>
+                        {{ a.oldEmailCode }}
+                        <div class="account-code">
+                          <input v-model="emailForm.oldCode" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required>
+                          <button type="button" class="console-ghost" :disabled="!profile.smtpConfigured || !!codeSending || !!codeCooldowns.change_email_old" @click="sendEmailCode('change_email_old')">
+                            {{ a.sendCode }}
+                          </button>
+                        </div>
+                      </label>
+                    </template>
+                    <label>
+                      {{ a.newEmail }}
+                      <input v-model="emailForm.email" type="email" autocomplete="email" required :disabled="!profile.smtpConfigured">
+                    </label>
+                    <label>
+                      {{ a.code }}
+                      <div class="account-code">
+                        <input v-model="emailForm.code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required :disabled="!profile.smtpConfigured">
+                        <button type="button" class="console-ghost" :disabled="!profile.smtpConfigured || !emailForm.email || !!codeSending || !!codeCooldowns[profile.email ? 'change_email_new' : 'bind_email']" @click="sendEmailCode(profile.email ? 'change_email_new' : 'bind_email')">
+                          {{ a.sendCode }}
+                        </button>
+                      </div>
+                    </label>
+                    <div>
+                      <button class="console-primary" :disabled="actionBusy || !profile.smtpConfigured">
+                        {{ profile.email ? a.changeEmail : a.bindEmail }}
+                      </button>
+                    </div>
+                  </form>
+                </div>
+                <div class="grouped-card account-stack">
+                  <div class="account-actions">
+                    <h4>
+                      {{ a.resetPassword }}
+                    </h4>
+                    <button type="button" class="console-ghost" :disabled="!profile.email || !profile.smtpConfigured || actionBusy" @click="showReset = !showReset">
+                      {{ showReset ? a.cancel : a.resetPassword }}
+                    </button>
+                  </div>
+                  <small v-if="!profile.email">
+                    {{ a.bindFirst }}
+                  </small>
+                  <p v-else-if="!profile.smtpConfigured" class="account-notice">
+                    {{ a.smtp }}
+                  </p>
+                </div>
+                <h4>
+                  {{ a.oauth }}
+                </h4>
+                <div class="grouped-list">
+                  <div v-for="provider in providerCards" :key="provider.provider" class="grouped-row">
+                    <div class="row-left">
+                      <img v-if="provider.binding?.avatar" :src="provider.binding.avatar" class="account-provider-avatar" alt="">
+                      <span v-else class="account-provider-icon" aria-hidden="true">
+                        {{ provider.provider === 'github' ? '◉' : provider.provider === 'google' ? 'G' : 'N' }}
+                      </span>
+                      <div class="account-stack">
+                        <strong>
+                          {{ provider.label }}
+                        </strong>
+                        <small>
+                          {{ provider.binding ? a.bound + ' · ' + (provider.binding.nickname || '') : provider.enabled ? a.unbound : a.notEnabled }}
+                        </small>
+                        <small v-if="provider.binding?.tierName || provider.binding?.trustLevel !== undefined">
+                          {{ a.rank }} {{ provider.binding.tierName || provider.binding.trustLevel }}
+                        </small>
+                        <small v-if="provider.binding?.boundAt">
+                          {{ a.boundAt }} {{ formatDate(provider.binding.boundAt) }}
+                        </small>
+                      </div>
+                    </div>
+                    <button class="console-ghost" type="button" :disabled="actionBusy || (!provider.binding && !provider.enabled)" @click="provider.binding ? unbindOAuth(provider.provider) : bindOAuth(provider.provider)">
+                      {{ provider.binding ? a.unbind : a.bind }}
+                    </button>
+                  </div>
+                </div>
+              </template>
+            </div>
+
             <!-- 设备页（重点参考图 2） -->
-            <div v-if="activeSection === 'devices'" class="panel-block">
+            <div v-else-if="activeSection === 'devices'" class="panel-block">
               <header class="panel-head">
                 <div>
                   <h2>{{ t.devicesTitle }}</h2>
@@ -828,11 +1376,20 @@ watch(() => props.open, (v) => {
             </div>
           </template>
 
+          <div v-if="relaySecret" class="account-secret-backdrop" @click.self="relaySecret = null">
+            <section class="grouped-card account-secret account-stack" role="dialog" aria-modal="true" :aria-label="a.secret" tabindex="-1" @keydown.esc="relaySecret = null">
+              <div class="account-actions"><strong>{{ a.secret }}</strong><button type="button" class="console-ghost" @click="relaySecret = null">{{ a.close }}</button></div>
+              <div v-if="relaySecret.token" class="account-stack"><small>{{ a.token }}</small><code>{{ relaySecret.token }}</code><button type="button" class="console-ghost" @click="copySecret(relaySecret.token)">{{ a.copy }}</button></div>
+              <div class="account-stack"><small>{{ a.command }}</small><code>{{ relaySecret.installCommand }}</code><button type="button" class="console-ghost" @click="copySecret(relaySecret.installCommand)">{{ a.copy }}</button></div>
+              <p v-if="feedback" class="console-ok" role="status">{{ feedback }}</p><p v-if="error" class="console-error" role="alert">{{ error }}</p>
+            </section>
+          </div>
           <p v-if="error" class="console-error" role="alert">{{ error }}</p>
           <p v-if="feedback" class="console-ok">{{ feedback }}</p>
         </div>
       </section>
     </div>
+    <CloudAuthModal :open="showReset" initial-mode="reset" :initial-email="profile?.email" :smtp-configured="profile?.smtpConfigured" :registration-enabled="true" @close="showReset = false" @success="showReset = false; loadSection()" />
   </Teleport>
 </template>
 
@@ -1509,4 +2066,38 @@ watch(() => props.open, (v) => {
     align-items: flex-start;
   }
 }
+
+/* 新增分组沿用控制台配色变量，随主题同步。 */
+.account-extra { color: var(--text, #e8ecf8); }
+.account-stack, .account-form { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.account-extra .grouped-card, .account-secret { background: var(--card, rgba(255,255,255,.035)); border-color: var(--border, rgba(255,255,255,.1)); color: inherit; }
+.account-extra h4, .account-extra p { margin: 0; }
+.account-extra p, .account-extra small { line-height: 1.6; color: var(--muted, #94a3b8); overflow-wrap: anywhere; }
+.account-extra .row-title strong { color: inherit; }
+.account-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.account-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.account-form label { display: flex; flex-direction: column; gap: 7px; font-size: 12px; min-width: 0; }
+.account-form input, .account-form select, .account-form textarea { box-sizing: border-box; width: 100%; min-width: 0; border: 1px solid var(--border, #334155); background: var(--bg-soft, #151e30); color: var(--text, #e8ecf8); padding: 10px 12px; border-radius: 10px; font: inherit; }
+.account-form select option { background: var(--bg-soft, #151e30); }
+.account-form input:focus-visible, .account-form textarea:focus-visible, .account-form select:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2px; }
+.account-extra .console-ghost, .account-secret .console-ghost { color: var(--text, #d6dff2); border-color: var(--border, #334155); }
+.account-extra .row-tag { color: var(--text, #b7c3dd); background: var(--bg-soft, rgba(255,255,255,.08)); }
+.account-extra .quota-pill { color: var(--text, #cbd5e1); }
+.account-extra .console-primary:disabled, .account-extra .console-ghost:disabled { opacity: .5; cursor: not-allowed; }
+.account-notice { border-left: 3px solid #f59e0b; padding: 8px 12px; background: rgba(245,158,11,.1); font-size: 13px; line-height: 1.6; }
+.account-traffic { display: grid; gap: 5px; font-size: 12px; }
+.account-traffic progress { width: 100%; height: 6px; accent-color: #60a5fa; }
+.account-node-main { width: 100%; }
+.account-stats strong { display: block; margin-top: 10px; font-size: 24px; }
+.account-positive { color: #16a34a; }
+.account-negative, .account-extra .account-danger { color: #ef4444; }
+.account-code { display: flex; gap: 8px; }
+.account-code input { flex: 1; }
+.account-code button { flex-shrink: 0; }
+.account-provider-avatar, .account-provider-icon { width: 32px; height: 32px; border-radius: 50%; object-fit: cover; }
+.account-provider-icon { display: grid; place-items: center; background: var(--bg-soft, #1e293b); font-weight: 700; }
+.account-secret-backdrop { position: fixed; inset: 0; z-index: 2200; display: grid; place-items: center; padding: 20px; background: rgba(8,12,22,.7); backdrop-filter: blur(10px); }
+.account-secret { width: min(540px, 100%); max-height: 80vh; overflow: auto; box-sizing: border-box; color: var(--text, #e8ecf8); background: var(--bg-soft, #111827); }
+.account-secret code { white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px; border-radius: 8px; background: var(--card, #1e293b); user-select: all; }
+@media (max-width: 640px) { .account-grid { grid-template-columns: 1fr; } .account-code { flex-wrap: wrap; } .account-extra .grouped-row { flex-wrap: wrap; gap: 12px; } }
 </style>

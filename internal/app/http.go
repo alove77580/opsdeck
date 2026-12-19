@@ -38,6 +38,8 @@ type attempt struct {
 	Since time.Time
 }
 type App struct {
+	points *pointsState // 积分规则与账本状态
+
 	distribution *distributionState            // GitHub 发布目录与加速线路缓存
 	relay        *relayState                   // 官方多中继池注册与发现状态
 	routeTableMu sync.Mutex                    // 保护本实例接口能力映射
@@ -89,6 +91,10 @@ func New(dir, webDir string) (*App, error) {
 		return nil, err
 	}
 	if err = a.initCollaboration(); err != nil {
+		_ = a.collab.close()
+		return nil, err
+	}
+	if err = a.recoverPointsTransaction(); err != nil {
 		_ = a.collab.close()
 		return nil, err
 	}
@@ -248,6 +254,7 @@ func (a *App) newHandler() http.Handler {
 	a.registerDatabase(m)
 	a.registerCollaboration(m)
 	a.registerCommercial(m)
+	a.registerOAuthAndProfile(m)
 	rt("GET /api/my-notifications", "", a.listMyNotifications)
 	rt("POST /api/my-notifications", "", a.updateMyNotifications)
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
@@ -257,6 +264,14 @@ func (a *App) newHandler() http.Handler {
 	m.HandleFunc("GET /api/admin/commercial/distribution", a.adminDistributionHTTP)
 	m.HandleFunc("POST /api/admin/commercial/distribution", a.adminDistributionHTTP)
 	m.HandleFunc("POST /api/admin/commercial/distribution/refresh", a.adminDistributionRefreshHTTP)
+	m.HandleFunc("GET /api/account/relays", a.accountRelaysHTTP)
+	m.HandleFunc("POST /api/account/relays", a.accountRelaysHTTP)
+	m.HandleFunc("PATCH /api/account/relays/{id}", a.accountRelayItemHTTP)
+	m.HandleFunc("DELETE /api/account/relays/{id}", a.accountRelayItemHTTP)
+	m.HandleFunc("GET /api/account/points", a.accountPointsHTTP)
+	m.HandleFunc("POST /api/account/points/redeem", a.accountPointsRedeemHTTP)
+	m.HandleFunc("GET /api/admin/commercial/points-config", a.adminPointsConfigHTTP)
+	m.HandleFunc("POST /api/admin/commercial/points-config", a.adminPointsConfigHTTP)
 	m.HandleFunc("GET /api/relay/nodes", a.relayNodesPublicHTTP)
 	m.HandleFunc("POST /api/relay/heartbeat", a.relayHeartbeatHTTP)
 	m.HandleFunc("GET /api/admin/commercial/relays", a.adminRelaysHTTP)

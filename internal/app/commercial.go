@@ -125,6 +125,7 @@ func planRank(plan string) int {
 func defaultSubscriptionFor(u User, now time.Time) UserSubscription {
 	spec, _ := planSpecFor("free")
 	return UserSubscription{
+		BaseMaxServers: spec.MaxServers, BaseMaxDevices: spec.MaxDevices,
 		UserID:         u.ID,
 		Email:          u.Email,
 		Plan:           spec.Code,
@@ -140,6 +141,9 @@ func defaultSubscriptionFor(u User, now time.Time) UserSubscription {
 
 // LicensePayload 是签发给桌面端或企业离线环境的授权载荷。
 type LicensePayload struct {
+	BonusServers int `json:"bonusServers,omitempty"` // 已包含在服务器额度中的永久加成，合并时去重
+	BonusDevices int `json:"bonusDevices,omitempty"` // 已包含在设备额度中的永久加成，合并时去重
+
 	ID           string   `json:"id"`
 	Subject      string   `json:"subject"`
 	UserID       string   `json:"userId,omitempty"`
@@ -946,10 +950,13 @@ func (a *App) effectiveSubscriptionLocked(u User, now time.Time) UserSubscriptio
 					sub.Entitlements = spec.Entitlements
 				}
 			}
+			applyBonusQuota(&sub)
 			return sub
 		}
 	}
-	return defaultSubscriptionFor(u, now)
+	sub := defaultSubscriptionFor(u, now)
+	applyBonusQuota(&sub)
+	return sub
 }
 
 func (a *App) accountSubscriptionHTTP(w http.ResponseWriter, r *http.Request) {
@@ -973,6 +980,7 @@ func (a *App) accountSubscriptionHTTP(w http.ResponseWriter, r *http.Request) {
 		exp = *sub.ExpiresAt
 	}
 	payload := LicensePayload{
+		BonusServers: sub.BonusServers, BonusDevices: sub.BonusDevices,
 		ID:           "sub-" + u.ID,
 		Subject:      userDisplay(u),
 		UserID:       u.ID,
@@ -1039,7 +1047,7 @@ func (a *App) accountRedeemHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "该兑换码已被核销使用")
 		return
 	}
-	spec, okSpec := planSpecFor(rc.Plan)
+	spec, okSpec := a.effectivePlanSpecLocked(rc.Plan)
 	if !okSpec || rc.DurationDays <= 0 {
 		fail(w, 400, "兑换码配置无效")
 		return
@@ -1066,6 +1074,7 @@ func (a *App) accountRedeemHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	newExp := baseTime.Add(time.Duration(rc.DurationDays) * 24 * time.Hour)
 	nextSub := UserSubscription{
+		BonusServers: current.BonusServers, BonusDevices: current.BonusDevices, PremiumRelayExpiresAt: current.PremiumRelayExpiresAt, PointsBalance: current.PointsBalance,
 		UserID:          u.ID,
 		Email:           u.Email,
 		Plan:            targetPlan,
@@ -1098,7 +1107,7 @@ func (a *App) accountRedeemHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{
 		"ok":           true,
-		"subscription": nextSub,
+		"subscription": a.effectiveSubscriptionLocked(u, now),
 		"redeemCode":   a.store.state.RedeemCodes[idx],
 	})
 }
@@ -1159,6 +1168,13 @@ func (a *App) adminCommercialOverviewHTTP(w http.ResponseWriter, r *http.Request
 }
 
 type commercialUserRow struct {
+	BonusServers          int        `json:"bonusServers"`
+	BonusDevices          int        `json:"bonusDevices"`
+	BaseMaxServers        int        `json:"baseMaxServers"`
+	BaseMaxDevices        int        `json:"baseMaxDevices"`
+	PremiumRelayExpiresAt *time.Time `json:"premiumRelayExpiresAt,omitempty"`
+	PointsBalance         int64      `json:"pointsBalance"`
+
 	ID             string     `json:"id"`
 	Username       string     `json:"username"`
 	Name           string     `json:"name,omitempty"`
@@ -1183,6 +1199,7 @@ func (a *App) adminCommercialUsersHTTP(w http.ResponseWriter, r *http.Request) {
 	for _, u := range a.store.state.Users {
 		sub := a.effectiveSubscriptionLocked(u, now)
 		rows = append(rows, commercialUserRow{
+			BonusServers: sub.BonusServers, BonusDevices: sub.BonusDevices, BaseMaxServers: sub.BaseMaxServers, BaseMaxDevices: sub.BaseMaxDevices, PremiumRelayExpiresAt: sub.PremiumRelayExpiresAt, PointsBalance: sub.PointsBalance,
 			ID:             u.ID,
 			Username:       u.Username,
 			Name:           u.Name,
@@ -1208,6 +1225,7 @@ func (a *App) adminCommercialUpdateUserHTTP(w http.ResponseWriter, r *http.Reque
 	}
 	targetID := r.PathValue("id")
 	var in struct {
+		pointsUserAdjustment
 		Plan           *string `json:"plan"`
 		ExpiresAt      *string `json:"expiresAt"` // RFC3339 或 YYYY-MM-DD，空字符串表示清空到期时间
 		AIQuotaMonthly *int    `json:"aiQuotaMonthly"`
@@ -1222,6 +1240,9 @@ func (a *App) adminCommercialUpdateUserHTTP(w http.ResponseWriter, r *http.Reque
 	}
 
 	now := a.now()
+	ps := a.pointsState()
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
 	a.store.mu.Lock()
 	idx := -1
 	for i, u := range a.store.state.Users {
@@ -1240,10 +1261,10 @@ func (a *App) adminCommercialUpdateUserHTTP(w http.ResponseWriter, r *http.Reque
 		a.store.state.Subscriptions = map[string]UserSubscription{}
 	}
 	prevSub, hadPrevSub := a.store.state.Subscriptions[targetID]
-	sub := a.effectiveSubscriptionLocked(prevUser, now)
+	sub := baseSubscription(a.effectiveSubscriptionLocked(prevUser, now))
 
 	if in.Plan != nil {
-		spec, okSpec := planSpecFor(strings.TrimSpace(*in.Plan))
+		spec, okSpec := a.effectivePlanSpecLocked(strings.TrimSpace(*in.Plan))
 		if !okSpec {
 			a.store.mu.Unlock()
 			fail(w, 400, "无效的套餐类型")
@@ -1280,6 +1301,12 @@ func (a *App) adminCommercialUpdateUserHTTP(w http.ResponseWriter, r *http.Reque
 		}
 		sub.AIQuotaMonthly = *in.AIQuotaMonthly
 	}
+	entry, err := applyAdminPointsAdjustment(&sub, in.pointsUserAdjustment, now)
+	if err != nil {
+		a.store.mu.Unlock()
+		fail(w, 400, err.Error())
+		return
+	}
 	kicked := false
 	if in.Disabled != nil {
 		a.store.state.Users[idx].Disabled = *in.Disabled
@@ -1287,8 +1314,7 @@ func (a *App) adminCommercialUpdateUserHTTP(w http.ResponseWriter, r *http.Reque
 		kicked = *in.Disabled
 	}
 	sub.UpdatedAt = now
-	a.store.state.Subscriptions[targetID] = sub
-	if err := a.store.saveLocked(); err != nil {
+	if err := a.savePointsSubscriptionLocked(ps, sub, entry, pointsTransaction{BeforeDisabled: &prevUser.Disabled}); err != nil {
 		a.store.state.Users[idx] = prevUser
 		if hadPrevSub {
 			a.store.state.Subscriptions[targetID] = prevSub
@@ -1316,7 +1342,9 @@ func (a *App) adminCommercialUpdateUserHTTP(w http.ResponseWriter, r *http.Reque
 		a.revokeUserSessions(targetID, "管理员禁用账号")
 	}
 
+	applyBonusQuota(&sub)
 	writeJSON(w, 200, commercialUserRow{
+		BonusServers: sub.BonusServers, BonusDevices: sub.BonusDevices, BaseMaxServers: sub.BaseMaxServers, BaseMaxDevices: sub.BaseMaxDevices, PremiumRelayExpiresAt: sub.PremiumRelayExpiresAt, PointsBalance: sub.PointsBalance,
 		ID:             updatedUser.ID,
 		Username:       updatedUser.Username,
 		Name:           updatedUser.Name,

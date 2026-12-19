@@ -64,7 +64,7 @@ func (a *App) shouldEnforceEntitlementLocked(userID string) bool {
 
 // effectiveEntitlementsLocked 汇总当前账号实际生效的套餐、权益清单与配额（云端订阅与已激活离线/客户端令牌取有效高阶）。
 func (a *App) effectiveEntitlementsLocked(u User, now time.Time) UserSubscription {
-	sub := a.effectiveSubscriptionLocked(u, now)
+	sub := baseSubscription(a.effectiveSubscriptionLocked(u, now))
 	if a.store != nil && a.store.state.InstalledLicense != nil && strings.TrimSpace(a.store.state.InstalledLicense.Token) != "" {
 		lic := a.evaluateInstalledLicenseLocked(now)
 		if lic.Active {
@@ -77,6 +77,13 @@ func (a *App) effectiveEntitlementsLocked(u User, now time.Time) UserSubscriptio
 				}
 				sub.MaxServers = lic.MaxServers
 				sub.MaxDevices = lic.MaxDevices
+				// 云端令牌已经包含同一份永久配额，合并本地权益时只叠加未包含的部分。
+				if sub.MaxServers > 0 && lic.BonusServers > 0 {
+					sub.MaxServers -= min(lic.BonusServers, sub.BonusServers, sub.MaxServers-1)
+				}
+				if sub.MaxDevices > 0 && lic.BonusDevices > 0 {
+					sub.MaxDevices -= min(lic.BonusDevices, sub.BonusDevices, sub.MaxDevices-1)
+				}
 				if spec, ok := a.effectivePlanSpecLocked(lic.Plan); ok && sub.AIQuotaMonthly == 0 && lic.Plan != "enterprise" {
 					sub.AIQuotaMonthly = spec.AIQuotaMonthly
 				}
@@ -95,6 +102,7 @@ func (a *App) effectiveEntitlementsLocked(u User, now time.Time) UserSubscriptio
 			sub.Entitlements = freeSpec.Entitlements
 		}
 	}
+	applyBonusQuota(&sub)
 	return sub
 }
 
@@ -200,7 +208,7 @@ func (a *App) consumeAIQuota(w http.ResponseWriter, u User) bool {
 	}
 	rec, exists := a.store.state.Subscriptions[u.ID]
 	if !exists {
-		rec = eff
+		rec = baseSubscription(eff)
 	}
 	if rec.AIUsageMonth != monthKey {
 		rec.AIUsageMonth = monthKey
