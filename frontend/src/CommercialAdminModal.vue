@@ -33,6 +33,125 @@ const error = ref('')
 const feedback = ref('')
 
 const overview = ref<any>(null)
+interface DauPoint {
+  date: string
+  dau: number
+  web: number
+  desktop: number
+}
+interface DauReport {
+  days: number
+  timezone: string
+  summary: {
+    today: number
+    yesterday: number
+    avg7: number
+    avg30: number
+    peak: number
+    peakDate: string
+    totalUnique: number
+    todayDesktop: number
+    todayWeb: number
+  }
+  series: DauPoint[]
+}
+type DauMetric = 'dau' | 'desktop' | 'web'
+const dauDays = ref<7 | 30 | 90>(30)
+const dauReport = ref<DauReport | null>(null)
+const dauLoading = ref(false)
+const dauError = ref('')
+const dauHover = ref<number | null>(null)
+const dauChartElement = ref<HTMLElement | null>(null)
+const dauChartWidth = ref(760)
+const dauGradientId = `adm-dau-${Math.random().toString(36).slice(2)}`
+const dauMetrics: { key: DauMetric; label: string }[] = [
+  { key: 'dau', label: '总日活（DAU）' },
+  { key: 'desktop', label: '桌面端' },
+  { key: 'web', label: 'Web 端' },
+]
+const dauVisible = reactive<Record<DauMetric, boolean>>({ dau: true, desktop: true, web: true })
+let dauRequestVersion = 0
+const dauSeries = computed(() => dauReport.value?.series || [])
+const dauSummary = computed(() => dauReport.value?.summary)
+const dauDelta = computed(() => (dauSummary.value?.today || 0) - (dauSummary.value?.yesterday || 0))
+const dauEmpty = computed(() => !dauSeries.value.some(point => point.dau || point.desktop || point.web))
+const dauScale = computed(() => {
+  const maximum = Math.max(0, ...dauSeries.value.flatMap(point => dauMetrics.map(metric => dauVisible[metric.key] ? point[metric.key] : 0)))
+  const rawStep = Math.max(1, maximum / 4)
+  const magnitude = 10 ** Math.floor(Math.log10(rawStep))
+  const step = ([1, 2, 5, 10].find(value => value * magnitude >= rawStep) || 10) * magnitude
+  return { maximum: step * 4, step }
+})
+const dauTicks = computed(() => Array.from({ length: 5 }, (_, index) => index * dauScale.value.step))
+const dauActivePoint = computed(() => dauHover.value === null ? null : dauSeries.value[dauHover.value] || null)
+const dauDateLabels = computed(() => {
+  const count = dauSeries.value.length
+  const limit = dauChartWidth.value < 480 ? 3 : dauDays.value === 7 ? 7 : 6
+  const step = Math.max(1, Math.ceil((count - 1) / (limit - 1)))
+  return dauSeries.value.map((point, index) => ({ ...point, index })).filter(point => point.index % step === 0 && point.index < count - Math.ceil(step / 2) || point.index === count - 1)
+})
+const dauTooltipStyle = computed(() => {
+  const position = dauX(dauHover.value ?? 0) / dauChartWidth.value * 100
+  return { left: `${position}%`, transform: position > 65 ? 'translateX(calc(-100% - 12px))' : position < 30 ? 'translateX(12px)' : 'translateX(-50%)' }
+})
+
+function dauX(index: number) {
+  return 40 + (dauSeries.value.length < 2 ? 0.5 : index / (dauSeries.value.length - 1)) * (dauChartWidth.value - 56)
+}
+function dauY(value: number) {
+  return 212 - value / dauScale.value.maximum * 188
+}
+// 使用水平控制点连接相邻数据，保证平滑曲线不越过两端数值范围。
+function dauPath(metric: DauMetric) {
+  return dauSeries.value.map((point, index) => {
+    const x = dauX(index)
+    const y = dauY(point[metric])
+    if (!index) return `M ${x} ${y}`
+    const previous = dauSeries.value[index - 1]!
+    const middle = (dauX(index - 1) + x) / 2
+    return `C ${middle} ${dauY(previous[metric])}, ${middle} ${y}, ${x} ${y}`
+  }).join(' ')
+}
+const dauArea = computed(() => dauSeries.value.length ? `${dauPath('dau')} L ${dauX(dauSeries.value.length - 1)} 212 L ${dauX(0)} 212 Z` : '')
+
+function moveDauPointer(event: PointerEvent) {
+  const bounds = event.currentTarget instanceof SVGSVGElement ? event.currentTarget.getBoundingClientRect() : null
+  if (!bounds || !dauSeries.value.length) return
+  const x = (event.clientX - bounds.left) / bounds.width * dauChartWidth.value
+  dauHover.value = Math.max(0, Math.min(dauSeries.value.length - 1, Math.round((x - 40) / (dauChartWidth.value - 56) * (dauSeries.value.length - 1))))
+}
+function moveDauKeyboard(event: KeyboardEvent) {
+  if (event.key === 'Escape') { dauHover.value = null; return }
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key) || !dauSeries.value.length) return
+  event.preventDefault()
+  const last = dauSeries.value.length - 1
+  dauHover.value = event.key === 'Home' ? 0 : event.key === 'End' ? last : Math.max(0, Math.min(last, (dauHover.value ?? -1) + (event.key === 'ArrowLeft' ? -1 : 1)))
+}
+watch(dauChartElement, (element, _previous, cleanup) => {
+  if (!element) return
+  const observer = new ResizeObserver(([entry]) => {
+    if (entry) dauChartWidth.value = Math.max(240, entry.contentRect.width)
+  })
+  observer.observe(element)
+  cleanup(() => observer.disconnect())
+})
+
+async function loadDau(days = dauDays.value) {
+  const version = ++dauRequestVersion
+  dauDays.value = days
+  dauLoading.value = true
+  dauError.value = ''
+  dauHover.value = null
+  dauReport.value = null
+  try {
+    const report: DauReport = await request(`/api/admin/commercial/dau?days=${days}`)
+    if (version === dauRequestVersion) dauReport.value = report
+  } catch (e) {
+    if (version === dauRequestVersion) dauError.value = (e as Error).message || '日活数据加载失败'
+  } finally {
+    if (version === dauRequestVersion) dauLoading.value = false
+  }
+}
 const pricingPlans = ref<any[]>([])
 const epayForm = reactive({
   enabled: false,
@@ -217,7 +336,10 @@ async function loadTab(nextTab = tab.value) {
   error.value = ''
   try {
     if (nextTab === 'overview') {
-      overview.value = await request('/api/admin/commercial/overview')
+      await Promise.all([
+        request('/api/admin/commercial/overview').then(data => { overview.value = data }),
+        loadDau(),
+      ])
     } else if (nextTab === 'pricing') {
       const data = await request('/api/admin/commercial/pricing')
       pricingPlans.value = (data.plans || []).map((p: any) => ({
@@ -779,6 +901,59 @@ watch(() => props.open, (v) => {
               </button>
             </div>
             <div v-else class="adm-empty">{{ busy ? '正在加载运营概览…' : '暂无概览数据' }}</div>
+
+            <section class="adm-card dau-card" aria-label="软件日活趋势" :aria-busy="dauLoading">
+              <header class="dau-header">
+                <div><h3>软件日活（DAU）趋势</h3><p>观察软件使用趋势，了解每日活跃用户变化</p></div>
+                <div class="dau-controls">
+                  <span class="dau-timezone">{{ !dauReport?.timezone || dauReport.timezone === 'Asia/Shanghai' ? '北京时间' : dauReport.timezone }}</span>
+                  <div class="dau-segments" role="group" aria-label="日活统计周期">
+                    <button v-for="days in ([7, 30, 90] as const)" :key="days" type="button" :aria-pressed="dauDays === days" :class="{ active: dauDays === days }" @click="loadDau(days)">近 {{ days }} 天</button>
+                  </div>
+                </div>
+              </header>
+              <div v-if="dauLoading" class="dau-state" role="status"><span class="dau-loader" />正在加载近 {{ dauDays }} 天的日活趋势…</div>
+              <div v-else-if="dauError" class="dau-state" role="alert"><span>{{ dauError }}</span><button type="button" class="adm-btn-ghost sm" @click="loadDau()">重新加载</button></div>
+              <template v-else-if="dauSummary">
+                <div class="dau-stats">
+                  <div class="dau-stat"><span>今日日活</span><strong>{{ dauSummary.today }}</strong><small :class="{ 'dau-up': dauDelta > 0, 'dau-down': dauDelta < 0 }">{{ dauDelta > 0 ? '↑' : dauDelta < 0 ? '↓' : '—' }} 较昨日{{ dauDelta ? ` ${Math.abs(dauDelta)} 人` : '持平' }}</small><small>桌面 {{ dauSummary.todayDesktop }} · Web {{ dauSummary.todayWeb }}</small></div>
+                  <div class="dau-stat"><span>昨日日活</span><strong>{{ dauSummary.yesterday }}</strong><small>昨日活跃去重用户</small></div>
+                  <div class="dau-stat"><span>近 7 日均值</span><strong>{{ dauSummary.avg7.toFixed(1) }}</strong><small>每日平均活跃用户</small></div>
+                  <div class="dau-stat"><span>周期去重用户 / 峰值</span><strong>{{ dauSummary.totalUnique }}</strong><small>峰值 {{ dauSummary.peak }} 人</small><small>{{ dauSummary.peakDate || '暂无峰值日期' }}</small></div>
+                </div>
+                <div class="dau-legend" role="group" aria-label="选择显示的日活曲线">
+                  <button v-for="metric in dauMetrics" :key="metric.key" type="button" :class="['dau-legend-item', `dau-${metric.key}`, { inactive: !dauVisible[metric.key] }]" :aria-pressed="dauVisible[metric.key]" @click="dauVisible[metric.key] = !dauVisible[metric.key]"><i />{{ metric.label }}</button>
+                  <small>单位：人</small>
+                </div>
+                <div ref="dauChartElement" class="dau-chart">
+                  <svg :viewBox="`0 0 ${dauChartWidth} 250`" class="dau-svg" role="img" aria-label="日活趋势图，使用左右方向键查看日期，Home 和 End 跳转首尾，Escape 关闭提示" tabindex="0" @pointermove="moveDauPointer" @pointerdown="moveDauPointer" @pointerleave="dauHover = null" @keydown="moveDauKeyboard" @blur="dauHover = null">
+                    <defs><linearGradient :id="dauGradientId" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="currentColor" stop-opacity="0.22" /><stop offset="100%" stop-color="currentColor" stop-opacity="0.01" /></linearGradient></defs>
+                    <g v-for="tick in dauTicks" :key="tick" class="dau-grid">
+                      <line x1="40" :x2="dauChartWidth - 16" :y1="dauY(tick)" :y2="dauY(tick)" />
+                      <text x="30" :y="dauY(tick) + 4" text-anchor="end">{{ tick }}</text>
+                    </g>
+                    <path v-if="dauVisible.dau" :d="dauArea" :fill="`url(#${dauGradientId})`" />
+                    <template v-for="metric in dauMetrics" :key="metric.key">
+                      <path v-if="dauVisible[metric.key]" :d="dauPath(metric.key)" :class="['dau-line', `dau-${metric.key}`]" />
+                      <circle v-if="dauVisible[metric.key] && dauSeries.length === 1" :cx="dauX(0)" :cy="dauY(dauSeries[0]![metric.key])" r="3" :class="['dau-dot', `dau-${metric.key}`]" />
+                    </template>
+                    <g v-for="point in dauDateLabels" :key="point.date" class="dau-axis"><text :x="dauX(point.index)" y="239" :text-anchor="point.index === 0 ? 'start' : point.index === dauSeries.length - 1 ? 'end' : 'middle'">{{ point.date.slice(5).replace('-', '/') }}</text></g>
+                    <g v-if="dauActivePoint && dauHover !== null">
+                      <line :x1="dauX(dauHover)" :x2="dauX(dauHover)" y1="18" y2="212" class="dau-reference" />
+                      <template v-for="metric in dauMetrics" :key="metric.key"><circle v-if="dauVisible[metric.key]" :cx="dauX(dauHover)" :cy="dauY(dauActivePoint[metric.key])" r="4.5" :class="['dau-dot', `dau-${metric.key}`]" /></template>
+                    </g>
+                  </svg>
+                  <div v-if="dauActivePoint" class="dau-tooltip" :style="dauTooltipStyle" role="status">
+                    <strong>{{ dauActivePoint.date }}</strong>
+                    <span v-for="metric in dauMetrics" :key="metric.key" :class="`dau-${metric.key}`"><i />{{ metric.label }}<b>{{ dauActivePoint[metric.key] }}</b></span>
+                  </div>
+                  <div v-if="!dauSeries.length || dauEmpty" class="dau-chart-empty">{{ dauSeries.length ? '本周期暂无活跃记录，静待下一次访问' : '本周期暂无日活数据' }}</div>
+                  <div v-else-if="!dauMetrics.some(metric => dauVisible[metric.key])" class="dau-chart-empty">点击上方图例，显示日活曲线</div>
+                </div>
+                <p class="dau-footnote">总日活按用户去重；同一用户可同时使用桌面端与 Web 端，两端人数不直接相加。</p>
+              </template>
+              <div v-else class="dau-state">暂无日活统计数据</div>
+            </section>
           </div>
 
           <!-- 2. 用户与套餐 -->
@@ -1329,6 +1504,59 @@ watch(() => props.open, (v) => {
 </template>
 
 <style scoped>
+/* 日活统计沿用后台主题变量，图表随容器宽度重新排布坐标。 */
+.dau-card { min-width: 0; --dau-total: var(--accent, #60a5fa); --dau-desktop: #2bb99a; --dau-web: #9b8afb; }
+.dau-header, .dau-controls { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.dau-header h3 { margin: 0; font-size: 15px; letter-spacing: -0.01em; }
+.dau-header p { margin: 6px 0 0; font-size: 12px; color: var(--muted, #94a3b8); line-height: 1.6; }
+.dau-timezone { font-size: 11px; color: var(--muted, #94a3b8); }
+.dau-segments { display: flex; gap: 3px; padding: 3px; border-radius: 9px; background: var(--bg-soft, #0d1221); border: 1px solid var(--border, #ffffff18); }
+.dau-segments button { border: 0; background: transparent; color: var(--muted, #94a3b8); font: inherit; font-size: 11px; padding: 6px 8px; border-radius: 6px; cursor: pointer; white-space: nowrap; }
+.dau-segments button.active { color: var(--text, #f8fafc); background: var(--card-hover, #ffffff12); box-shadow: 0 1px 4px #0000000a; }
+.dau-segments button:focus-visible, .dau-legend-item:focus-visible, .dau-svg:focus-visible { outline: 2px solid var(--dau-total); outline-offset: 3px; }
+.dau-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 20px 0 16px; }
+.dau-stat { min-width: 0; display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--border, #ffffff14); border-radius: 11px; padding: 13px 12px; background: var(--card, #ffffff04); }
+.dau-stat > span { font-size: 11px; color: var(--muted, #94a3b8); line-height: 1.5; }
+.dau-stat > strong { font-size: 25px; line-height: 1.3; font-variant-numeric: tabular-nums; letter-spacing: -0.03em; }
+.dau-stat:first-child > strong { color: var(--dau-total); }
+.dau-stat small { color: var(--muted, #94a3b8); font-size: 10px; line-height: 1.5; overflow-wrap: anywhere; }
+.dau-stat small.dau-up { color: var(--dau-desktop); }
+.dau-stat small.dau-down { color: #f27979; }
+.dau-legend { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+.dau-legend-item { display: inline-flex; align-items: center; gap: 6px; padding: 5px 0; border: 0; background: transparent; font-size: 11px; cursor: pointer; transition: opacity 0.15s; }
+.dau-legend-item.inactive { opacity: 0.4; text-decoration: line-through; }
+.dau-legend-item i, .dau-tooltip i { width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; background: currentColor; }
+.dau-legend > small { margin-left: auto; color: var(--muted, #94a3b8); font-size: 10px; }
+.dau-dau { color: var(--dau-total); }
+.dau-desktop { color: var(--dau-desktop); }
+.dau-web { color: var(--dau-web); }
+.dau-chart { position: relative; min-width: 0; }
+.dau-svg { display: block; width: 100%; height: auto; color: var(--dau-total); overflow: visible; touch-action: pan-y; border-radius: 8px; }
+.dau-grid line { stroke: var(--border, #ffffff14); stroke-dasharray: 3 5; }
+.dau-grid text, .dau-axis text { fill: var(--muted, #94a3b8); font-size: 10px; font-family: inherit; }
+.dau-line { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.dau-line.dau-dau { stroke-width: 2.7; }
+.dau-line.dau-web { stroke-dasharray: 5 4; }
+.dau-dot { fill: currentColor; stroke: var(--bg-soft, #0d1221); stroke-width: 2; }
+.dau-reference { stroke: var(--muted, #94a3b8); stroke-dasharray: 4 4; opacity: 0.6; }
+.dau-tooltip { position: absolute; z-index: 2; top: 6px; width: 154px; max-width: calc(100% - 24px); box-sizing: border-box; padding: 12px; border-radius: 10px; background: var(--bg-soft, #0d1221); color: var(--text, #f8fafc); border: 1px solid var(--border-strong, #ffffff24); box-shadow: 0 8px 24px #00000020; pointer-events: none; font-size: 11px; }
+.dau-tooltip > strong { display: block; margin-bottom: 9px; font-size: 12px; }
+.dau-tooltip > span { display: flex; align-items: center; gap: 6px; margin-top: 7px; }
+.dau-tooltip b { margin-left: auto; font-variant-numeric: tabular-nums; }
+.dau-chart-empty { position: absolute; inset: 35% 12px auto 40px; text-align: center; color: var(--muted, #94a3b8); font-size: 12px; pointer-events: none; }
+.dau-footnote { margin: 10px 0 0; font-size: 11px; line-height: 1.7; color: var(--muted, #94a3b8); }
+.dau-state { min-height: 260px; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 12px; font-size: 13px; color: var(--muted, #94a3b8); }
+.dau-loader { width: 16px; height: 16px; border: 2px solid var(--border, #ffffff20); border-top-color: var(--dau-total); border-radius: 50%; animation: dau-spin 0.8s linear infinite; }
+@keyframes dau-spin { to { transform: rotate(360deg); } }
+:global([data-theme="light"]) .dau-card { --dau-desktop: #09866d; --dau-web: #7760d5; }
+@media (max-width: 1100px) { .dau-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 480px) {
+  .dau-card { padding: 16px 12px; }
+  .dau-controls { width: 100%; gap: 8px; }
+  .dau-legend { gap: 10px; }
+  .dau-stat { padding: 10px; }
+}
+@media (prefers-reduced-motion: reduce) { .dau-loader { animation: none; } }
 .adm-user-editor { flex: 1 0 100%; min-width: 0; }
 summary { cursor: pointer; font-size: 13px; color: var(--text, #e8ecf8); line-height: 1.6; }
 .adm-details-body { margin-top: 16px; }

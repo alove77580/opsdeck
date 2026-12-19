@@ -178,12 +178,17 @@ func (a *App) localAdminUser(ctx context.Context) (User, bool) {
 
 func (a *App) user(r *http.Request) (User, bool) {
 	if u, ok := r.Context().Value(userContextKey{}).(User); ok {
+		a.recordDAU(r, u.ID)
 		return u, true
 	}
 	// 后台身份只能通过私有上下文传递，后续仍实时核对账号和权限。
 	actor, internal := r.Context().Value(aiActorContextKey{}).(string)
 	if !internal && a.hasValidLocalToken(r) {
-		return a.localAdminUser(r.Context())
+		u, ok := a.localAdminUser(r.Context())
+		if ok {
+			a.recordDAU(r, u.ID)
+		}
+		return u, ok
 	}
 	var s session
 	if internal {
@@ -238,6 +243,7 @@ func (a *App) user(r *http.Request) (User, bool) {
 	if !ok || a.accountState(r.Context(), found.ID) != "active" {
 		return User{}, false
 	}
+	a.recordDAU(r, found.ID)
 	return found, true
 }
 func (a *App) Handler() http.Handler {
@@ -254,6 +260,7 @@ func (a *App) newHandler() http.Handler {
 	a.registerDatabase(m)
 	a.registerCollaboration(m)
 	a.registerCommercial(m)
+	a.registerDAU(m)
 	a.registerOAuthAndProfile(m)
 	rt("GET /api/my-notifications", "", a.listMyNotifications)
 	rt("POST /api/my-notifications", "", a.updateMyNotifications)
@@ -553,6 +560,7 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	a.loginSucceeded(ip, in.Username)
 	a.persistSessionsLocked("登录")
 	a.mu.Unlock()
+	a.recordDAU(r, u.ID)
 	sub := a.effectiveSubscriptionLocked(u, now)
 	writeJSON(w, 200, map[string]any{
 		"id":        u.ID,
