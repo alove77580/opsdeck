@@ -36,6 +36,10 @@ target/
 .DS_Store
 Thumbs.db
 
+# 本机自用发布脚本（不推送远端）
+/scripts/auto-github-release.cjs
+/一键发布GitHub版本.cmd
+
 node_modules/
 target/
 dist/
