@@ -1144,7 +1144,7 @@ watch(() => props.open, (v) => {
                         <small>
                           {{ provider.binding ? a.bound + ' · ' + (provider.binding.nickname || '') : provider.enabled ? a.unbound : a.notEnabled }}
                         </small>
-                        <small v-if="provider.binding?.tierName || provider.binding?.trustLevel !== undefined">
+                        <small v-if="provider.provider === 'nodeloc' && provider.binding && (provider.binding.tierName || (provider.binding.trustLevel ?? 0) > 0)">
                           {{ a.rank }} {{ provider.binding.tierName || provider.binding.trustLevel }}
                         </small>
                         <small v-if="provider.binding?.boundAt">

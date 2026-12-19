@@ -55,7 +55,7 @@ type oauthBinding struct {
 	Avatar        string    `json:"avatar"`          // 第三方头像地址
 	Email         string    `json:"email,omitempty"` // 第三方提供的邮箱快照，不用于自动合并账户
 	EmailVerified bool      `json:"emailVerified"`   // 第三方是否明确核验该邮箱
-	TrustLevel    int       `json:"trustLevel"`      // NodeLoc 信任等级
+	TrustLevel    int       `json:"trustLevel,omitempty"` // NodeLoc 信任等级
 	TierName      string    `json:"tierName"`        // NodeLoc 段位名称
 	BoundAt       time.Time `json:"boundAt"`         // 首次绑定时间
 }
@@ -874,8 +874,10 @@ func (a *App) oauthBindingViews(u User) ([]map[string]any, error) {
 				v["bound"] = true
 				v["nickname"] = b.Nickname
 				v["avatar"] = b.Avatar
-				v["trustLevel"] = b.TrustLevel
-				v["tierName"] = b.TierName
+				if b.Provider == "nodeloc" && (b.TrustLevel > 0 || b.TierName != "") {
+					v["trustLevel"] = b.TrustLevel
+					v["tierName"] = b.TierName
+				}
 				v["boundAt"] = b.BoundAt
 				v["canUnbind"] = u.PasswordHash != "" || count > 1
 			}
