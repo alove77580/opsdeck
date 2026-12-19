@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "云舵",
-  "version": "0.2.34",
+  "version": "0.2.35",
   "identifier": "cn.opsdeck.rust.v1",
   "build": {
     "beforeBuildCommand": "npm run build",
