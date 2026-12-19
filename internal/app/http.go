@@ -1336,9 +1336,26 @@ func (a *App) frontend(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "文件路径无效")
 		return
 	}
+	if strings.HasPrefix(r.URL.Path, "/live2d/") {
+		live2dRoot := strings.TrimSpace(os.Getenv("AUTOSHIP_LIVE2D_DIR"))
+		if live2dRoot == "" {
+			live2dRoot = filepath.Join(filepath.Dir(a.webDir), "live2d")
+		}
+		live2dRel := strings.TrimPrefix(r.URL.Path, "/live2d/")
+		live2dFile := filepath.Join(live2dRoot, filepath.FromSlash(live2dRel))
+		if checkRel, relErr := filepath.Rel(live2dRoot, live2dFile); relErr == nil && checkRel != ".." && !strings.HasPrefix(checkRel, ".."+string(filepath.Separator)) {
+			if info, e := os.Stat(live2dFile); e == nil && !info.IsDir() {
+				w.Header().Set("Cache-Control", "public, max-age=2592000, immutable")
+				http.ServeFile(w, r, live2dFile)
+				return
+			}
+		}
+	}
 	if info, e := os.Stat(filename); e == nil && !info.IsDir() && !(workspaceOnly && rel == "index.html") {
 		if strings.Contains(r.URL.Path, "/assets/") {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else if strings.HasPrefix(r.URL.Path, "/live2d/") {
+			w.Header().Set("Cache-Control", "public, max-age=2592000, immutable")
 		}
 		http.ServeFile(w, r, filename)
 		return

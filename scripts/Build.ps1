@@ -67,7 +67,12 @@ try {
         $members += 'autoship'
     }
     if ($Mode -in @('all', 'frontend')) {
-        Copy-Item -LiteralPath (Join-Path $projectRoot 'frontend/dist') -Destination (Join-Path $bundleDirectory 'web') -Recurse
+        # Live2D 资源体量大且几乎不变更，线上通过同级 /opt/autoship/live2d 挂载，部署包不再重复携带。
+        $webTarget = Join-Path $bundleDirectory 'web'
+        New-Item -ItemType Directory -Force -Path $webTarget | Out-Null
+        Get-ChildItem -LiteralPath (Join-Path $projectRoot 'frontend/dist') -Force | Where-Object { $_.Name -ne 'live2d' } | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination $webTarget -Recurse
+        }
         $members += 'web'
     }
     [IO.File]::WriteAllText((Join-Path $bundleDirectory 'bundle.json'), (@{ mode = $Mode; architecture = $Architecture; desktopChannel = $DesktopChannel; deploymentLayout = 'mounted-v1' } | ConvertTo-Json), [Text.UTF8Encoding]::new($false))

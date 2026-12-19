@@ -6,6 +6,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import Icon from './Icon.vue'
 import PlanAvatar from './PlanAvatar.vue'
 import LandingPipelineStage from './LandingPipelineStage.vue'
+import LandingHeroPreview from './LandingHeroPreview.vue'
 import CloudAuthModal from './CloudAuthModal.vue'
 import { desktopEnvironment } from './desktopDownload.mjs'
 import { loadDesktopDownloads, type DesktopDownloadItem as DownloadItem } from './desktopDownloads'
@@ -63,8 +64,6 @@ const activeTab = computed({
   },
 })
 const localActiveTab = ref<'home' | 'plugins'>('home')
-const videoRef = ref<HTMLVideoElement | null>(null)
-const videoStarted = ref(false)
 const env = desktopEnvironment(navigator)
 const items = ref<DownloadItem[]>([])
 const loading = ref(true)
@@ -248,11 +247,6 @@ function toggleTheme(event?: MouseEvent) {
     theme.value = next
     try { localStorage.setItem('opsdeck.landing.theme', theme.value) } catch { /* 忽略存储异常 */ }
   })
-}
-
-function playShowcaseVideo() {
-  videoStarted.value = true
-  void videoRef.value?.play().catch(() => { /* 用户交互播放异常时保留原生控件可点 */ })
 }
 
 function syncTabFromHash() {
@@ -520,7 +514,7 @@ onUnmounted(() => {
 
     <main id="top" class="yd-container">
       <template v-if="activeTab === 'home'">
-        <!-- 首屏 Hero + 宣传视频（默认不自动播放） -->
+        <!-- 首屏 Hero + 纯前端实时演示窗口 -->
         <section class="yd-hero">
           <div class="yd-hero-grid">
             <div class="yd-hero-copy">
@@ -572,35 +566,7 @@ onUnmounted(() => {
               </div>
             </div>
 
-            <div id="showcase" class="yd-video-card">
-              <div class="yd-video-bar">
-                <span class="yd-win-dots"><i></i><i></i><i></i></span>
-                <span class="yd-video-title">{{ t.hero.videoTitle }}</span>
-              </div>
-              <div class="yd-video-frame">
-                <video
-                  ref="videoRef"
-                  src="/media/yunduo-intro.webm"
-                  controls
-                  playsinline
-                  preload="metadata"
-                  @play="videoStarted = true"
-                ></video>
-                <button
-                  v-if="!videoStarted"
-                  type="button"
-                  class="yd-video-cover"
-                  :aria-label="t.hero.videoPlayAria"
-                  @click="playShowcaseVideo"
-                >
-                  <span class="yd-video-play-btn" aria-hidden="true">
-                    <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5.14v14l11-7-11-7z" /></svg>
-                  </span>
-                  <strong>{{ t.hero.videoPlayTitle }}</strong>
-                  <small>{{ t.hero.videoPlaySub }}</small>
-                </button>
-              </div>
-            </div>
+            <LandingHeroPreview :version="latestVersion" />
           </div>
 
           <!-- 轻量信任指标条 -->
@@ -1523,52 +1489,6 @@ onUnmounted(() => {
   text-decoration: none;
 }
 .yd-detected-tip a:hover { text-decoration: underline; }
-
-/* 视频卡片 */
-.yd-video-card {
-  position: relative;
-  border-radius: calc(var(--radius) + 2px);
-  border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--border));
-  background: var(--card);
-  box-shadow:
-    0 24px 60px -18px rgba(0, 0, 0, 0.55),
-    0 0 0 1px rgba(255, 255, 255, 0.04) inset,
-    0 0 48px -18px color-mix(in srgb, var(--accent) 32%, transparent);
-  overflow: hidden;
-  transition: transform 0.35s var(--ease), border-color 0.35s var(--ease), box-shadow 0.35s var(--ease);
-}
-.yd-video-card:hover {
-  transform: translateY(-2px);
-  border-color: color-mix(in srgb, var(--accent) 38%, var(--border));
-}
-.yd-video-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-soft);
-}
-.yd-win-dots { display: flex; gap: 6px; }
-.yd-win-dots i { width: 9px; height: 9px; border-radius: 50%; background: var(--border); display: block; }
-.yd-video-title { font-size: 12px; color: var(--muted); font-family: var(--mono); }
-.yd-video-frame { position: relative; background: #07090d; aspect-ratio: 16 / 10; display: flex; align-items: center; justify-content: center; }
-.yd-video-frame video { width: 100%; height: 100%; object-fit: cover; display: block; }
-.yd-video-cover {
-  position: absolute; inset: 0; z-index: 2;
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
-  border: 0; background: radial-gradient(circle at 50% 45%, rgba(20, 26, 40, 0.56), rgba(7, 9, 13, 0.82));
-  color: #f8fafc; cursor: pointer; transition: background-color 0.25s var(--ease);
-}
-.yd-video-cover:hover .yd-video-play-btn { transform: scale(1.08); box-shadow: 0 12px 32px rgba(59, 130, 246, 0.45); }
-.yd-video-play-btn {
-  width: 58px; height: 58px; border-radius: 999px; display: grid; place-items: center; padding-left: 3px;
-  background: linear-gradient(135deg, #3b82f6, #6366f1); color: #fff;
-  box-shadow: 0 10px 26px rgba(37, 99, 235, 0.35);
-  transition: transform 0.24s var(--ease), box-shadow 0.24s var(--ease);
-}
-.yd-video-cover strong { font-size: 14px; font-weight: 600; }
-.yd-video-cover small { font-size: 12px; color: rgba(226, 232, 240, 0.72); }
 
 /* 通用分区 */
 .yd-section { padding: 72px 0 24px; }
