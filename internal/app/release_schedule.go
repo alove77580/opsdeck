@@ -202,7 +202,7 @@ func (a *App) dispatchScheduledReleases() {
 	due := []Task{}
 	for _, t := range a.store.state.Tasks {
 		if t.Status == "scheduled" && t.ScheduledFor != nil && !t.ScheduledFor.After(now) {
-			if isRemoteScheduledTask(t) {
+			if t.LocalReported || isRemoteScheduledTask(t) {
 				continue
 			}
 			due = append(due, t)

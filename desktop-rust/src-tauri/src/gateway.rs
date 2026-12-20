@@ -312,6 +312,201 @@ fn is_terminal_task_status(status: &str) -> bool {
     )
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalAccessCheck {
+    permission: String,
+    server_id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    task_id: String,
+}
+
+// 只发送权限与资源编号，文件、SQL 和 SSH 凭据始终留在本机。
+fn local_access_checks(
+    method: &str,
+    path: &str,
+    body: &serde_json::Value,
+    task: &serde_json::Value,
+) -> Result<Vec<LocalAccessCheck>, &'static str> {
+    let mut checks = Vec::new();
+    let mut add = |permission: &str, server_id: &str, task_id: &str| {
+        checks.push(LocalAccessCheck {
+            permission: permission.into(),
+            server_id: server_id.into(),
+            task_id: task_id.into(),
+        });
+    };
+    let value = |key: &str| body.get(key).and_then(|v| v.as_str()).unwrap_or("");
+    if path == "/api/local-sync/servers" && method == "POST" {
+        let servers = body
+            .as_array()
+            .or_else(|| body.get("servers").and_then(|v| v.as_array()))
+            .ok_or("服务器列表无效")?;
+        for server in servers {
+            let id = server
+                .get("id")
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.is_empty())
+                .ok_or("服务器编号无效")?;
+            add("server.view", id, "");
+        }
+    } else if path == "/api/local-sync/credentials-status" && method == "GET" {
+        // 查询本机凭据是否存在只要求远程登录有效，不传递凭据内容。
+    } else if let Some(id) = path
+        .strip_prefix("/api/local-sync/credentials/")
+        .filter(|id| !id.is_empty() && !id.contains('/'))
+    {
+        if method != "POST" {
+            return Err("不支持的本机凭据操作");
+        }
+        add("server.view", id, "");
+    } else if path == "/api/releases" && method == "POST" {
+        let perm = match value("kind") {
+            "site" => "site.release",
+            "jar" => "container.release",
+            _ => return Err("发布类型无效"),
+        };
+        if value("serverId").is_empty() {
+            return Err("发布缺少服务器编号");
+        }
+        add(perm, value("serverId"), "");
+    } else if path == "/api/artifacts"
+        || path.starts_with("/api/artifacts/")
+        || path == "/api/artifact-policy"
+    {
+        let perm = match (method, path) {
+            ("GET", "/api/artifacts" | "/api/artifact-policy") => "artifact.view",
+            ("POST", "/api/artifacts" | "/api/artifacts/import-local") => "artifact.upload",
+            ("POST", "/api/artifacts/cleanup" | "/api/artifact-policy") => "artifact.delete",
+            ("DELETE", _) if path.starts_with("/api/artifacts/") => "artifact.delete",
+            _ => return Err("不支持的安装包操作"),
+        };
+        add(perm, "", "");
+    } else if let Some(rest) = path.strip_prefix("/api/servers/") {
+        let (id, sub) = rest
+            .split_once('/')
+            .filter(|(id, _)| !id.is_empty())
+            .ok_or("服务器路径无效")?;
+        let perm = match (method, sub) {
+            ("POST", "discover") | ("GET", "discovery") => "server.view",
+            ("POST", "test-connection") => "server.test",
+            ("GET", "terminal") | ("POST", "terminal/check") => "terminal.connect",
+            ("GET", "files") => "terminal.files.view",
+            ("POST", "files") if value("action") == "read" => "terminal.files.view",
+            ("POST", "files") => "terminal.files.write",
+            ("GET", "logs" | "log-files" | "container-stats" | "docker-cleanup") => {
+                "container.view"
+            }
+            ("POST", "container-control") => "container.control",
+            (
+                "POST",
+                "container-build-repair"
+                | "compose-release"
+                | "jar-batch-release"
+                | "jar-reuse-check",
+            ) => "container.release",
+            ("POST", "docker-cleanup") => "container.cleanup",
+            _ => return Err("不支持的服务器直连操作"),
+        };
+        add(perm, id, "");
+    } else if let Some(rest) = path.strip_prefix("/api/tasks/") {
+        let (id, sub) = rest.split_once('/').unwrap_or((rest, ""));
+        let server = task
+            .get("serverId")
+            .and_then(|v| v.as_str())
+            .filter(|v| !v.is_empty())
+            .ok_or("本机任务缺少服务器编号")?;
+        let perm = match (method, sub) {
+            ("GET", "") | ("POST", "inspect" | "sync-remote") => "task.view",
+            ("POST", "schedule") => match task.get("kind").and_then(|v| v.as_str()) {
+                Some("site") => "site.release",
+                Some("jar" | "compose") => "container.release",
+                _ => return Err("任务类型不支持计划管理"),
+            },
+            _ => return Err("不支持的本机任务操作"),
+        };
+        add(perm, server, if sub == "schedule" { id } else { "" });
+    } else {
+        return Err("未登记的本机直连操作");
+    }
+    Ok(checks)
+}
+
+// 权限服务不可用、会话失效或旧后端尚未提供预检入口时，一律拒绝直连执行。
+async fn verify_local_access(
+    state: &Shared,
+    target: &Target,
+    headers: &HeaderMap,
+    checks: &[LocalAccessCheck],
+) -> Result<(), Response> {
+    let mut headers = headers.clone();
+    headers.remove(LOCAL_TOKEN_HEADER);
+    headers.remove(header::HOST);
+    headers.remove(header::CONTENT_LENGTH);
+    headers.remove(header::CONTENT_TYPE);
+    headers.remove(header::ORIGIN);
+    headers.insert("x-autoship-request", HeaderValue::from_static("1"));
+    let address = format!("{}/api/local-access/check", target.origin);
+    let (client, relay_port) = state.http_client_for(&target.origin).await;
+    let address = if let Some(port) = relay_port {
+        if let Some((address, host)) = crate::relay::rewrite_url_for_relay(&address, port) {
+            let host = HeaderValue::from_str(&host)
+                .map_err(|_| error(StatusCode::BAD_GATEWAY, "权限服务地址无效"))?;
+            headers.insert(header::HOST, host);
+            address
+        } else {
+            return Err(error(StatusCode::BAD_GATEWAY, "权限服务地址无效"));
+        }
+    } else {
+        address
+    };
+    let response = client
+        .post(address)
+        .headers(headers)
+        .json(&serde_json::json!({"checks": checks}))
+        .timeout(Duration::from_secs(12))
+        .send()
+        .await
+        .map_err(|_| {
+            error(
+                StatusCode::BAD_GATEWAY,
+                "无法核对远程账号权限，已停止本机操作",
+            )
+        })?;
+    if *state.changes.borrow() != target.generation {
+        return Err(error(StatusCode::CONFLICT, "连接已改变，请重新操作"));
+    }
+    let status = response.status();
+    if !status.is_success() {
+        let status = if matches!(
+            status,
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+        ) {
+            status
+        } else {
+            StatusCode::BAD_GATEWAY
+        };
+        return Err(error(
+            status,
+            "远程登录已失效、权限不足或权限服务不可用，已停止本机操作",
+        ));
+    }
+    let result = response
+        .json::<serde_json::Value>()
+        .await
+        .map_err(|_| error(StatusCode::BAD_GATEWAY, "权限服务响应无效"))?;
+    if result.get("ok").and_then(|v| v.as_bool()) != Some(true)
+        || result
+            .get("userId")
+            .and_then(|v| v.as_str())
+            .filter(|v| !v.is_empty())
+            .is_none()
+    {
+        return Err(error(StatusCode::BAD_GATEWAY, "权限服务未确认当前账号"));
+    }
+    Ok(())
+}
+
 // 官方分发与业务连接独立，公司内网只作为最后兜底，迁移不修改连接配置。
 fn release_origins(config: &Config, target: Option<&Target>) -> Vec<String> {
     let mut origins = vec![OFFICIAL_ENDPOINT.to_owned()];
@@ -1761,8 +1956,8 @@ async fn proxy(
 async fn proxy_inner(
     state: Arc<Shared>,
     ws: Option<WebSocketUpgrade>,
-    request: Request<Body>,
-    buffered_body: Option<axum::body::Bytes>,
+    mut request: Request<Body>,
+    mut buffered_body: Option<axum::body::Bytes>,
     remote_target: Target,
     local_upstream: Option<LocalUpstream>,
     use_local: bool,
@@ -1790,6 +1985,8 @@ async fn proxy_inner(
 
     let address = format!("{}{suffix}", upstream_target.origin);
     let mut headers = clean_headers(request.headers());
+    let mut access_headers = headers.clone();
+    let mut access_checks = Vec::new();
     let official_profile = state.config.read().await.service_profile == "official";
     if official_profile {
         headers.remove(header::AUTHORIZATION);
@@ -1799,18 +1996,89 @@ async fn proxy_inner(
         if !official_headers.contains_key(header::AUTHORIZATION) {
             return error(StatusCode::UNAUTHORIZED, "请先在浏览器登录官方云端");
         }
+        access_headers.remove(header::AUTHORIZATION);
+        access_headers.remove(header::COOKIE);
+        access_headers.remove("x-opsdeck-workspace");
+        access_headers.extend(official_headers.clone());
         if !use_local { headers.extend(official_headers); }
         else if let Some(workspace) = official_headers.get("x-opsdeck-workspace") {
             headers.insert("x-opsdeck-workspace", workspace.clone());
         }
     }
-    if !use_local && !official_profile {
+    if !official_profile {
         if let Some(session) = &session {
-            let value = match session.parse() {
+            let value = match session.parse::<HeaderValue>() {
                 Ok(value) => value,
                 Err(_) => return error(StatusCode::BAD_REQUEST, "会话 Cookie 格式无效"),
             };
-            headers.insert(header::COOKIE, value);
+            access_headers.insert(header::COOKIE, value.clone());
+            if !use_local { headers.insert(header::COOKIE, value); }
+        }
+    }
+    if use_local {
+        if !access_headers.contains_key("x-opsdeck-workspace") {
+            if let Ok(url) = Url::parse(&format!("http://localhost{suffix}")) {
+                if let Some((_, workspace)) =
+                    url.query_pairs().find(|(key, _)| key == "workspaceId")
+                {
+                    if let Ok(value) = HeaderValue::from_str(&workspace) {
+                        access_headers.insert("x-opsdeck-workspace", value);
+                    }
+                }
+            }
+        }
+        let needs_body = method_str == "POST"
+            && (path == "/api/releases"
+                || path == "/api/local-sync/servers"
+                || path.ends_with("/files"));
+        let body = if needs_body {
+            if buffered_body.is_none() {
+                let (parts, body) = request.into_parts();
+                let bytes = match axum::body::to_bytes(body, 16 * 1024 * 1024).await {
+                    Ok(bytes) => bytes,
+                    Err(_) => return error(StatusCode::BAD_REQUEST, "本机操作请求无效或过大"),
+                };
+                request = Request::from_parts(parts, Body::empty());
+                buffered_body = Some(bytes);
+            }
+            match serde_json::from_slice::<serde_json::Value>(buffered_body.as_ref().unwrap()) {
+                Ok(value) => value,
+                Err(_) => return error(StatusCode::BAD_REQUEST, "本机操作参数无效"),
+            }
+        } else {
+            serde_json::Value::Null
+        };
+        let task = if let Some(id) = extract_task_id_from_path(&path) {
+            let response = state
+                .client
+                .get(format!("{}/api/tasks/{id}", upstream_target.origin))
+                .header(
+                    LOCAL_TOKEN_HEADER,
+                    upstream_target.local_token.as_deref().unwrap_or(""),
+                )
+                .timeout(Duration::from_secs(10))
+                .send()
+                .await;
+            match response {
+                Ok(response) if response.status().is_success() => {
+                    match response.json::<serde_json::Value>().await {
+                        Ok(task) => task,
+                        Err(_) => return error(StatusCode::BAD_GATEWAY, "本机任务响应无效"),
+                    }
+                }
+                _ => return error(StatusCode::NOT_FOUND, "本机任务不存在或暂不可用"),
+            }
+        } else {
+            serde_json::Value::Null
+        };
+        access_checks = match local_access_checks(&method_str, &path, &body, &task) {
+            Ok(checks) => checks,
+            Err(message) => return error(StatusCode::FORBIDDEN, message),
+        };
+        if let Err(response) =
+            verify_local_access(&state, &remote_target, &access_headers, &access_checks).await
+        {
+            return response;
         }
     }
     if headers.contains_key(header::ORIGIN) {
@@ -1876,8 +2144,13 @@ async fn proxy_inner(
         }
         return ws.on_upgrade(move |mut local| async move {
             let mut remote = remote;
+            let mut permission_tick = tokio::time::interval(Duration::from_secs(15));
+            permission_tick.tick().await;
             loop {
                 tokio::select! {
+                    _ = permission_tick.tick(), if use_local => {
+                        if verify_local_access(&state, &remote_target, &access_headers, &access_checks).await.is_err() { break; }
+                    },
                     _ = changes.changed() => break,
                     item = local.recv() => match item {
                         Some(Ok(Message::Text(text))) => { if remote.send(RemoteMessage::Text(text.to_string().into())).await.is_err() { break; } },

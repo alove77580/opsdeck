@@ -401,6 +401,7 @@ func (a *App) newHandler() http.Handler {
 	m.HandleFunc("POST /api/local-sync/credentials/{id}", a.saveLocalCredentialsHTTP)
 	m.HandleFunc("GET /api/local-sync/credentials-status", a.localCredentialsStatusHTTP)
 	rt("POST /api/tasks/report-local", "", a.reportLocalTaskHTTP)
+	rt("POST /api/local-access/check", "", a.checkLocalAccessHTTP)
 	rt("POST /api/releases", "", a.releaseHTTP)
 	rt("POST /api/tasks", "", a.releaseHTTP)
 	rt("POST /api/tasks/{id}/schedule", "task.view", a.scheduleReleaseHTTP)

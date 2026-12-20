@@ -317,7 +317,8 @@ type ScheduledReleasePlan struct {
 	RemoteSyncError string         `json:"remoteSyncError,omitempty"` // 最近一次远端同步失败原因
 }
 type Task struct {
-	WorkspaceID string `json:"workspaceId,omitempty"` // 资源所属工作区
+	WorkspaceID   string `json:"workspaceId,omitempty"`   // 资源所属工作区
+	LocalReported bool   `json:"localReported,omitempty"` // 由服务端标记的本机回传记录，禁止覆盖服务端原生任务
 
 	RequestDigest string                `json:"requestDigest,omitempty"` // 独立 SQL 任务的原始请求摘要，用于重试去重，不含脚本或凭据原文
 	LogSummary    *TaskLogSummary       `json:"logSummary,omitempty"`    // 完成任务的日志摘要，完整日志保存在独立审计文件中

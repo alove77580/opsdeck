@@ -43,6 +43,11 @@ func (a *App) reportLocalTaskHTTP(w http.ResponseWriter, r *http.Request) {
 	task.ID = strings.TrimSpace(task.ID)
 	task.ServerID = strings.TrimSpace(task.ServerID)
 	task.Kind = strings.TrimSpace(task.Kind)
+	// 本机回传仅归档应用操作，不能注入数据库执行计划。
+	if task.Database != nil {
+		fail(w, http.StatusBadRequest, "本机回传不接受数据库执行计划")
+		return
+	}
 	if task.ID == "" || !taskEventIDPattern.MatchString(task.ID) {
 		fail(w, http.StatusBadRequest, "任务编号格式无效")
 		return
@@ -68,9 +73,8 @@ func (a *App) reportLocalTaskHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// 强制绑定为当前登录用户，防止伪造操作人。
 	task.WorkspaceID = server.WorkspaceID
-	if isCloudMode() && task.Database != nil && !a.canDatabaseReq(r, u, "database.release", task.Database.ConnectionID) {
-		fail(w, 404, "数据库连接不存在或无权访问")
-		return
+	if task.WorkspaceID == "" && !isCloudMode() {
+		task.WorkspaceID = "ws_default"
 	}
 	actorName := strings.TrimSpace(u.Name)
 	if actorName == "" {
@@ -88,7 +92,15 @@ func (a *App) reportLocalTaskHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(task.Status) == "" {
 		task.Status = "running"
 	}
-	task.RequestDigest = ""
+	switch task.Status {
+	case "queued", "scheduled", "running", "succeeded", "failed", "partial", "rolled_back", "interrupted", "cancelled", "expired", "restored":
+	default:
+		fail(w, http.StatusBadRequest, "任务状态无效")
+		return
+	}
+	// 剔除执行配置与请求摘要，回传记录永远不能由中心调度器重新执行。
+	task = cloneTaskResponse(task)
+	task.LocalReported = true
 
 	events := task.Events
 	if len(in.Events) > 0 {
@@ -114,10 +126,16 @@ func (a *App) reportLocalTaskHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if foundIdx >= 0 {
 		existing := a.store.state.Tasks[foundIdx]
-		if existing.ServerID != task.ServerID {
-			fail(w, http.StatusConflict, "任务编号已存在且归属其他服务器")
+		if !existing.LocalReported || existing.ActorID != u.ID || existing.ServerID != task.ServerID || existing.WorkspaceID != task.WorkspaceID {
+			fail(w, http.StatusConflict, "只能更新本人创建的同一工作区本机回传任务")
 			return
 		}
+		if existing.Kind != task.Kind || (task.Target != "" && existing.Target != task.Target) || (task.ArtifactID != "" && existing.ArtifactID != task.ArtifactID) || (task.OriginalTask != "" && existing.OriginalTask != task.OriginalTask) {
+			fail(w, http.StatusConflict, "任务类型、目标或发布来源不能通过回传修改")
+			return
+		}
+		task.Target, task.TargetName = existing.Target, existing.TargetName
+		task.ArtifactID, task.OriginalTask = existing.ArtifactID, existing.OriginalTask
 		// 保留首次记录的创建时间与操作人归属，仅更新执行状态、备份路径与最新步骤日志。
 		if !existing.Created.IsZero() {
 			task.Created = existing.Created
@@ -130,19 +148,48 @@ func (a *App) reportLocalTaskHTTP(w http.ResponseWriter, r *http.Request) {
 		if len(task.Events) == 0 && len(existing.Events) > 0 {
 			task.Events = existing.Events
 		}
+		task.BackupDeletedAt = existing.BackupDeletedAt
+		if task.BackupDeletedAt != nil {
+			task.BackupPath = existing.BackupPath
+		}
+		if existing.Status != "queued" && existing.Status != "scheduled" && existing.Status != "running" && existing.Status != "interrupted" && task.Status != existing.Status {
+			fail(w, http.StatusConflict, "已完成任务不能通过回传改变终态")
+			return
+		}
 		summarizeTaskLogs(&task)
+	}
+	previousLen := len(a.store.state.Tasks)
+	var previous Task
+	if foundIdx >= 0 {
+		previous = a.store.state.Tasks[foundIdx]
 		a.store.state.Tasks[foundIdx] = task
-		delete(a.store.unloadedEvents, task.ID)
-		delete(a.store.eventMarks, task.ID)
 	} else {
 		a.store.state.Tasks = append(a.store.state.Tasks, task)
-		delete(a.store.unloadedEvents, task.ID)
-		delete(a.store.eventMarks, task.ID)
 	}
+	unloaded, hadUnloaded := a.store.unloadedEvents[task.ID]
+	mark, hadMark := a.store.eventMarks[task.ID]
+	delete(a.store.unloadedEvents, task.ID)
+	delete(a.store.eventMarks, task.ID)
 	if err := a.store.saveLocked(); err != nil {
+		if foundIdx >= 0 {
+			a.store.state.Tasks[foundIdx] = previous
+		} else {
+			a.store.state.Tasks = a.store.state.Tasks[:previousLen]
+		}
+		if hadUnloaded {
+			a.store.unloadedEvents[task.ID] = unloaded
+		} else {
+			delete(a.store.unloadedEvents, task.ID)
+		}
+		if hadMark {
+			a.store.eventMarks[task.ID] = mark
+		} else {
+			delete(a.store.eventMarks, task.ID)
+		}
 		fail(w, http.StatusInternalServerError, "归档本机任务记录失败")
 		return
 	}
+	a.signalReleaseQueueLocked(task.ServerID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":     true,
 		"taskId": task.ID,
