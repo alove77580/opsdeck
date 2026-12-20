@@ -96,7 +96,7 @@ function Invoke-Deployment {
     Write-Host '更新日志：随选定部署包传输，健康检查通过后记录实际范围；失败或重复部署不会新增成功记录。'
     Write-Host '软件版本：新构建自动递增；桌面端内容变化时自动构建并携带签名更新包，健康及下载路由检查通过后发布。'
     Write-Host '本地产物：新包验证成功后清理旧部署包和临时目录；桌面安装包按平台仅保留最新一套。'
-    Write-Host '桌面下载：部署成功后网页版自动识别 Windows / macOS 并引导下载；已有 Mac 产物从 .local/desktop-macos 自动纳入，没有产物时保留原 Mac 版本。'
+    Write-Host '桌面下载：日常前后端部署默认跳过桌面端构建（桌面安装包统一通过 GitHub Releases 分发）；如需单独推送桌面端请选 4。'
     Write-Host $(if ($RebuildRuntime) { '运行环境：重建镜像，并重建 OpsDeck 自身容器。' } else { '运行环境：优先复用当前镜像；挂载模式下仅前端更新不重启，后端更新只重启 OpsDeck。首次部署会构建运行环境，旧版首次升级会迁移容器配置。' })
     Write-Host $(if ($NoImageCleanup) { '历史镜像清理：关闭' } else { "历史镜像清理：仅本工具未使用镜像，保留 $KeepImages 个历史版本和当前版本" })
     Write-Host "目标服务器：${Server}:$SSHPort"
@@ -121,7 +121,7 @@ function Invoke-Deployment {
             } catch { Write-Host '版本下限探测未完成，将使用本地版本并在远端严格校验。' }
         }
         $env:AUTOSHIP_SCRIPT_ROOT = $scriptDirectory
-        & ([scriptblock]::Create([IO.File]::ReadAllText((Join-Path $scriptDirectory 'Build.ps1'), [Text.Encoding]::UTF8))) -Architecture $Architecture -Mode $Mode -MinimumVersion $minimumVersion -DesktopChannel $DesktopChannel
+        & ([scriptblock]::Create([IO.File]::ReadAllText((Join-Path $scriptDirectory 'Build.ps1'), [Text.Encoding]::UTF8))) -Architecture $Architecture -Mode $Mode -MinimumVersion $minimumVersion -DesktopChannel $DesktopChannel -SkipDesktop
     }
     }
     $helper = Join-Path $projectRoot 'dist/autoship-deploy.exe'
@@ -282,7 +282,7 @@ if ($Interactive -and -not $Plan) {
         Write-Host '选择部署范围：'
         Write-Host '  1. 仅后端'
         Write-Host '  2. 仅前端（公司 Web 工作台）'
-        Write-Host '  3. 前后端一起（含新版 Rust 桌面端）'
+        Write-Host '  3. 前后端一起（跳过桌面端，推荐）'
         Write-Host '  4. 仅推送云舵 Rust 桌面端底座'
         Write-Host '  5. 清除本机 SSH 密码'
         Write-Host '  6. 仅推送独立插件（v2 市场，无需更新桌面主体）'

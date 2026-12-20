@@ -1,6 +1,6 @@
 {
   "name": "autoship-web",
-  "version": "0.2.73",
+  "version": "0.2.75",
   "private": true,
   "type": "module",
   "scripts": {
