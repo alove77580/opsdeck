@@ -2662,11 +2662,23 @@ html.perf-mode .assistant-chat {
 .onboarding-actions {
   display: flex;
   justify-content: center;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
 }
 .onboarding-actions .desktop-primary {
-  min-width: 240px;
+  width: auto;
+  min-width: 220px;
+  padding: 0 24px;
   height: 40px;
   font-size: 13.5px;
+  white-space: nowrap;
+}
+.onboarding-actions .desktop-secondary {
+  height: 40px;
+  padding: 0 20px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 @media (max-width: 680px) {
   .onboarding-grid,
