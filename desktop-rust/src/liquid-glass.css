@@ -2654,9 +2654,9 @@ html.perf-mode .assistant-chat {
   margin: 0;
   padding: 10px 12px;
   border-radius: 10px;
-  background: rgba(239, 68, 68, 0.14);
-  border: 1px solid rgba(239, 68, 68, 0.35);
-  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.32);
+  color: var(--err, #dc2626);
   font-size: 12.5px;
 }
 .onboarding-actions {

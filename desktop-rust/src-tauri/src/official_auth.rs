@@ -184,14 +184,23 @@ impl OfficialAuth {
             .timeout(Duration::from_secs(20))
             .header("X-AutoShip-Request", "1")
             .header("X-OpsDeck-Client", "desktop")
-            .json(&json!({"code":code,"codeVerifier":pending.verifier,"deviceName":pending.device}))
+            // 服务端 decode() 启用了 DisallowUnknownFields()，且 deviceName 已在 approve 阶段绑定到授权码，换票仅传约定字段。
+            .json(&json!({"code":code,"codeVerifier":pending.verifier}))
             .send()
             .await
             .map_err(|_| "无法连接官方云端，请稍后重试")?;
         let success = response.status().is_success();
         let session: Value = response.json().await.map_err(|_| "官方授权响应无效")?;
         if !success {
-            return Err("授权码无效、已使用或已过期，请重新授权".into());
+            if let Some(p) = guard.pending.as_mut() {
+                p.code = None;
+            }
+            let message = session["error"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("授权码无效、已使用或已过期，请重新授权");
+            return Err(message.to_owned());
         }
         let token = session["sessionToken"]
             .as_str()
