@@ -7,7 +7,7 @@
 **面向个人开发者与研发团队的开源部署与运维工作台**
 
 [![GitHub Release](https://img.shields.io/github/v/release/alove77580/opsdeck?style=flat-square&color=6366f1&label=Release)](https://github.com/alove77580/opsdeck/releases)
-[![License](https://img.shields.io/badge/License-AGPL--3.0-2563eb?style=flat-square)](LICENSE)
+[![License](https://img.shields.io/badge/License-MITNC--1.0-2563eb?style=flat-square)](LICENSE)
 [![Go](https://img.shields.io/badge/Backend-Go%201.26+-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod)
 [![Vue 3](https://img.shields.io/badge/Frontend-Vue%203%20%2B%20TS-42b883?style=flat-square&logo=vuedotjs&logoColor=white)](frontend/)
 [![Rust](https://img.shields.io/badge/Desktop-Rust%20%2F%20Tauri%202-DEA584?style=flat-square&logo=rust&logoColor=white)](desktop-rust/)
@@ -129,7 +129,7 @@ AUTOSHIP_ADMIN_PASSWORD="your-strong-password" go run ./cmd/autoship
 
 ## 📄 开源协议
 
-本项目基于 [AGPL-3.0](LICENSE) 协议开源。第三方组件与素材遵循各自原始许可证（见 [第三方声明](docs/third-party-motion-LICENSE.txt)）。
+本项目采用 [MITNC-1.0](LICENSE)（MIT + NO CLAUDE License，SPDX：`LicenseRef-MITNC-1.0`）协议。第三方组件与素材遵循各自原始许可证（见 [第三方声明](docs/third-party-motion-LICENSE.txt)）。
 
 ## ⭐ Star History
 

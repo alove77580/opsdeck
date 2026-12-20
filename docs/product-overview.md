@@ -5,7 +5,7 @@
 > 当前版本：`v0.2.64`  
 > 官方网站：[https://opsdeck.itzkb.cn/](https://opsdeck.itzkb.cn/)  
 > 开源仓库：[https://github.com/alove77580/opsdeck](https://github.com/alove77580/opsdeck)  
-> 开源协议：AGPL-3.0（第三方依赖与素材遵循各自原始许可证）
+> 开源协议：MITNC-1.0（MIT + NO CLAUDE License，SPDX：`LicenseRef-MITNC-1.0`；第三方依赖与素材遵循各自原始许可证）
 
 ---
 
@@ -33,7 +33,7 @@
 | 数据库改表/跑 SQL 没有兜底，出事难恢复 | 支持 **MySQL / PostgreSQL / DM8（达梦）**，发布联动表备份与恢复，独立数据库定时发布 |
 | 团队共用 root 密码，出了问题查不到是谁 | **细粒度 RBAC 权限体系 + 数据范围隔离 + 全量操作审计日志 + 审批流** |
 | 国内下载 GitHub 慢、更新麻烦 | **GitHub Releases 统一分发 + 国内加速镜像自动回退**，支持可选 TLS 密文透传中继池 |
-| 担心工具闭源、夹带私货或锁定生态 | **全面开源（AGPL-3.0）**，Go 后端 + Vue 3 前端 + Rust/Tauri 2 桌面端 + 四个独立插件源码全公开 |
+| 担心工具闭源、夹带私货或锁定生态 | **全面公开源码（MITNC-1.0）**，Go 后端 + Vue 3 前端 + Rust/Tauri 2 桌面端 + 四个独立插件源码全公开 |
 
 ---
 
@@ -189,7 +189,7 @@ flowchart LR
 > 开源了一个自己打磨了很久的部署与运维工作台 **OpsDeck（云舵）**！  
 > 用 Go + Vue 3 + Rust/Tauri 2 做的，把 **ZIP/JAR/Docker/Compose 发布、离线定时任务、SSH 终端、MySQL/PG/DM8 数据库工作台、团队审批协作、AI 助手** 全部收进了一个界面。  
 > 亮点：真实路径校验 + 自动备份 + 失败回滚，关了电脑远端定时发布照样跑；还有 **AI 用量、配置对比、日志排障、本地 Nginx 管理** 4 个独立跨平台插件。  
-> AGPL-3.0 全面开源，欢迎 Star 和提建议：  
+> MITNC-1.0 全面公开源码，欢迎 Star 和提建议：  
 > 官网：https://opsdeck.itzkb.cn/  
 > GitHub：https://github.com/alove77580/opsdeck
 
@@ -208,7 +208,7 @@ flowchart LR
 > - **原生桌面体验**：Rust + Tauri 2 跨平台桌面端（Windows / macOS 通用包），自带本机 Go 引擎，还有 4 个可独立热更新的 v2 插件（AI 用量、环境配置对比、日志聚合排障、本地 Nginx 管理）。
 > - **可扩展 AI 助手**：支持自配模型服务与记忆管理，协助日常排障与运维。
 >
-> 项目采用 AGPL-3.0 全面开源，前后端、Rust 桌面端和插件源码全部公开，支持自托管与 Docker 部署。  
+> 项目采用 MITNC-1.0（MIT + NO CLAUDE License）协议公开源码，前后端、Rust 桌面端和插件源码全部公开，支持自托管与 Docker 部署。  
 > 官网体验：https://opsdeck.itzkb.cn/  
 > 源码地址：https://github.com/alove77580/opsdeck
 
@@ -228,4 +228,4 @@ flowchart LR
 - **开源与服务分离**：源码全部公开，但不会默认连接官方付费服务；模型 API、目标服务器、部署配置需用户自行填写。
 - **签名与安全**：自行编译与自发行需要配置自己的签名密钥；源码公开不会关闭客户端既有的签名校验机制。
 - **Mac 更新说明**：macOS 桌面端目前为通用安装包（DMG/ZIP），采用下载验签后手动替换安装；默认构建为临时本地签名，正式商业分发可自行接入 Apple Developer ID 签名与公证。
-- **第三方素材许可**：项目代码遵循 AGPL-3.0，第三方依赖、图标、模型、音频等素材遵循各自原始许可证。
+- **第三方素材许可**：项目代码遵循 MITNC-1.0（`LicenseRef-MITNC-1.0`），第三方依赖、图标、模型、音频等素材遵循各自原始许可证。
