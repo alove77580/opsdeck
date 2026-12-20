@@ -2,11 +2,11 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { defineConfig, searchForWorkspaceRoot, type Plugin } from 'vite'
+import { defineConfig, normalizePath, searchForWorkspaceRoot, type Plugin } from 'vite'
 import vue from '@vitejs/plugin-vue'
 
 const frontendDir = path.dirname(fileURLToPath(import.meta.url))
-const officialShellPath = path.join(frontendDir, 'src', 'OfficialShell.vue')
+const officialShellPath = normalizePath(path.join(frontendDir, 'src', 'OfficialShell.vue'))
 // 开源导出后不包含官网壳文件；私有仓也可通过 VITE_ENABLE_COMMERCIAL=false 预演开源构建。
 const officialEnabled = process.env.VITE_ENABLE_COMMERCIAL !== 'false' && fs.existsSync(officialShellPath)
 const virtualOfficialId = 'virtual:official-shell'
