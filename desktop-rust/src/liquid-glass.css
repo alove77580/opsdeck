@@ -650,7 +650,9 @@ button:active:not(:disabled) { transform: scale(.985); }
 .desktop-star-prompt { position: fixed; z-index: 140; right: 24px; bottom: 24px; width: min(380px, calc(100vw - 48px)); padding: 20px; border: 1px solid var(--border); border-radius: 16px; background: var(--glass-solid); color: var(--text-1); box-shadow: 0 12px 40px rgb(0 0 0 / .18); }
 .desktop-star-prompt strong { display: block; font-size: 14px; }
 .desktop-star-prompt p { margin: 10px 0 16px; color: var(--text-2); font-size: 12px; line-height: 1.7; }
-.desktop-star-prompt > div { display: flex; justify-content: flex-end; gap: 8px; }
+.desktop-star-prompt > div { display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
+.desktop-star-prompt .desktop-secondary,
+.desktop-star-prompt .desktop-primary { width: auto; height: 36px; padding: 0 16px; border-radius: 10px; font-size: 12.5px; white-space: nowrap; flex-shrink: 0; }
 
 /* ========== 连接引导与收起状态 ========== */
 .desktop-loading { height: 100dvh; display: grid; place-items: center; color: var(--glass-muted); }

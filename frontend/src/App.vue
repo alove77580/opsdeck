@@ -14,6 +14,8 @@ const ContainerBrowser = defineAsyncComponent(() => import('./ContainerBrowser.v
 const DockerCleanup = defineAsyncComponent(() => import('./DockerCleanup.vue'))
 import { version as packageVersion } from '../package.json'
 import DesktopDownload from './DesktopDownload.vue'
+import ServerUpdateBanner from './ServerUpdateBanner.vue'
+const serverUpdateRef = ref<InstanceType<typeof ServerUpdateBanner>>()
 const appVersion = ref(import.meta.env.VITE_APP_VERSION || packageVersion)
 const versionDetail = ref('本地构建版本；实际上线版本以成功部署记录为准')
 let versionCheckedAt = 0
@@ -626,13 +628,14 @@ async function login() {
     }
     let authenticated: User
     try {
-      authenticated = await post<User>('/api/login', {
+      const payload: Record<string, unknown> = {
         ...loginForm,
         remember: rememberLogin.value,
         useRemembered: remembered,
-        captchaId: remembered ? '' : loginCaptchaId.value,
-        captchaCode: remembered ? '' : loginCaptchaCode.value.trim(),
-      })
+      }
+      if (!remembered && loginCaptchaId.value) payload.captchaId = loginCaptchaId.value
+      if (!remembered && loginCaptchaCode.value.trim()) payload.captchaCode = loginCaptchaCode.value.trim()
+      authenticated = await post<User>('/api/login', payload)
     } catch (error) {
       if (loginCaptchaProvider.value !== 'off') void refreshLoginCaptcha()
       if (remembered) { rememberedUsername.value = ''; throw new Error('记住的登录凭证已失效，请重新输入密码') }
@@ -1210,6 +1213,7 @@ useSerialPoll(pollSession, () => document.hidden ? 15000 : tasks.value.some(task
           <div v-if="accountMenuOpen" class="account-dropdown" role="menu">
             <div class="account-info"><strong>{{ user.name || user.username }}</strong><small>{{ user.username }} · {{ roleName() }}</small></div>
             <button type="button" role="menuitem" @click="accountMenuOpen = false; navigate('profile')"><Icon name="user" :size="15" />个人设置</button>
+            <button v-if="user.serverUpdateEnabled && user.isSuper && !user.localMode && !user.cloudMode" type="button" role="menuitem" @click="accountMenuOpen = false; serverUpdateRef?.openDetails()"><Icon name="refresh" :size="15" />软件更新</button>
             <button v-if="officialEnabled && user?.cloudMode" type="button" role="menuitem" @click="accountMenuOpen = false; openAccountPage('/console')"><Icon name="sparkles" :size="15" />个人控制台</button>
             <button v-if="officialEnabled && user?.cloudMode && (user?.isSuper || authz.data?.super)" type="button" role="menuitem" @click="accountMenuOpen = false; openAccountPage('/admin')"><Icon name="settings" :size="15" />商业后台</button>
             <!-- 桌面端性能模式由桌面设置统一控制，隐藏业务页灰显占位项。 -->
@@ -1233,6 +1237,7 @@ useSerialPoll(pollSession, () => document.hidden ? 15000 : tasks.value.some(task
       <button type="button" class="nav-collapse" :aria-label="navCollapsed ? '展开侧栏' : '收起侧栏'" :title="navCollapsed ? '展开侧栏' : '收起侧栏'" @click="navCollapsed = !navCollapsed"><Icon name="panel-left" :size="16" /><span>收起侧栏</span></button>
     </aside>
     <main :key="activeWorkspaceGeneration" class="main" :class="{ 'tools-main': !hasSidebar, 'terminal-main': workspace === 'terminal' }">
+      <ServerUpdateBanner v-if="user.serverUpdateEnabled && user.isSuper && !user.localMode && !user.cloudMode" ref="serverUpdateRef" :key="user.id" />
       <!-- 生产环境保持持续可见的细条提示；将“减少二次确认”收拢于横幅右侧，语义合一并释放顶栏空间。 -->
       <div v-if="workspace === 'release' && page !== 'database-releases' && current?.production" class="production-banner" role="note"><Icon name="shield" :size="14" /><strong>生产环境 · {{ current.name }}</strong><span>{{ reducedProductionServer === serverId ? '已减少重复提醒；恢复、删除、清理及权限修改仍需确认。' : '发布、脚本执行与远程修改将额外确认。' }}</span><label class="ui-switch-label production-banner-toggle" title="仅本次页面会话、当前服务器生效。恢复、删除、清理和权限修改仍需确认。"><input type="checkbox" role="switch" class="ui-switch ui-switch-sm ui-switch-warn" :checked="reducedProductionServer === serverId" :disabled="!!busy || !!productionPrompt" @change="reducedProductionServer = ($event.target as HTMLInputElement).checked ? serverId : ''" /><span>减少二次确认</span></label></div>
       <div class="opsdeck-body" :class="{ 'with-terminal': terminalVisible && canTerminal, 'full-terminal': workspace === 'terminal' }">

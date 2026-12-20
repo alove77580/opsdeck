@@ -78,6 +78,8 @@ func main() {
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- server.Serve(ln) }()
 	select {
+	case <-a.UpdateShutdown():
+		stop()
 	case <-ctx.Done():
 	case err := <-serveErr:
 		if !errors.Is(err, http.ErrServerClosed) {

@@ -8,7 +8,7 @@ import (
 	"net/http"
 )
 
-// initCollaboration 预置角色并以用户 ID 幂等导入旧账号，再恢复未完成的跨存储账号操作。
+// initCollaboration 预置角色并以用户 ID 幂等导入旧账号；跨存储恢复在工作区和会话加载后执行。
 func (a *App) initCollaboration() error {
 	ctx := context.Background()
 	a.store.mu.Lock()
@@ -29,7 +29,7 @@ func (a *App) initCollaboration() error {
 	if imported > 0 {
 		log.Printf("已将 %d 个旧账号导入新的角色授权体系", imported)
 	}
-	return a.recoverAccountOperations()
+	return nil
 }
 
 // Close 关闭协作数据库连接；服务退出或测试清理时调用。

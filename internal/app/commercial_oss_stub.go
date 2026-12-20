@@ -231,7 +231,7 @@ func (a *App) requireCommercialAdmin(w http.ResponseWriter, r *http.Request) (Us
 		failErr(w, err)
 		return User{}, false
 	}
-	if !z.Super && u.Role != "admin" {
+	if !z.Super {
 		fail(w, 403, "仅超级管理员可访问该管理接口")
 		return User{}, false
 	}

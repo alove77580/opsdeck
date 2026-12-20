@@ -1,0 +1,32 @@
+# 作者：Lethe；创建日期：2026-12-20。
+# 在项目根目录执行 docker compose -f deploy/docker-compose.private.example.yml up -d --build。
+# 首次准备 oss-bundle/，解压与本机架构匹配的私有版发布包；不使用商业构建。
+# data/ 必须预先创建，并授予 UID/GID 10001 写权限；迁移时直接使用原业务数据目录。
+# 全新安装使用原有一次性初始化流程：在本机安全准备 data/bootstrap-password，至少 12 位，启动成功后程序自动删除。
+services:
+  opsdeck:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    user: "10001:10001"
+    ports:
+      - "18092:8088"
+    environment:
+      AUTOSHIP_PRIVATE_UPDATES: "1"
+      AUTOSHIP_UPDATE_CHANNEL: stable
+      AUTOSHIP_ADMIN_PASSWORD_FILE: /data/bootstrap-password
+      # 可选：配置自有云端的公开配置接口，线路变更将于下次检查或下载时自动同步。
+      # AUTOSHIP_DISTRIBUTION_CONFIG_URL: https://updates.example.com/api/distribution/public-config
+      GITHUB_RELEASE_REPO: alove77580/opsdeck
+      # 默认复用公共国内代理列表，最后尝试 GitHub 直连；可用 AUTOSHIP_DISTRIBUTION_MIRRORS 覆盖，兼容 GITHUB_PROXY_MIRRORS。
+    volumes:
+      - ../data:/data
+      - ../oss-bundle:/opt/autoship:ro
+    stop_grace_period: 45s
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "2", "-O", "/dev/null", "http://127.0.0.1:8088/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 100s

@@ -2,6 +2,14 @@
   "schemaVersion": 1,
   "entries": [
     {
+      "id": "private-docker-online-update-20261220",
+      "date": "2026-12-20",
+      "category": "新增",
+      "title": "私有部署 Docker 版在线更新",
+      "description": "管理员可检查、下载并重启更新。程序与页面完整切换，启动失败自动恢复上一版本；复用 GitHub 签名分发与国内加速线路，可选同步云端公开线路配置。商业版不提供自更新入口。",
+      "scopes": ["frontend", "backend", "deployment"]
+    },
+    {
       "id": "fnos-legacy-connection-entry-20261218",
       "date": "2026-12-18",
       "category": "修复",

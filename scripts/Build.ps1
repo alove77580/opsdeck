@@ -48,7 +48,7 @@ try {
     $bundleDirectory = Join-Path $outputDirectory ('bundle-' + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $bundleDirectory | Out-Null
     # 外层 @() 防止单元素结果被展开为字符串，导致后续 += 变成字符串拼接。
-    $members = @(if ($desktopOnly) { 'bundle.json' } else { 'Dockerfile', 'bundle.json', 'changelog.json', 'release-version.json' })
+    $members = @(if ($desktopOnly) { 'bundle.json' } else { 'Dockerfile', 'entrypoint.sh', 'bundle.json', 'changelog.json', 'release-version.json' })
     if (-not $desktopOnly) { Copy-Item -LiteralPath $reservation -Destination (Join-Path $bundleDirectory 'release-version.json') }
     if (-not $SkipDesktop) {
         Invoke-Checked 'node' @((Join-Path $scriptDirectory 'release-tools.cjs'), 'desktop', $bundleDirectory, $DesktopChannel)
@@ -76,7 +76,10 @@ try {
         $members += 'web'
     }
     [IO.File]::WriteAllText((Join-Path $bundleDirectory 'bundle.json'), (@{ mode = $Mode; architecture = $Architecture; desktopChannel = $DesktopChannel; deploymentLayout = 'mounted-v1' } | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
-    if (-not $desktopOnly) { Copy-Item -LiteralPath (Join-Path $projectRoot 'deploy/Dockerfile') -Destination $bundleDirectory }
+    if (-not $desktopOnly) {
+        Copy-Item -LiteralPath (Join-Path $projectRoot 'deploy/Dockerfile') -Destination $bundleDirectory
+        Copy-Item -LiteralPath (Join-Path $projectRoot 'deploy/entrypoint.sh') -Destination $bundleDirectory
+    }
     $env:GOOS = 'windows'; $env:GOARCH = 'amd64'
     Invoke-Checked 'go' @('build', '-trimpath', '-ldflags=-s -w', '-o', (Join-Path $outputDirectory 'autoship-deploy.exe'), './cmd/deploy')
     $archiveName = if ($Mode -eq 'all') { "autoship-linux-$Architecture.tar.gz" } else { "autoship-$Mode-linux-$Architecture.tar.gz" }

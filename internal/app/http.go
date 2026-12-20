@@ -38,6 +38,7 @@ type attempt struct {
 	Since time.Time
 }
 type App struct {
+	serverUpdate *serverUpdateState              // 私有部署更新状态与优雅退出通知
 	workspaces   *workspaceState                 // 组织与邀请元数据
 	desktopCodes map[string]desktopAuthorization // 一次性桌面授权码，由会话锁保护
 	points       *pointsState                    // 积分规则与账本状态
@@ -105,6 +106,10 @@ func New(dir, webDir string) (*App, error) {
 		return nil, err
 	}
 	a.loadSessions()
+	if err = a.recoverAccountOperations(); err != nil {
+		_ = a.collab.close()
+		return nil, err
+	}
 	return a, nil
 }
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -275,13 +280,17 @@ func (a *App) newHandler() http.Handler {
 	a.registerOAuthAndProfile(m)
 	a.registerWorkspace(m)
 	a.registerDesktopAuth(m)
+	a.registerServerUpdates(m)
 	a.registerAnnouncementsAndRelayPing(m)
 	rt("GET /api/my-notifications", "", a.listMyNotifications)
 	rt("POST /api/my-notifications", "", a.updateMyNotifications)
-	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
+	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]string{"status": "ok", "version": a.serverVersion()})
+	})
 	m.HandleFunc("GET /api/version", a.releaseVersionHTTP)
 	m.HandleFunc("GET /api/desktop-downloads", a.desktopDownloadsHTTP)
 	m.HandleFunc("GET /api/distribution/resolve", a.distributionResolveHTTP)
+	m.HandleFunc("GET /api/distribution/public-config", a.publicDistributionConfigHTTP)
 	m.HandleFunc("GET /api/admin/commercial/distribution", a.adminDistributionHTTP)
 	m.HandleFunc("POST /api/admin/commercial/distribution", a.adminDistributionHTTP)
 	m.HandleFunc("POST /api/admin/commercial/distribution/refresh", a.adminDistributionRefreshHTTP)
@@ -334,18 +343,19 @@ func (a *App) newHandler() http.Handler {
 		licStatus := a.evaluateInstalledLicenseLocked(a.now())
 		a.store.mu.RUnlock()
 		payload := map[string]any{
-			"id":                u.ID,
-			"username":          u.Username,
-			"name":              u.Name,
-			"email":             u.Email,
-			"avatar":            avatar,
-			"plan":              sub.Plan,
-			"entitlements":      sub.Entitlements,
-			"licenseStatus":     licStatus,
-			"role":              u.Role,
-			"isSuper":           z.Super || u.Role == "admin",
-			"cloudMode":         isCloudMode(),
-			"permissionVersion": a.permissionVersion(r, u.ID, z),
+			"id":                  u.ID,
+			"username":            u.Username,
+			"name":                u.Name,
+			"email":               u.Email,
+			"avatar":              avatar,
+			"plan":                sub.Plan,
+			"entitlements":        sub.Entitlements,
+			"licenseStatus":       licStatus,
+			"role":                u.Role,
+			"isSuper":             z.Super || u.Role == "admin",
+			"cloudMode":           isCloudMode(),
+			"serverUpdateEnabled": serverUpdateEnabled,
+			"permissionVersion":   a.permissionVersion(r, u.ID, z),
 		}
 		if a.hasValidLocalToken(r) {
 			payload["localMode"] = true
@@ -466,6 +476,9 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// 登录发证与管理员重置、删除互斥，保证撤销完成后不会补发旧凭证。
+	a.accountMu.Lock()
+	defer a.accountMu.Unlock()
 	a.store.mu.Lock()
 	var u User
 	loginKey := strings.TrimSpace(in.Username)
@@ -576,15 +589,16 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	a.recordDAU(r, u.ID)
 	sub := a.effectiveSubscriptionLocked(u, now)
 	writeJSON(w, 200, map[string]any{
-		"id":        u.ID,
-		"username":  u.Username,
-		"name":      u.Name,
-		"email":     u.Email,
-		"avatar":    u.Avatar,
-		"plan":      sub.Plan,
-		"role":      u.Role,
-		"isSuper":   u.Role == "admin",
-		"cloudMode": isCloudMode(),
+		"id":                  u.ID,
+		"username":            u.Username,
+		"name":                u.Name,
+		"email":               u.Email,
+		"avatar":              u.Avatar,
+		"plan":                sub.Plan,
+		"role":                u.Role,
+		"isSuper":             u.Role == "admin",
+		"cloudMode":           isCloudMode(),
+		"serverUpdateEnabled": serverUpdateEnabled,
 	})
 }
 func (a *App) listServers(w http.ResponseWriter, r *http.Request) {

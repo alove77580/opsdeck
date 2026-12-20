@@ -538,14 +538,9 @@ func (a *App) updateUser(w http.ResponseWriter, r *http.Request) {
 
 // revokeSessions 撤销账号全部登录会话。
 func (a *App) revokeSessions(userID string) {
-	a.mu.Lock()
-	for token, s := range a.sessions {
-		if s.User.ID == userID {
-			delete(a.sessions, token)
-		}
+	if err := a.revokeAccountCredentials(userID); err != nil {
+		log.Printf("保存账号会话撤销状态失败：%v", err)
 	}
-	a.persistSessionsLocked("撤销账号会话")
-	a.mu.Unlock()
 }
 
 // assignUserRoles 为用户分配角色；待修复的创建中账号在此完成启用。
@@ -683,107 +678,26 @@ func (a *App) setUserEnabled(w http.ResponseWriter, r *http.Request, enable bool
 func (a *App) disableUser(w http.ResponseWriter, r *http.Request) { a.setUserEnabled(w, r, false) }
 func (a *App) enableUser(w http.ResponseWriter, r *http.Request)  { a.setUserEnabled(w, r, true) }
 
-// deleteUser 删除账号：先持久化“删除中”阻止新操作并撤销会话，再删除旧用户，最后清理角色；保留历史快照。
+// deleteUser 保留工作台权限校验，复用商业后台的彻底清理流程。
 func (a *App) deleteUser(w http.ResponseWriter, r *http.Request) {
 	actor, ok := a.require(w, r, "system.users.manage")
 	if !ok {
 		return
 	}
-	id := r.PathValue("id")
-	if id == actor.ID {
-		fail(w, 400, "不能删除当前登录账号")
+	dissolve, ok := deleteDissolveOption(w, r)
+	if !ok {
 		return
 	}
-	if !a.userExists(id) {
-		fail(w, 404, "账号不存在")
-		return
-	}
-	a.accountMu.Lock()
-	defer a.accountMu.Unlock()
-	now := a.now()
-	reqID := requestID(r)
-	err := a.collab.write(r.Context(), func(tx *sql.Tx) error {
-		var state string
-		if e := tx.QueryRowContext(r.Context(), `SELECT state FROM account_lifecycle WHERE user_id = ?`, id).Scan(&state); e != nil {
-			// 未迁移账号补一条记录再删除，避免遗留可登录状态。
-			if _, e = tx.ExecContext(r.Context(), `INSERT INTO account_lifecycle(user_id, state, updated_at) VALUES(?, 'disabled', ?)`, id, ms(now)); e != nil {
-				return e
-			}
-			state = "disabled"
-		}
-		if state == "deleted" || state == "deleting" {
-			return httpError(409, "账号正在删除或已删除")
-		}
-		blockers, e := handoverBlockers(r.Context(), tx, id)
-		if e != nil {
-			return e
-		}
-		if len(blockers) > 0 {
-			return httpError(409, "删除前请先移交："+strings.Join(blockers, "；"))
-		}
-		if _, e = tx.ExecContext(r.Context(), `UPDATE account_lifecycle SET state = 'deleting', operation = 'delete', operation_id = ?, permission_version = permission_version + 1, updated_at = ? WHERE user_id = ?`, newID(), ms(now), id); e != nil {
-			return e
-		}
-		if e = ensureSuperAdminRemains(r.Context(), tx); e != nil {
-			return e
-		}
-		return writeAudit(r.Context(), tx, now, auditEntry{ActorID: actor.ID, ActorName: userDisplay(actor), Action: "user.delete", ResourceKind: "user", ResourceID: id, Before: state, RequestID: reqID})
-	})
-	if err != nil {
+	if err := a.deleteAccount(r.Context(), actor, r.PathValue("id"), dissolve, requestID(r)); err != nil {
 		failErr(w, err)
-		return
-	}
-	a.revokeSessions(id)
-	if err = a.finishUserDeletion(r.Context(), id); err != nil {
-		// 安全停用已经生效；旧用户清理失败时由启动恢复继续，管理员可在列表中看到“删除中”。
-		log.Printf("删除账号 %s 的后续清理未完成，将在启动时恢复：%v", id, err)
-		fail(w, 500, "账号已停用，但删除清理未完成，系统将在重启时继续")
 		return
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
-// finishUserDeletion 完成删除中账号的旧存储清理与角色解绑，可重复执行。
+// finishUserDeletion 兼容原恢复入口，所有账号删除统一使用可重入清理。
 func (a *App) finishUserDeletion(ctx context.Context, id string) error {
-	a.store.mu.Lock()
-	previous := a.store.state.Users
-	next := []User{}
-	removed := false
-	for _, x := range previous {
-		if x.ID == id {
-			removed = true
-			continue
-		}
-		next = append(next, x)
-	}
-	if removed {
-		a.store.state.Users = next
-		if err := a.store.saveLocked(); err != nil {
-			a.store.state.Users = previous
-			a.store.mu.Unlock()
-			return err
-		}
-	}
-	a.store.mu.Unlock()
-	now := a.now()
-	return a.collab.write(ctx, func(tx *sql.Tx) error {
-		stmts := []string{
-			`DELETE FROM user_roles WHERE user_id = ?`,
-			`DELETE FROM reporting_relations WHERE user_id = ? OR manager_id = ?`,
-			`UPDATE project_members SET left_at = ? WHERE user_id = ? AND left_at IS NULL`,
-			`UPDATE project_members SET manager_id = NULL WHERE manager_id = ?`,
-			`UPDATE notification_bindings SET enabled = 0, updated_at = ? WHERE user_id = ?`,
-			`UPDATE notification_deliveries SET status = 'void', last_error = '收件人已删除', updated_at = ? WHERE recipient_id = ? AND status IN ('pending','sending')`,
-			`UPDATE account_lifecycle SET state = 'deleted', operation = NULL, operation_id = NULL, updated_at = ? WHERE user_id = ?`,
-		}
-		args := [][]any{{id}, {id, id}, {ms(now), id}, {id}, {ms(now), id}, {ms(now), id}, {ms(now), id}}
-		for i, s := range stmts {
-			if _, err := tx.ExecContext(ctx, s, args[i]...); err != nil {
-				return err
-			}
-		}
-		return bumpAuthzEpoch(ctx, tx)
-	})
+	return a.purgeUserData(ctx, id)
 }
 
 // recoverAccountOperations 在启动时恢复未完成的跨存储账号操作。

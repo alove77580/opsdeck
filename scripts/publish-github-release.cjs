@@ -68,6 +68,29 @@ function prepareDesktop(input, output, channel = 'stable') {
   console.log(`已准备双平台签名发布附件：${target}`);
   return target;
 }
+function prepareServer(input, output, channel = 'stable') {
+  const server = require('./server-release.cjs');
+  if (!['stable', 'beta'].includes(channel)) throw Error('发布通道无效');
+  const privateKey = key('desktop'), version = server.version();
+  const target = safeDirectory(output), assets = [];
+  const inputFiles = fs.readdirSync(input, { recursive: true });
+  for (const arch of ['amd64', 'arm64']) {
+    const name = server.assetName(version, arch), matches = inputFiles.filter(file => path.basename(file) === name);
+    if (matches.length !== 1) throw Error(`必须提供唯一更新附件：${name}`);
+    const bytes = fs.readFileSync(path.join(input, matches[0]));
+    fs.writeFileSync(path.join(target, name), bytes);
+    assets.push({ arch, name, size: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex') });
+  }
+  const tag = `server-v${version}${channel === 'beta' && !version.includes('-') ? '-beta' : ''}`;
+  if (process.env.GITHUB_REF_TYPE === 'tag' && process.env.GITHUB_REF_NAME !== tag) throw Error('触发标签与源码版本、通道不一致');
+  const payload = { schemaVersion: 1, edition: 'oss', version, channel, assets, releaseNotes: server.releaseNotes() };
+  const plan = { kind: 'server', tag, channel, repository: repo, version };
+  server.verify(payload, target, plan);
+  write(target, 'server-release.json', sign(payload, privateKey));
+  write(target, 'release-plan.json', plan);
+  verifyPrepared(target, plan);
+  return target;
+}
 async function preparePlugins(output, channel = 'stable') {
   if (!['stable', 'beta'].includes(channel)) throw Error('发布通道必须为 stable 或 beta');
   const privateKey = key('plugin');
@@ -142,13 +165,21 @@ async function publish(directory) {
   // 禁止覆盖已存在的版本；失败草稿也需要管理员检查后处理。
   const existing = await fetch(`${api}/releases/tags/${encodeURIComponent(plan.tag)}`, { headers: { Authorization: `Bearer ${secret}`, Accept: 'application/vnd.github+json' } });
   if (existing.status !== 404) throw Error('此发布标签已存在或状态不可确认，禁止覆盖版本');
-  const release = await request(`${api}/releases`, 'POST', { tag_name: plan.tag, target_commitish: process.env.GITHUB_SHA || 'main', name: plan.tag, draft: true, prerelease: plan.channel === 'beta', body: plan.kind === 'desktop' ? 'Rust 桌面客户端，包含 Windows x64 和 macOS Intel / Apple 芯片通用包。Mac 使用手动安装。' : '完整签名插件目录与独立开源插件包。' });
+  const release = await request(`${api}/releases`, 'POST', { tag_name: plan.tag, target_commitish: process.env.GITHUB_SHA || 'main', name: plan.tag, draft: true, prerelease: plan.channel === 'beta', body: plan.kind === 'server' ? '开源私有部署 Docker 更新包，仅包含 Linux amd64 / arm64 后端与 Web 工作台。' : plan.kind === 'desktop' ? 'Rust 桌面客户端，包含 Windows x64 和 macOS Intel / Apple 芯片通用包。Mac 使用手动安装。' : '完整签名插件目录与独立开源插件包。' });
   try {
     for (const name of fs.readdirSync(directory).filter(name => name !== 'release-plan.json')) {
       const bytes = fs.readFileSync(path.join(directory, name));
       const asset = await request(`${release.upload_url.split('{')[0]}?name=${encodeURIComponent(name)}`, 'POST', bytes, true);
       if (asset.size !== bytes.length || asset.state !== 'uploaded') throw Error(`GitHub 附件校验失败：${name}`);
       if (asset.digest && asset.digest !== `sha256:${crypto.createHash('sha256').update(bytes).digest('hex')}`) throw Error(`GitHub 附件摘要不符：${name}`);
+      if (plan.kind === 'server') {
+        // 从草稿重新下载核验实际字节和签名，确认完整后才允许公开。
+        const response = await fetch(`${api}/releases/assets/${asset.id}`, { headers: { Authorization: `Bearer ${secret}`, Accept: 'application/octet-stream' }, signal: AbortSignal.timeout(180000) });
+        if (!response.ok) throw Error('草稿附件回读失败');
+        const received = Buffer.from(await response.arrayBuffer());
+        if (!received.equals(bytes)) throw Error('草稿回读与本地附件不一致');
+        if (name === 'server-release.json') fmt.verify(JSON.parse(received), fs.readFileSync(path.join(root, 'scripts/update-public.pem')));
+      }
     }
     await request(`${api}/releases/${release.id}`, 'PATCH', { draft: false, make_latest: plan.kind === 'desktop' && plan.channel === 'stable' ? 'true' : 'false' });
     console.log(`已公开 GitHub Release：${plan.tag}`);
@@ -174,6 +205,10 @@ function verifyPrepared(directory, plan = json(path.join(directory, 'release-pla
         if (actual.size !== file.size || actual.sha512 !== file.sha512) throw Error('安装包与签名不一致');
       }
     }
+  } else if (plan.kind === 'server') {
+    const payload = readSigned('server-release.json', 'update-public.pem');
+    require('./server-release.cjs').verify(payload, directory, plan);
+    for (const file of payload.assets) expected.add(file.name);
   } else if (plan.kind === 'plugins') {
     if (plan.tag !== `plugins-v${plan.revision}${plan.channel === 'beta' ? '-beta' : ''}`) throw Error('插件发布标签无效');
     const catalog = readSigned(plan.channel === 'beta' ? 'catalog-v2-beta.json' : 'catalog-v2.json','plugin-public.pem');
@@ -194,10 +229,11 @@ function verifyPrepared(directory, plan = json(path.join(directory, 'release-pla
   }
   return true;
 }
-module.exports = { prepareDesktop, preparePlugins, publish, sign, describe, verifyPrepared };
+module.exports = { prepareDesktop, prepareServer, preparePlugins, publish, sign, describe, verifyPrepared };
 if (require.main === module) (async () => {
   const [action, input, output, channel] = process.argv.slice(2);
   if (action === 'prepare-desktop') prepareDesktop(path.resolve(input), path.resolve(output), channel || 'stable');
+  else if (action === 'prepare-server') prepareServer(path.resolve(input), path.resolve(output), channel || 'stable');
   else if (action === 'prepare-plugins') await preparePlugins(path.resolve(input), output || 'stable');
   else if (action === 'publish') await publish(path.resolve(input));
   else throw Error('用法：prepare-desktop <双平台产物目录> <新暂存目录> [stable|beta]；prepare-plugins <新暂存目录> [stable|beta]；publish <暂存目录>');

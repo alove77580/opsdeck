@@ -496,9 +496,9 @@ try:
             name = member.name.removeprefix('./')
             if name in ['', '.'] and member.isdir():
                 continue
-            if name.startswith('/') or '..' in name.split('/') or '\\' in name or not (member.isfile() or member.isdir()) or not (name in ['autoship', 'Dockerfile', 'bundle.json', 'changelog.json', 'release-version.json', 'web', 'desktop-updates'] or name.startswith('web/') or name.startswith('desktop-updates/')):
+            if name.startswith('/') or '..' in name.split('/') or '\\' in name or not (member.isfile() or member.isdir()) or not (name in ['autoship', 'Dockerfile', 'entrypoint.sh', 'bundle.json', 'changelog.json', 'release-version.json', 'web', 'desktop-updates'] or name.startswith('web/') or name.startswith('desktop-updates/')):
                 raise RuntimeError('部署包包含不允许的路径或文件类型')
-            if name in seen or (member.isdir() and name in ['autoship', 'Dockerfile', 'bundle.json', 'changelog.json', 'release-version.json']):
+            if name in seen or (member.isdir() and name in ['autoship', 'Dockerfile', 'entrypoint.sh', 'bundle.json', 'changelog.json', 'release-version.json']):
                 raise RuntimeError('部署包包含重复路径或错误文件类型')
             seen.add(name)
             if (mode == 'backend' and (name == 'web' or name.startswith('web/'))) or (mode == 'frontend' and name == 'autoship'):

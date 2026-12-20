@@ -31,6 +31,9 @@ func (a *App) cleanDesktopCodesLocked(now time.Time) {
 	}
 }
 func (a *App) desktopApproveHTTP(w http.ResponseWriter, r *http.Request) {
+	// 与账号密码重置和删除串行，防止旧会话在撤销之后补发授权码。
+	a.accountMu.Lock()
+	defer a.accountMu.Unlock()
 	u, ok := a.require(w, r, "")
 	if !ok {
 		return
@@ -77,6 +80,8 @@ func validPKCEVerifier(v string) bool {
 	return true
 }
 func (a *App) desktopTokenHTTP(w http.ResponseWriter, r *http.Request) {
+	a.accountMu.Lock()
+	defer a.accountMu.Unlock()
 	var in struct {
 		Code         string `json:"code"`
 		CodeVerifier string `json:"codeVerifier"`

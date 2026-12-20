@@ -17,12 +17,13 @@ import (
 
 // Workspace 是个人空间或组织的独立资源边界。
 type Workspace struct {
-	ID          string    `json:"id"`          // 工作区编号
-	Type        string    `json:"type"`        // personal 或 org
-	Name        string    `json:"name"`        // 工作区名称
-	OwnerUserID string    `json:"ownerUserId"` // 所有者编号
-	OwnerName   string    `json:"ownerName"`   // 所有者名称
-	CreatedAt   time.Time `json:"createdAt"`   // 创建时间
+	Deleting    bool      `json:"deleting,omitempty"` // 正在随账号清理，拒绝成员继续访问和接受邀请
+	ID          string    `json:"id"`                 // 工作区编号
+	Type        string    `json:"type"`               // personal 或 org
+	Name        string    `json:"name"`               // 工作区名称
+	OwnerUserID string    `json:"ownerUserId"`        // 所有者编号
+	OwnerName   string    `json:"ownerName"`          // 所有者名称
+	CreatedAt   time.Time `json:"createdAt"`          // 创建时间
 }
 type WorkspaceMember struct {
 	WorkspaceID      string    `json:"workspaceId"`                // 工作区编号
@@ -214,6 +215,12 @@ func newWorkspaceMember(id string, u User, role string, now time.Time) Workspace
 func (a *App) ensurePersonalWorkspace(u User) (Workspace, error) {
 	a.workspaces.mu.Lock()
 	defer a.workspaces.mu.Unlock()
+	if state := a.accountState(context.Background(), u.ID); state == "deleting" || state == "deleted" {
+		return Workspace{}, httpError(409, "账号正在删除")
+	}
+	if !a.userExists(u.ID) {
+		return Workspace{}, httpError(404, "账号不存在")
+	}
 	ws := a.personalLocked(u)
 	return ws, a.saveWorkspacesLocked()
 }
@@ -239,6 +246,9 @@ func (a *App) resolveRequestWorkspace(r *http.Request, u User) (Workspace, Works
 func (a *App) memberWorkspaceLocked(id, uid string) (Workspace, WorkspaceMember, error) {
 	for _, ws := range a.workspaces.data.Workspaces {
 		if ws.ID == id {
+			if ws.Deleting {
+				return Workspace{}, WorkspaceMember{}, httpError(409, "工作区正在删除")
+			}
 			for _, m := range a.workspaces.data.Members {
 				if m.WorkspaceID == id && m.UserID == uid {
 					return ws, m, nil
@@ -796,7 +806,7 @@ func (a *App) workspaceInviteHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	reason := ""
 	switch {
-	case index < 0 || ws.ID == "":
+	case index < 0 || ws.ID == "" || ws.Deleting:
 		reason = "邀请不存在"
 	case inv.Revoked:
 		reason = "邀请已撤销"

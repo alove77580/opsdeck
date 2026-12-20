@@ -25,6 +25,9 @@ import (
 	"time"
 )
 
+// 默认加速线路由发布目录和私有部署更新共同使用，最后由 distributionURLs 补上直连。
+var defaultDistributionMirrors = []string{"https://gh-proxy.org/", "https://v4.gh-proxy.org/", "https://v6.gh-proxy.org/", "https://cdn.gh-proxy.org/"}
+
 var distributionUpdateKey = signingkeys.UpdatePublicKeyPEM
 var distributionPluginKey = signingkeys.PluginPublicKeyPEM
 
@@ -56,12 +59,15 @@ type distributionSnapshot struct {
 	Entries    map[string]distributionEntry `json:"entries"`    // 旧协议路径到 GitHub 附件的映射
 }
 type distributionState struct {
-	mu          sync.Mutex
-	refreshMu   sync.Mutex
-	config      distributionConfig
-	snapshot    distributionSnapshot
-	lastAttempt time.Time
-	lastError   string
+	publicConfig       *distributionConfig // 可选远端公共线路缓存，不覆盖本机设置
+	publicConfigURL    string              // 缓存来源
+	publicConfigLoaded bool                // 是否已读取磁盘缓存
+	mu                 sync.Mutex
+	refreshMu          sync.Mutex
+	config             distributionConfig
+	snapshot           distributionSnapshot
+	lastAttempt        time.Time
+	lastError          string
 }
 
 var distributionRepositoryPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$`)
@@ -80,7 +86,7 @@ func validateDistributionConfig(c distributionConfig) error {
 		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Port() != "" || u.Path != "/" {
 			return errors.New("加速前缀必须为 HTTPS 根地址并以 / 结尾")
 		}
-		if strings.EqualFold(u.Hostname(), "localhost") || netPrivateDistributionHost(u.Hostname()) {
+		if validatePublicDistributionURL(prefix) != nil {
 			return errors.New("加速线路不能指向本机或内网")
 		}
 	}
@@ -93,12 +99,19 @@ func (a *App) distributionState() *distributionState {
 	if a.distribution != nil {
 		return a.distribution
 	}
-	c := distributionConfig{Enabled: isCloudMode() || os.Getenv("AUTOSHIP_DISTRIBUTION_ENABLED") == "true", Repository: "alove77580/opsdeck", Mirrors: []string{"https://gh-proxy.com/"}}
+	c := distributionConfig{Enabled: isCloudMode() || os.Getenv("AUTOSHIP_DISTRIBUTION_ENABLED") == "true", Repository: "alove77580/opsdeck", Mirrors: append([]string(nil), defaultDistributionMirrors...)}
 	if value := os.Getenv("GITHUB_RELEASE_REPO"); value != "" {
 		c.Repository = value
 	}
-	if value := os.Getenv("GITHUB_PROXY_MIRRORS"); value != "" {
-		c.Mirrors = strings.Split(value, ",")
+	value := os.Getenv("AUTOSHIP_DISTRIBUTION_MIRRORS")
+	if value == "" {
+		value = os.Getenv("GITHUB_PROXY_MIRRORS")
+	}
+	if value != "" {
+		c.Mirrors = strings.FieldsFunc(value, func(r rune) bool { return r == ',' || r == '\n' || r == '\r' })
+		for i := range c.Mirrors {
+			c.Mirrors[i] = strings.TrimSpace(c.Mirrors[i])
+		}
 	}
 	state := &distributionState{config: c}
 	if a.store != nil {
@@ -122,8 +135,13 @@ func (a *App) distributionState() *distributionState {
 }
 func distributionURLs(raw string, mirrors []string) []string {
 	result := make([]string, 0, len(mirrors)+1)
+	seen := map[string]bool{}
 	for _, prefix := range mirrors {
-		result = append(result, prefix+raw)
+		address := prefix + raw
+		if address != raw && !seen[address] {
+			result = append(result, address)
+			seen[address] = true
+		}
 	}
 	return append(result, raw)
 }
@@ -170,7 +188,7 @@ func fetchDistributionJSON(ctx context.Context, urls []string, limit int64) ([]b
 			}
 			req.Header.Set("Accept", "application/json")
 			req.Header.Set("User-Agent", "OpsDeck-Distribution")
-			response, err := http.DefaultClient.Do(req)
+			response, err := distributionHTTPClient.Do(req)
 			if err != nil {
 				return nil, err
 			}
@@ -414,6 +432,10 @@ func writeDistributionJSON(filename string, value any) error {
 	name := temp.Name()
 	defer os.Remove(name)
 	if _, err = temp.Write(raw); err != nil {
+		temp.Close()
+		return err
+	}
+	if err = temp.Sync(); err != nil {
 		temp.Close()
 		return err
 	}

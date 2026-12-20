@@ -580,13 +580,14 @@ async function login() {
     }
     let authenticated: User
     try {
-      authenticated = await post<User>('/api/login', {
+      const payload: Record<string, unknown> = {
         ...loginForm,
         remember: rememberLogin.value,
         useRemembered: remembered,
-        captchaId: remembered ? '' : loginCaptchaId.value,
-        captchaCode: remembered ? '' : loginCaptchaCode.value.trim(),
-      })
+      }
+      if (!remembered && loginCaptchaId.value) payload.captchaId = loginCaptchaId.value
+      if (!remembered && loginCaptchaCode.value.trim()) payload.captchaCode = loginCaptchaCode.value.trim()
+      authenticated = await post<User>('/api/login', payload)
     } catch (error) {
       if (loginCaptchaProvider.value !== 'off') void refreshLoginCaptcha()
       if (remembered) { rememberedUsername.value = ''; throw new Error('记住的登录凭证已失效，请重新输入密码') }

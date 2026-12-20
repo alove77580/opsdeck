@@ -1,0 +1,81 @@
+# 作者：Lethe；创建日期：2026-12-20。
+name: 私有部署服务端发布
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 签名并公开到 GitHub Releases
+        type: boolean
+        default: false
+      channel:
+        description: 发布通道
+        type: choice
+        options: [stable, beta]
+        default: stable
+  push:
+    tags: ['server-v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: 构建私有版页面
+        working-directory: frontend
+        env:
+          VITE_ENABLE_COMMERCIAL: 'false'
+        shell: bash
+        run: |
+          export VITE_APP_VERSION="$(node -p "require('../release/version.json').version")"
+          npm ci
+          npm run build
+      - name: 构建无商业标签的双架构更新包
+        run: node scripts/server-release.cjs pack '${{ matrix.arch }}' .local/server-artifacts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpsDeck-server-${{ matrix.arch }}
+          path: .local/server-artifacts/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+  publish:
+    needs: build
+    if: github.event_name == 'push' || inputs.publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: server-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: OpsDeck-server-*
+          path: .local/server-input
+      - name: 准备并验签私有版发布
+        env:
+          OPSDECK_UPDATE_SIGNING_KEY: ${{ secrets.OPSDECK_UPDATE_SIGNING_KEY }}
+          RELEASE_CHANNEL: ${{ inputs.channel || (contains(github.ref_name, '-beta') && 'beta' || 'stable') }}
+        run: node scripts/publish-github-release.cjs prepare-server .local/server-input .local/server-release "$RELEASE_CHANNEL"
+      - name: 草稿上传并验证后公开
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/publish-github-release.cjs publish .local/server-release
