@@ -399,6 +399,9 @@ type State struct {
 	Notifications             []NotificationChannel       `json:"notifications,omitempty"`             // 管理员配置的通知渠道，认证配置加密保存
 	Scripts                   []RemoteScript              `json:"scripts"`                             // 只保存远程脚本绑定，不保存脚本正文
 
+	RegistrationConfig  *RegistrationConfig    `json:"registrationConfig,omitempty"`  // 注册邮箱白名单与同 IP 注册上限
+	RegistrationRecords map[string][]time.Time `json:"registrationRecords,omitempty"` // 各来源 IP 最近二十四小时成功创建账号的时间
+
 	SMTPConfig       *SMTPConfig                 `json:"smtpConfig,omitempty"`       // 商业化邮件发信配置，密码密文保存
 	CaptchaConfig    *CaptchaConfig              `json:"captchaConfig,omitempty"`    // 商业化人机验证配置，Secret Key 密文保存
 	EpayConfig       *EpayConfig                 `json:"epayConfig,omitempty"`       // 商业化易支付配置，商户密钥密文保存

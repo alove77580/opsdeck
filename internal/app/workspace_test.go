@@ -380,7 +380,7 @@ func TestWorkspaceRegistrationAndResourceTypes(t *testing.T) {
 	e := newWorkspaceTestEnv(t)
 	register := func(name string) (User, []*http.Cookie) {
 		password, _ := oauthRandom()
-		email := name + "@example.invalid"
+		email := name + "@outlook.com"
 		code, _ := oauthRandom()
 		e.a.commercial.mu.Lock()
 		e.a.commercial.codes["register:"+email] = &emailVerifyEntry{Code: code, Purpose: "register", ExpiresAt: e.a.sessionNow().Add(time.Minute)}
@@ -436,7 +436,7 @@ func TestWorkspaceRegistrationAndResourceTypes(t *testing.T) {
 	}
 	runtime := e.a.oauthState()
 	runtime.mu.Lock()
-	third, err := e.a.oauthCreateUser(httptest.NewRequest("GET", "http://localhost/", nil), oauthBinding{Provider: "github", Key: "测试第三方身份", Nickname: "第三方用户"}, runtime)
+	third, err := e.a.oauthCreateUser(httptest.NewRequest("GET", "http://localhost/", nil), oauthBinding{Provider: "github", Key: "测试第三方身份", Nickname: "第三方用户", Email: "workspace_oauth@outlook.com", EmailVerified: true}, runtime)
 	runtime.mu.Unlock()
 	if err != nil {
 		t.Fatal(err)

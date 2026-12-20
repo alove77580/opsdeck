@@ -150,6 +150,8 @@ func (a *App) oauthState() *oauthRuntime {
 }
 
 func (a *App) registerOAuthAndProfile(m *http.ServeMux) {
+	m.HandleFunc("GET /api/admin/commercial/registration", a.adminRegistrationHTTP)
+	m.HandleFunc("POST /api/admin/commercial/registration", a.adminRegistrationHTTP)
 	m.HandleFunc("GET /api/admin/commercial/oauth", a.adminOAuthHTTP)
 	m.HandleFunc("POST /api/admin/commercial/oauth", a.adminOAuthHTTP)
 	m.HandleFunc("GET /api/auth/oauth/providers", a.oauthProvidersHTTP)
@@ -745,6 +747,13 @@ func (a *App) oauthCreateUser(r *http.Request, b oauthBinding, runtime *oauthRun
 	u.Avatar = b.Avatar
 	a.store.mu.Lock()
 	defer a.store.mu.Unlock()
+	verifiedEmail := ""
+	if b.EmailVerified {
+		verifiedEmail = b.Email
+	}
+	if err := a.checkRegistrationLocked(r, verifiedEmail); err != nil {
+		return User{}, err
+	}
 	if b.EmailVerified {
 		u.Email = b.Email
 	}
@@ -756,6 +765,7 @@ func (a *App) oauthCreateUser(r *http.Request, b oauthBinding, runtime *oauthRun
 			return User{}, errors.New("用户名生成冲突，请重试")
 		}
 	}
+	rollbackRegistration := a.recordRegistrationLocked(r)
 	before := append([]User(nil), a.store.state.Users...)
 	if a.store.state.Subscriptions == nil {
 		a.store.state.Subscriptions = map[string]UserSubscription{}
@@ -790,6 +800,7 @@ func (a *App) oauthCreateUser(r *http.Request, b oauthBinding, runtime *oauthRun
 		if bindingSaved {
 			_ = writeDistributionJSON(filepath.Join(a.store.dir, "oauth-bindings.json"), runtime.Bindings)
 		}
+		rollbackRegistration()
 		a.store.state.Users = before
 		delete(a.store.state.Subscriptions, u.ID)
 		_ = a.store.saveLocked()
