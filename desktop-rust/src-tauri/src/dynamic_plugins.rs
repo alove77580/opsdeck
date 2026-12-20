@@ -1,0 +1,1176 @@
+// 作者：Lethe；创建日期：2026-12-11。
+// 签名静态插件运行时；每个窗口使用独立回环端口和能力令牌，不共享主体接口权限。
+use crate::plugin_package::{self as package, Catalog, Manifest, Release};
+use axum::{
+    body::Body,
+    extract::State,
+    http::{header, Request, StatusCode},
+    response::{IntoResponse, Response},
+    Router,
+};
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+use tokio::sync::Mutex;
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Installed {
+    release: Release,
+    enabled: bool,
+    #[serde(default)]
+    background: bool,
+    #[serde(default)]
+    epoch: u64,
+    #[serde(default)]
+    worker_epoch: u64,
+}
+#[derive(Default, Serialize, Deserialize)]
+struct Registry {
+    installed: BTreeMap<String, Installed>,
+}
+struct RuntimeState {
+    registry: Registry,
+    catalog: Option<Catalog>,
+    origin: Option<String>,
+    origins: Vec<String>,
+    error: String,
+    channel: String,
+    generation: u64,
+    cards: BTreeMap<String, Value>,
+}
+#[derive(Clone)]
+pub struct DynamicPlugins {
+    app: tauri::AppHandle,
+    root: PathBuf,
+    state: Arc<Mutex<RuntimeState>>,
+    operation: Arc<Mutex<()>>,
+    client: reqwest::Client,
+}
+pub fn init(app: &tauri::AppHandle, data: PathBuf) {
+    let root = data.join("plugins-v2");
+    let _ = fs::create_dir_all(&root);
+    let registry = fs::read(root.join("registry.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Registry>(&b).ok())
+        .unwrap_or_default();
+    let channel = fs::read_to_string(root.join("channel"))
+        .ok()
+        .filter(|c| c == "stable" || c == "beta")
+        .unwrap_or("stable".into());
+    let runtime = DynamicPlugins {
+        app: app.clone(),
+        root,
+        state: Arc::new(Mutex::new(RuntimeState {
+            registry,
+            catalog: None,
+            origin: None,
+            origins: Vec::new(),
+            error: String::new(),
+            channel,
+            generation: 0,
+            cards: BTreeMap::new(),
+        })),
+        operation: Arc::new(Mutex::new(())),
+        client: crate::distribution::client(),
+    };
+    app.manage(runtime.clone());
+    tauri::async_runtime::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(10));
+        loop {
+            interval.tick().await;
+            let ids = {
+                let s = runtime.state.lock().await;
+                s.registry
+                    .installed
+                    .iter()
+                    .filter(|(_, p)| {
+                        p.enabled && p.background && p.release.manifest.background.is_some()
+                    })
+                    .map(|(id, _)| id.clone())
+                    .collect::<Vec<_>>()
+            };
+            for id in ids {
+                let _op = runtime.operation.lock().await;
+                let _ = runtime.open(&id, "__background").await;
+            }
+        }
+    });
+}
+pub fn set_origins(app: &tauri::AppHandle, origins: Vec<String>) {
+    if let Some(runtime) = app.try_state::<DynamicPlugins>() {
+        let runtime = runtime.inner().clone();
+        tauri::async_runtime::spawn(async move {
+            {
+                let mut s = runtime.state.lock().await;
+                s.origins = origins;
+                s.origin = None;
+                s.catalog = None;
+                s.generation += 1;
+            }
+            let _ = runtime.refresh().await;
+        });
+    }
+}
+fn json_write(path: &Path, value: &impl Serialize) -> Result<(), String> {
+    let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4().simple()));
+    let raw = serde_json::to_vec_pretty(value).map_err(|_| "插件状态编码失败")?;
+    fs::write(&tmp, raw)
+        .and_then(|_| fs::rename(&tmp, path))
+        .map_err(|_| "插件状态保存失败".to_owned())
+}
+// 防止用户目录中的软链接、Windows 联接或路径替换跨出插件自己的目录。
+fn no_links(root: &Path, path: &Path) -> Result<(), String> {
+    let relative = path.strip_prefix(root).map_err(|_| "插件目录越界")?;
+    let mut current = root.to_path_buf();
+    for part in std::iter::once(None).chain(relative.components().map(Some)) {
+        if let Some(part) = part {
+            current.push(part);
+        }
+        if let Ok(meta) = fs::symlink_metadata(&current) {
+            if meta.file_type().is_symlink() {
+                return Err("插件目录包含链接".into());
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if meta.file_attributes() & 0x400 != 0 {
+                    return Err("插件目录包含重解析点".into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+async fn download_bytes(
+    client: &reqwest::Client,
+    url: &str,
+    limit: usize,
+) -> Result<Vec<u8>, String> {
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|_| "插件市场连接失败")?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Err("NOT_FOUND".into());
+    }
+    if !response.status().is_success()
+        || response.content_length().is_some_and(|n| n > limit as u64)
+    {
+        return Err("插件下载失败或文件过大".into());
+    }
+    let mut stream = response.bytes_stream();
+    let mut raw = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| "插件下载中断")?;
+        if raw.len() + chunk.len() > limit {
+            return Err("插件下载超过限制".into());
+        }
+        raw.extend_from_slice(&chunk);
+    }
+    Ok(raw)
+}
+
+async fn fetch_catalog(
+    client: &reqwest::Client,
+    origins: Vec<String>,
+    channel: &str,
+) -> Result<(String, Vec<u8>, Catalog), String> {
+    if origins.is_empty() {
+        return Err("请在连接设置中配置远程插件市场地址".into());
+    }
+    let name = if channel == "beta" {
+        "catalog-v2-beta.json"
+    } else {
+        "catalog-v2.json"
+    };
+    let mut failure = "插件市场连接失败".to_owned();
+    for origin in origins {
+        match download_bytes(
+            client,
+            &format!("{origin}/plugin-market/{name}"),
+            4 * 1024 * 1024,
+        )
+        .await
+        {
+            Ok(raw) => {
+                // 每个候选源都必须通过签名和通道校验，安装时固定使用所选清单的来源。
+                match package::catalog(&raw, channel) {
+                    Ok(catalog) => return Ok((origin, raw, catalog)),
+                    Err(message) => failure = message,
+                }
+            }
+            Err(message) if message == "NOT_FOUND" => {
+                failure = if channel == "beta" {
+                    "测试版通道暂未发布插件，可切换回稳定版查看".into()
+                } else {
+                    "插件市场暂未发布独立插件".into()
+                };
+            }
+            Err(message) => failure = message,
+        }
+    }
+    Err(failure)
+}
+
+impl DynamicPlugins {
+    pub async fn snapshot(&self) -> Value {
+        let s = self.state.lock().await;
+        let mut releases = BTreeMap::new();
+        for (id, p) in &s.registry.installed {
+            releases.insert(id.clone(), p.release.clone());
+        }
+        if let Some(c) = &s.catalog {
+            for r in &c.plugins {
+                releases.insert(r.manifest.id.clone(), r.clone());
+            }
+        }
+        let mut items = Vec::new();
+        for (id, r) in releases {
+            let inst = s.registry.installed.get(&id);
+            let enabled = inst.is_some_and(|p| p.enabled);
+            let running = enabled
+                && self
+                    .app
+                    .webview_windows()
+                    .keys()
+                    .any(|l| l.starts_with(&format!("dynamic-{}-", id.replace('.', "_"))));
+            let install_dir = inst.map(|_| self.root.join(&id).to_string_lossy().into_owned());
+            items.push(json!({"id":id,"manifest":r.manifest,"installedManifest":inst.map(|p| &p.release.manifest),"installedVersion":inst.map(|p| &p.release.manifest.version),"installDir":install_dir,"installed":inst.is_some(),"enabled":enabled,"background":inst.is_some_and(|p|p.background),"backgroundRecommended":r.manifest.background.is_some(),"running":running,"compatible":r.manifest.compatible(env!("CARGO_PKG_VERSION")),"revoked":r.revoked,"updateAvailable":inst.is_some_and(|p| package::version(&r.manifest.version).ok()>package::version(&p.release.manifest.version).ok()),"error":""}));
+        }
+        json!({"plugins":items,"channel":s.channel,"marketError":s.error,"busy":self.operation.try_lock().is_err(),"cards":s.cards.values().cloned().collect::<Vec<_>>(),"apiVersion":2,"nodeAvailable":true,"operation":null})
+    }
+    async fn download(
+        &self,
+        url: &str,
+        limit: usize,
+        expected: Option<&Release>,
+    ) -> Result<Vec<u8>, String> {
+        let parsed = url::Url::parse(url).map_err(|_| "插件地址无效")?;
+        let candidates = crate::distribution::urls(
+            &self.client,
+            &parsed.origin().ascii_serialization(),
+            parsed.path(),
+        )
+        .await;
+        let mut failure = "插件下载失败".to_owned();
+        for address in candidates {
+            let result = async {
+                let raw = crate::distribution::read(&self.client, &address, limit).await?;
+                if let Some(release) = expected {
+                    if parsed.path().ends_with(".opsp") { package::unpack(&raw, release)?; }
+                    else {
+                        let trusted: Release = serde_json::from_value(package::verify(&raw)?).map_err(|_| "插件发布清单无效")?;
+                        if serde_json::to_value(trusted).ok() != serde_json::to_value(release).ok() { return Err("插件发布清单与目录不一致".into()); }
+                    }
+                } else {
+                    package::verify(&raw)?;
+                }
+                Ok::<_, String>(raw)
+            }
+            .await;
+            match result {
+                Ok(raw) => return Ok(raw),
+                Err(message) => failure = message,
+            }
+        }
+        Err(failure)
+    }
+    pub async fn refresh(&self) -> Result<(), String> {
+        let (origins, channel, generation) = {
+            let s = self.state.lock().await;
+            (s.origins.clone(), s.channel.clone(), s.generation)
+        };
+        let result: Result<(), String> = async {
+            let (origin, raw, catalog) = fetch_catalog(&self.client, origins, &channel).await?;
+            // 每个后端与通道分别记住最高签名版本，阻止回放旧清单。
+            let checkpoint = self.root.join(format!(
+                "catalog-{}-{}.json",
+                package::hash(origin.as_bytes()),
+                channel
+            ));
+            if let Ok(old) = fs::read(&checkpoint) {
+                if let Ok(previous) = package::catalog(&old, &channel) {
+                    if catalog.revision < previous.revision
+                        || catalog.revision == previous.revision
+                            && package::verify(&raw)? != package::verify(&old)?
+                    {
+                        return Err("插件目录回退或同版本内容冲突".into());
+                    }
+                }
+            }
+            let mut s = self.state.lock().await;
+            if generation != s.generation {
+                return Err("插件市场连接已切换，请重试".into());
+            }
+            no_links(&self.root, &checkpoint)?;
+            let tmp = checkpoint.with_extension("tmp");
+            fs::write(&tmp, raw)
+                .and_then(|_| fs::rename(tmp, checkpoint))
+                .map_err(|_| "保存市场快照失败")?;
+            s.catalog = Some(catalog);
+            s.origin = Some(origin);
+            s.error.clear();
+            Ok(())
+        }
+        .await;
+        if let Err(e) = &result {
+            let mut s = self.state.lock().await;
+            if generation == s.generation {
+                s.error = e.clone();
+                s.catalog = None;
+            }
+        }
+        self.changed();
+        result
+    }
+    fn changed(&self) {
+        if let Some(tray) = self.app.get_webview_window("tray") {
+            let _ = tray.eval("window.dispatchEvent(new Event('yunduo:tray-refresh'))");
+        }
+        if let Some(win) = self.app.get_webview_window("main") {
+            let _ = win.eval("window.dispatchEvent(new Event('yunduo:plugins-changed'))");
+        }
+    }
+    fn close(&self, id: &str) {
+        let prefix = format!("dynamic-{}-", id.replace('.', "_"));
+        for (label, win) in self.app.webview_windows() {
+            if label.starts_with(&prefix) {
+                let _ = win.close();
+            }
+        }
+    }
+    pub async fn action(&self, act: &str, id: &str, value: &Value) -> Result<(), String> {
+        if matches!(act, "install" | "enable" | "open" | "background" | "update") {
+            crate::gateway::require_plugin_entitlement(&self.app).await?;
+        }
+        if act == "refresh" {
+            // 通道已持久化切换，刷新结果（含空通道提示）通过 snapshot().marketError 同步给前端。
+            let _ = self.refresh().await;
+            return Ok(());
+        }
+        if act == "channel" {
+            let _op = self.operation.lock().await;
+            let channel = value["channel"].as_str().unwrap_or("");
+            if !["stable", "beta"].contains(&channel) {
+                return Err("插件通道无效".into());
+            }
+            {
+                let mut s = self.state.lock().await;
+                fs::write(self.root.join("channel"), channel).map_err(|_| "保存插件通道失败")?;
+                s.channel = channel.into();
+                s.catalog = None;
+                s.generation += 1;
+            }
+            // 通道已持久化切换，刷新结果（含空通道提示）通过 snapshot().marketError 同步给前端。
+            let _ = self.refresh().await;
+            return Ok(());
+        }
+        if !package::valid_id(id) {
+            return Err("插件编号无效".into());
+        }
+        let _op = self
+            .operation
+            .try_lock()
+            .map_err(|_| "另一个插件操作正在执行")?;
+        match act {
+            "install" => self.install(id).await?,
+            "open" => {
+                self.open(id, value["window"].as_str().unwrap_or(""))
+                    .await?
+            }
+            "open-dir" => {
+                let installed = {
+                    let s = self.state.lock().await;
+                    s.registry.installed.contains_key(id)
+                };
+                if !installed {
+                    return Err("插件尚未安装".into());
+                }
+                let dir = self.root.join(id);
+                no_links(&self.root, &dir)?;
+                if !dir.exists() {
+                    return Err("插件目录不存在".into());
+                }
+                #[cfg(target_os = "windows")]
+                let mut cmd = std::process::Command::new("explorer.exe");
+                #[cfg(target_os = "macos")]
+                let mut cmd = std::process::Command::new("open");
+                #[cfg(target_os = "linux")]
+                let mut cmd = std::process::Command::new("xdg-open");
+                cmd.arg(&dir)
+                    .spawn()
+                    .map_err(|_| "无法打开插件安装目录".to_owned())?;
+            }
+            "enable" | "disable" | "uninstall" | "background" => {
+                let mut s = self.state.lock().await;
+                let mut next = s.registry.installed.clone();
+                let p = next.get_mut(id).ok_or("插件尚未安装")?;
+                if act == "background" {
+                    p.worker_epoch = p.worker_epoch.saturating_add(1);
+                } else {
+                    p.epoch = p.epoch.saturating_add(1);
+                    p.worker_epoch = p.worker_epoch.saturating_add(1);
+                }
+                if act == "enable" {
+                    self.checked_files(&p.release)?;
+                    p.enabled = true;
+                } else if act == "background" {
+                    if p.release.manifest.background.is_none() {
+                        return Err("插件未声明后台入口".into());
+                    }
+                    p.background = value["background"] == true;
+                } else {
+                    p.enabled = false;
+                }
+                if act == "uninstall" {
+                    next.remove(id);
+                }
+                json_write(
+                    &self.root.join("registry.json"),
+                    &Registry {
+                        installed: next.clone(),
+                    },
+                )?;
+                s.registry.installed = next;
+                if act == "background" {
+                    if let Some(win) = self.app.get_webview_window(&format!(
+                        "dynamic-{}-__background",
+                        id.replace('.', "_")
+                    )) {
+                        let _ = win.close();
+                    }
+                } else {
+                    s.cards.remove(id);
+                    self.close(id);
+                }
+                if act == "uninstall" {
+                    let dir = self.root.join(id);
+                    no_links(&self.root, &dir)?;
+                    if dir.exists() {
+                        fs::remove_dir_all(dir).map_err(|_| "卸载插件文件失败")?;
+                    }
+                    if value["clearData"] == true {
+                        let data = self.data(id);
+                        no_links(&self.root, &data)?;
+                        if data.exists() {
+                            fs::remove_dir_all(data).map_err(|_| "清理插件数据失败")?;
+                        }
+                        let legacy_root = self
+                            .root
+                            .parent()
+                            .ok_or("旧插件目录无效")?
+                            .join("plugin-data");
+                        let legacy = legacy_root.join(id);
+                        no_links(&legacy_root, &legacy)?;
+                        if legacy.exists() {
+                            fs::remove_dir_all(legacy).map_err(|_| "清理旧插件数据失败")?;
+                        }
+                    }
+                }
+            }
+            "command" => {
+                let cmd = value["command"].as_str().unwrap_or("");
+                if !matches!(cmd, "open" | "open-window") {
+                    return Err("插件命令必须在独立插件中执行".into());
+                }
+                let wid = value["value"]["window"]
+                    .as_str()
+                    .or_else(|| value["window"].as_str())
+                    .unwrap_or("");
+                self.open(id, wid).await?;
+            }
+            _ => return Err("静态插件不支持此操作".into()),
+        }
+        self.changed();
+        Ok(())
+    }
+    fn data(&self, id: &str) -> PathBuf {
+        self.root.join("data").join(id)
+    }
+    fn checked_files(&self, release: &Release) -> Result<BTreeMap<String, Vec<u8>>, String> {
+        release.manifest.validate()?;
+        let file = self
+            .root
+            .join(&release.manifest.id)
+            .join(&release.manifest.version)
+            .join("package.opsp");
+        no_links(&self.root, &file)?;
+        let metadata = fs::metadata(&file).map_err(|_| "已安装插件包不存在")?;
+        if metadata.len() > package::LIMIT as u64 {
+            return Err("已安装插件包过大".into());
+        }
+        let raw = fs::read(file).map_err(|_| "无法读取已安装插件")?;
+        // 注册表不授予信任；每次启动都用原始签名发布清单校验本地包。
+        let signed = self
+            .root
+            .join(&release.manifest.id)
+            .join(&release.manifest.version)
+            .join("release.json");
+        no_links(&self.root, &signed)?;
+        let trusted = package::verify(&fs::read(signed).map_err(|_| "已安装插件签名缺失")?)?;
+        let r: Release = serde_json::from_value(trusted).map_err(|_| "插件发布签名无效")?;
+        if serde_json::to_value(&r).ok() != serde_json::to_value(release).ok() {
+            return Err("插件注册表与签名不符".into());
+        }
+        package::unpack(&raw, &r)
+    }
+    async fn install(&self, id: &str) -> Result<(), String> {
+        self.refresh().await?;
+        let (release, origin, generation) = {
+            let s = self.state.lock().await;
+            let r = s
+                .catalog
+                .as_ref()
+                .and_then(|c| c.plugins.iter().find(|r| r.manifest.id == id))
+                .ok_or("市场中没有此插件")?
+                .clone();
+            if r.revoked || !r.manifest.compatible(env!("CARGO_PKG_VERSION")) {
+                return Err("插件已撤回或不兼容".into());
+            }
+            if let Some(old) = s.registry.installed.get(id) {
+                if package::version(&r.manifest.version)?
+                    < package::version(&old.release.manifest.version)?
+                    || r.manifest.version == old.release.manifest.version
+                        && r.sha256 != old.release.sha256
+                    || r.manifest.data_version != old.release.manifest.data_version
+                {
+                    return Err("插件降级、同版本替换或数据版本变化被阻止".into());
+                }
+            }
+            (r, s.origin.clone().ok_or("未连接后端")?, s.generation)
+        };
+        let raw = self
+            .download(
+                &format!("{origin}/plugin-market/{}", release.url),
+                package::LIMIT,
+                Some(&release),
+            )
+            .await
+            .map_err(|e| {
+                if e == "NOT_FOUND" {
+                    "插件发布包不存在或已下架".into()
+                } else {
+                    e
+                }
+            })?;
+        let _ = package::unpack(&raw, &release)?;
+        let release_url = release.url.replace("package.opsp", "release.json");
+        let signed = self
+            .download(
+                &format!("{origin}/plugin-market/{release_url}"),
+                4 * 1024 * 1024,
+                Some(&release),
+            )
+            .await
+            .map_err(|e| {
+                if e == "NOT_FOUND" {
+                    "插件签名清单不存在或已下架".into()
+                } else {
+                    e
+                }
+            })?;
+        let trusted: Release =
+            serde_json::from_value(package::verify(&signed)?).map_err(|_| "插件发布清单无效")?;
+        if serde_json::to_value(&trusted).ok() != serde_json::to_value(&release).ok() {
+            return Err("插件发布清单与市场不符".into());
+        }
+        let mut s = self.state.lock().await;
+        if generation != s.generation {
+            return Err("插件市场连接已切换，取消安装".into());
+        }
+        let parent = self.root.join(id);
+        let destination = parent.join(&release.manifest.version);
+        no_links(&self.root, &destination)?;
+        fs::create_dir_all(&parent).map_err(|_| "创建插件目录失败")?;
+        if destination.exists() {
+            self.checked_files(&release)?;
+        } else {
+            let staging = parent.join(format!("{}.tmp", uuid::Uuid::new_v4().simple()));
+            fs::create_dir(&staging).map_err(|_| "创建插件暂存目录失败")?;
+            let result = fs::write(staging.join("package.opsp"), &raw)
+                .and_then(|_| fs::write(staging.join("release.json"), signed))
+                .and_then(|_| fs::rename(&staging, &destination));
+            if result.is_err() {
+                let _ = fs::remove_dir_all(staging);
+                return Err("安装插件文件失败，旧版本保持可用".into());
+            }
+        }
+        let mut next = s.registry.installed.clone();
+        let enabled = next.get(id).map(|p| p.enabled).unwrap_or(false);
+        let background = next
+            .get(id)
+            .map(|p| p.background)
+            .unwrap_or(release.manifest.background.is_some());
+        let epoch = next.get(id).map(|p| p.epoch.saturating_add(1)).unwrap_or(1);
+        let worker_epoch = next
+            .get(id)
+            .map(|p| p.worker_epoch.saturating_add(1))
+            .unwrap_or(1);
+        next.insert(
+            id.into(),
+            Installed {
+                release,
+                enabled,
+                background,
+                epoch,
+                worker_epoch,
+            },
+        );
+        json_write(
+            &self.root.join("registry.json"),
+            &Registry {
+                installed: next.clone(),
+            },
+        )?;
+        self.close(id);
+        s.cards.remove(id);
+        s.registry.installed = next;
+        Ok(())
+    }
+    fn open<'a>(
+        &'a self,
+        id: &'a str,
+        window_id: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(async move {
+            crate::gateway::require_plugin_entitlement(&self.app).await?;
+            let (release, epoch) = {
+                let s = self.state.lock().await;
+                let p = s
+                    .registry
+                    .installed
+                    .get(id)
+                    .filter(|p| p.enabled)
+                    .ok_or("插件未安装或未启用")?;
+                (
+                    p.release.clone(),
+                    if window_id == "__background" {
+                        p.worker_epoch
+                    } else {
+                        p.epoch
+                    },
+                )
+            };
+            let manifest = release.manifest.clone();
+            let background = window_id == "__background";
+            let window = if background {
+                let s = self.state.lock().await;
+                if !s.registry.installed.get(id).is_some_and(|p| p.background) {
+                    return Err("插件后台已停用".into());
+                }
+                package::Window {
+                    id: "__background".into(),
+                    title: manifest.name.clone(),
+                    page: manifest.background.clone().ok_or("插件没有后台入口")?,
+                    width: 200.0,
+                    height: 100.0,
+                    floating: false,
+                }
+            } else {
+                manifest
+                    .contributes
+                    .windows
+                    .iter()
+                    .find(|w| w.id == window_id || window_id.is_empty())
+                    .ok_or("插件没有声明此窗口")?
+                    .clone()
+            };
+            let window_id = window.id.as_str();
+            let label = format!("dynamic-{}-{}", id.replace('.', "_"), window_id);
+            if let Some(win) = self.app.get_webview_window(&label) {
+                if background {
+                    return Ok(());
+                }
+                if window.floating {
+                    crate::floating::control(&self.app, &label, "reveal", &Value::Null);
+                }
+                let _ = win.eval(&crate::gateway::appearance_sync_script());
+                let _ = win.unminimize();
+                let _ = win.show();
+                let _ = win.set_focus();
+                return Ok(());
+            }
+            let files = self.checked_files(&release)?;
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .map_err(|_| "插件本地服务启动失败")?;
+            let origin = format!(
+                "http://127.0.0.1:{}",
+                listener
+                    .local_addr()
+                    .map_err(|_| "插件端口获取失败")?
+                    .port()
+            );
+            let token = uuid::Uuid::new_v4().simple().to_string();
+            let server = Arc::new(WindowServer {
+                runtime: self.clone(),
+                manifest: manifest.clone(),
+                window: window_id.into(),
+                origin: origin.clone(),
+                token: token.clone(),
+                epoch,
+                files,
+            });
+            let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+            tauri::async_runtime::spawn(async move {
+                let _ = axum::serve(
+                    listener,
+                    Router::new().fallback(window_request).with_state(server),
+                )
+                .with_graceful_shutdown(async {
+                    let _ = stop_rx.await;
+                })
+                .await;
+            });
+            let url = format!("{origin}/{}?window={}", window.page, window_id)
+                .parse()
+                .map_err(|_| "插件入口无效")?;
+            let script = format!(
+                "{}\n{}",
+                include_str!("plugin_sdk.js").replace("__TOKEN__", &token),
+                crate::gateway::appearance_sync_script()
+            );
+            let allowed = origin.clone();
+            let mut builder =
+                WebviewWindowBuilder::new(&self.app, &label, WebviewUrl::External(url))
+                    .title(&window.title)
+                    .inner_size(window.width, window.height)
+                    .decorations(false)
+                    .center()
+                    .initialization_script(&script)
+                    .on_navigation(move |u| u.origin().ascii_serialization() == allowed);
+            if background {
+                // 仅后台常驻轮询页禁用节流，普通插件窗口与悬浮窗保持默认节流以降低 GPU/CPU 占用。
+                builder = builder
+                    .background_throttling(
+                        tauri::utils::config::BackgroundThrottlingPolicy::Disabled,
+                    )
+                    .visible(false)
+                    .skip_taskbar(true)
+                    .focused(false);
+            } else if window.floating {
+                builder = builder
+                    .transparent(true)
+                    .shadow(false)
+                    .always_on_top(true)
+                    .skip_taskbar(true)
+                    .visible(false)
+                    .resizable(false);
+            } else {
+                builder = builder.min_inner_size(760.0, 520.0);
+            }
+            let result = builder.build();
+            let win = result.map_err(|_| "创建独立插件窗口失败")?;
+            if window.floating {
+                crate::floating::attach(&win, self.data(id).join("floating-position.json"));
+            }
+            let mut stop = Some(stop_tx);
+            let stop = Arc::new(std::sync::Mutex::new(stop.take()));
+            win.on_window_event(move |event| {
+                if matches!(event, tauri::WindowEvent::Destroyed) {
+                    if let Ok(mut stop) = stop.lock() {
+                        if let Some(tx) = stop.take() {
+                            let _ = tx.send(());
+                        }
+                    }
+                }
+            });
+            Ok(())
+        })
+    }
+}
+struct WindowServer {
+    runtime: DynamicPlugins,
+    manifest: Manifest,
+    window: String,
+    origin: String,
+    token: String,
+    epoch: u64,
+    files: BTreeMap<String, Vec<u8>>,
+}
+fn failure(message: &str) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        axum::Json(json!({"error":message})),
+    )
+        .into_response()
+}
+async fn window_request(
+    State(server): State<Arc<WindowServer>>,
+    request: Request<Body>,
+) -> Response {
+    if request
+        .headers()
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        != server.origin.strip_prefix("http://")
+    {
+        return failure("插件主机校验失败");
+    }
+    let path = request.uri().path().trim_start_matches('/');
+    let mut response = if request.method() == "GET" {
+        if package::safe_path(path).is_err() {
+            return failure("插件资源路径无效");
+        }
+        let Some(bytes) = server.files.get(path) else {
+            return (StatusCode::NOT_FOUND, "资源不存在").into_response();
+        };
+        let mime = mime_guess::from_path(path)
+            .first_or_octet_stream()
+            .to_string();
+        ([(header::CONTENT_TYPE, mime)], bytes.clone()).into_response()
+    } else if request.method() == "POST" && path == "host" {
+        if request
+            .headers()
+            .get(header::ORIGIN)
+            .and_then(|h| h.to_str().ok())
+            != Some(&server.origin)
+            || request
+                .headers()
+                .get("x-plugin-token")
+                .and_then(|h| h.to_str().ok())
+                != Some(&server.token)
+        {
+            return failure("插件能力令牌或来源无效");
+        }
+        let bytes = match axum::body::to_bytes(request.into_body(), 1024 * 1024).await {
+            Ok(b) => b,
+            Err(_) => return failure("插件请求过大"),
+        };
+        let value: Value = match serde_json::from_slice(&bytes) {
+            Ok(v) => v,
+            Err(_) => return failure("插件请求无效"),
+        };
+        match host_call(&server, &value).await {
+            Ok(value) => axum::Json(json!({"value":value})).into_response(),
+            Err(e) => failure(&e),
+        }
+    } else {
+        return (StatusCode::METHOD_NOT_ALLOWED, "请求方式不支持").into_response();
+    };
+    for (key,val) in [
+        (header::CONTENT_SECURITY_POLICY,"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; frame-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'"),
+        (header::X_CONTENT_TYPE_OPTIONS,"nosniff"),(header::REFERRER_POLICY,"no-referrer"),(header::CACHE_CONTROL,"no-store"),(header::X_FRAME_OPTIONS,"DENY")
+    ] { response.headers_mut().insert(key,axum::http::HeaderValue::from_static(val)); }
+    response
+}
+async fn host_call(server: &WindowServer, body: &Value) -> Result<Value, String> {
+    let runtime = &server.runtime;
+    let id = &server.manifest.id;
+    // 旧窗口在升级或停用之后即失去能力，即使 WebView 关闭事件尚未处理。
+    {
+        let s = runtime.state.lock().await;
+        let p = s
+            .registry
+            .installed
+            .get(id)
+            .filter(|p| p.enabled)
+            .ok_or("插件已停用")?;
+        if server.window == "__background" && !p.background {
+            return Err("插件后台已停用".into());
+        }
+        if p.release.manifest.version != server.manifest.version
+            || (if server.window == "__background" {
+                p.worker_epoch
+            } else {
+                p.epoch
+            }) != server.epoch
+        {
+            return Err("插件已更新，请重新打开".into());
+        }
+    }
+    let method = body["method"].as_str().unwrap_or("");
+    let value = &body["value"];
+    let permission = method.split('.').next().unwrap_or("");
+    crate::gateway::require_plugin_entitlement(&runtime.app).await?;
+    let required = if permission == "window" {
+        "windows"
+    } else {
+        permission
+    };
+    if !server.manifest.permissions.iter().any(|p| p == required) {
+        return Err("插件未声明此能力权限".into());
+    }
+    match method {
+        "storage.get"
+        | "storage.set"
+        | "storage.remove"
+        | "storage.legacy"
+        | "storage.removeLegacy" => {
+            let key = value["key"].as_str().ok_or("缺少存储键")?;
+            if key.is_empty()
+                || key.len() > 80
+                || !key
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+            {
+                return Err("存储键无效".into());
+            }
+            let _op = runtime.operation.lock().await;
+            if method == "storage.legacy" || method == "storage.removeLegacy" {
+                let root = runtime
+                    .root
+                    .parent()
+                    .ok_or("旧数据目录无效")?
+                    .join("plugin-data");
+                let file = root.join(id).join(format!("{key}.json"));
+                no_links(&root, &file)?;
+                if method == "storage.removeLegacy" {
+                    if file.exists() {
+                        fs::remove_file(file).map_err(|_| "移除旧数据失败")?;
+                    }
+                    return Ok(Value::Null);
+                }
+                return match fs::read(file) {
+                    Ok(raw) => serde_json::from_slice(&raw).map_err(|_| "旧数据格式损坏".into()),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Value::Null),
+                    Err(_) => Err("读取旧数据失败".into()),
+                };
+            }
+            let file = runtime.data(id).join(format!("{key}.json"));
+            no_links(&runtime.root, &file)?;
+            if method == "storage.get" {
+                return match fs::read(file) {
+                    Ok(raw) => serde_json::from_slice(&raw).map_err(|_| "插件存储数据损坏".into()),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Value::Null),
+                    Err(_) => Err("读取插件存储失败".into()),
+                };
+            }
+            if method == "storage.remove" {
+                if file.exists() {
+                    fs::remove_file(file).map_err(|_| "删除插件数据失败")?;
+                }
+            } else {
+                fs::create_dir_all(file.parent().ok_or("插件存储路径缺少父目录")?)
+                    .map_err(|_| "创建插件存储目录失败")?;
+                json_write(&file, &value["data"])?;
+            }
+            Ok(json!({"ok":true}))
+        }
+        "window.open" => {
+            let _op = runtime.operation.lock().await;
+            runtime
+                .open(id, value["window"].as_str().unwrap_or(""))
+                .await?;
+            Ok(Value::Null)
+        }
+        "window.control" => {
+            let op = value["op"].as_str().unwrap_or("");
+            let label = format!("dynamic-{}-{}", id.replace('.', "_"), server.window);
+            if let Some(result) = crate::floating::control(&runtime.app, &label, op, value) {
+                return Ok(result);
+            }
+            let win = runtime.app.get_webview_window(&label).ok_or("窗口已关闭")?;
+            let op = op.to_owned();
+            if !["drag", "minimize", "maximize", "close"].contains(&op.as_str()) {
+                return Err("窗口操作不受支持".into());
+            }
+            runtime
+                .app
+                .run_on_main_thread(move || match op.as_str() {
+                    "drag" => {
+                        let _ = win.start_dragging();
+                    }
+                    "minimize" => {
+                        let _ = win.minimize();
+                    }
+                    "maximize" => {
+                        if win.is_maximized().unwrap_or(false) {
+                            let _ = win.unmaximize();
+                        } else {
+                            let _ = win.maximize();
+                        }
+                    }
+                    "close" => {
+                        let _ = win.close();
+                    }
+                    _ => {}
+                })
+                .map_err(|_| "窗口操作失败")?;
+            Ok(json!({"ok":true}))
+        }
+        "secrets.get" | "secrets.set" | "secrets.remove" => {
+            let key = value["key"].as_str().ok_or("缺少凭据键")?;
+            if key.is_empty()
+                || key.len() > 80
+                || !key
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+            {
+                return Err("凭据键无效".into());
+            }
+            let _op = runtime.operation.lock().await;
+            let file = runtime.data(id).join(format!("secret-{key}.enc"));
+            no_links(&runtime.root, &file)?;
+            no_links(&runtime.root, &runtime.root.join("vault.key"))?;
+            crate::plugin_host::secret(
+                &runtime.root,
+                &file,
+                method.split('.').nth(1).unwrap_or(""),
+                value,
+            )
+        }
+        "tray.publish" => {
+            let mut card = value.clone();
+            if card.is_null() {
+                runtime.state.lock().await.cards.remove(id);
+            } else {
+                if serde_json::to_vec(&card)
+                    .map_err(|_| "托盘卡片编码失败")?
+                    .len()
+                    > 16384
+                {
+                    return Err("托盘卡片过大".into());
+                }
+                let obj = card.as_object_mut().ok_or("托盘卡片无效")?;
+                obj.insert("id".into(), json!(id));
+                obj.insert("command".into(), json!("open"));
+                runtime.state.lock().await.cards.insert(id.clone(), card);
+            }
+            runtime.changed();
+            Ok(Value::Null)
+        }
+        "notifications.show" => {
+            use tauri_plugin_notification::NotificationExt;
+            let title = value["title"].as_str().unwrap_or(&server.manifest.name);
+            let text = value["body"].as_str().unwrap_or("");
+            if title.len() > 240 || text.len() > 4000 {
+                return Err("通知内容过长".into());
+            }
+            runtime
+                .app
+                .notification()
+                .builder()
+                .title(title)
+                .body(text)
+                .show()
+                .map_err(|_| "系统通知发送失败")?;
+            Ok(Value::Null)
+        }
+        "background.status" => {
+            let s = runtime.state.lock().await;
+            Ok(
+                json!({"enabled":s.registry.installed.get(id).is_some_and(|p|p.background),"worker":server.window=="__background"}),
+            )
+        }
+        "session.get" => {
+            let path = value["path"].as_str().ok_or("缺少会话路径")?;
+            let base = path.split('?').next().unwrap_or("");
+            if !server.manifest.session_paths.iter().any(|p| {
+                p.strip_suffix('*')
+                    .map(|prefix| base.starts_with(prefix))
+                    .unwrap_or(base == p)
+            }) {
+                return Err("宿主会话路径未授权".into());
+            }
+            crate::gateway::plugin_get(&runtime.app, path).await
+        }
+        "localSystem.exec" => crate::plugin_host::exec(value).await,
+        m if m.starts_with("localSystem.") => {
+            let op = m.trim_start_matches("localSystem.").to_owned();
+            let value = value.clone();
+            let data = runtime.data(id);
+            tokio::task::spawn_blocking(move || crate::plugin_host::files(&op, &value, &data))
+                .await
+                .map_err(|_| "本机操作失败")?
+        }
+        "http.configure" => {
+            if !server.manifest.configurable_http {
+                return Err("插件未声明可配置网络来源".into());
+            }
+            let url = url::Url::parse(value["origin"].as_str().ok_or("缺少网络来源")?)
+                .map_err(|_| "网络来源无效")?;
+            if !["https", "http"].contains(&url.scheme())
+                || !url.username().is_empty()
+                || url.password().is_some()
+            {
+                return Err("网络来源无效".into());
+            }
+            let _op = runtime.operation.lock().await;
+            let file = runtime.data(id).join("http-origins.json");
+            no_links(&runtime.root, &file)?;
+            fs::create_dir_all(file.parent().ok_or("插件存储路径缺少父目录")?)
+                .map_err(|_| "创建网络配置目录失败")?;
+            let origin = url.origin().ascii_serialization();
+            let mut origins = fs::read(&file)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Vec<String>>(&b).ok())
+                .unwrap_or_default();
+            if !origins.contains(&origin) {
+                if origins.len() >= 20 {
+                    return Err("网络来源过多".into());
+                }
+                origins.push(origin);
+                json_write(&file, &origins)?;
+            }
+            Ok(Value::Null)
+        }
+        "http.request" => {
+            let url = url::Url::parse(value["url"].as_str().ok_or("缺少请求地址")?)
+                .map_err(|_| "请求地址无效")?;
+            let file = runtime.data(id).join("http-origins.json");
+            no_links(&runtime.root, &file)?;
+            let configured = if server.manifest.configurable_http {
+                fs::read(file)
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<Vec<String>>(&b).ok())
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            if !["https", "http"].contains(&url.scheme())
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || !server
+                    .manifest
+                    .http_origins
+                    .iter()
+                    .chain(configured.iter())
+                    .any(|o| o == &url.origin().ascii_serialization())
+            {
+                return Err("网络来源未授权".into());
+            }
+            let mut request = runtime.client.get(url);
+            if let Some(headers) = value["headers"].as_object() {
+                if headers.len() > 10 {
+                    return Err("请求头过多".into());
+                }
+                for (name, v) in headers {
+                    if !["accept", "x-api-key", "authorization"]
+                        .contains(&name.to_ascii_lowercase().as_str())
+                    {
+                        return Err("请求头未授权".into());
+                    }
+                    request = request.header(name, v.as_str().ok_or("请求头格式无效")?);
+                }
+            }
+            let response = request.send().await.map_err(|_| "网络请求失败")?;
+            if response.status().is_redirection() {
+                return Err("插件请求禁止重定向".into());
+            }
+            let status = response.status().as_u16();
+            let mut stream = response.bytes_stream();
+            let mut raw = Vec::new();
+            while let Some(chunk) = stream.next().await {
+                let chunk = chunk.map_err(|_| "网络响应中断")?;
+                if raw.len() + chunk.len() > 2 * 1024 * 1024 {
+                    return Err("网络响应过大".into());
+                }
+                raw.extend_from_slice(&chunk);
+            }
+            Ok(
+                json!({"status":status,"body":String::from_utf8(raw).map_err(|_|"网络响应编码无效")?}),
+            )
+        }
+        _ => Err("宿主能力不存在".into()),
+    }
+}

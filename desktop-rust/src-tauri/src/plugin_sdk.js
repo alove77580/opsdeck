@@ -1,0 +1,23 @@
+// 作者：Lethe；创建日期：2026-12-11。
+// 令牌只属于当前插件窗口，SDK 不接受插件 ID 或任意宿主接口地址。
+(() => {
+  const token = '__TOKEN__';
+  const call = async (method, value) => {
+    const response = await fetch('/host', { method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'application/json', 'X-Plugin-Token': token }, body: JSON.stringify({ method, value }) });
+    const body = await response.json();
+    if (!response.ok || body.error) throw Error(body.error || '插件宿主请求失败');
+    return body.value;
+  };
+  Object.defineProperty(window, 'opsdeckPlugin', { configurable: false, writable: false, value: Object.freeze({
+    apiVersion: 2,
+    storage: Object.freeze({ get: key => call('storage.get', { key }), set: (key, data) => call('storage.set', { key, data }), remove: key => call('storage.remove', { key }), legacy: key => call('storage.legacy', { key }), removeLegacy: key => call('storage.removeLegacy', { key }) }),
+    secrets: Object.freeze({ get: key => call('secrets.get', { key }), set: (key, data) => call('secrets.set', { key, data }), remove: key => call('secrets.remove', { key }) }),
+    window: Object.freeze({ control: (op, extra = {}) => call('window.control', { ...extra, op }), open: window => call('window.open', { window }) }),
+    session: Object.freeze({ get: path => call('session.get', { path }) }),
+    tray: Object.freeze({ publish: card => call('tray.publish', card) }),
+    notifications: Object.freeze({ show: (title, body) => call('notifications.show', { title, body }) }),
+    background: Object.freeze({ status: () => call('background.status', {}) }),
+    localSystem: Object.freeze(Object.fromEntries(['paths', 'stat', 'read', 'list', 'mkdir', 'write', 'remove', 'rename', 'exec'].map(method => [method, value => call('localSystem.' + method, value || {})]))),
+    http: Object.freeze({ get: (url, headers = {}) => call('http.request', { url, headers }), configure: origin => call('http.configure', { origin }) })
+  }) });
+})();

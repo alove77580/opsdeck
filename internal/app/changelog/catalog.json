@@ -1,0 +1,445 @@
+{
+  "schemaVersion": 1,
+  "entries": [
+    {
+      "id": "fnos-legacy-connection-entry-20261218",
+      "date": "2026-12-18",
+      "category": "修复",
+      "title": "修复旧桌面端连接私有工作台失败",
+      "description": "私有部署首页直接返回工作台，兼容旧桌面端的服务连接检查；旧安装包和插件地址提供无跳转的过渡下载，新客户端继续直连 GitHub 加速源。",
+      "scopes": ["frontend", "backend", "deployment"]
+    },
+    {
+      "id": "fnos-private-distribution-migration-20261218",
+      "date": "2026-12-18",
+      "category": "优化",
+      "title": "公司私有部署迁移统一更新源",
+      "description": "飞牛首页直接进入公司工作台；桌面端和插件通过 GitHub 签名发布及加速线路更新，保留公司业务连接、账号和现有数据。升级先完整备份并核对数据，失败可恢复原版本。",
+      "scopes": ["frontend", "backend", "deployment"]
+    },
+    {
+      "id": "ai-personal-model-config-20261117",
+      "date": "2026-11-17",
+      "category": "修复",
+      "title": "AI 模型配置按账号独立保存，移除费用展示",
+      "description": "模型平台、API Key 和默认模型按账号隔离，其他账号无法借用密钥进行测试或问答；拥有 AI 使用权限的账号可维护本人配置。移除参考价、币种、来源及估算费用，保留实际 Token 和耗时。旧全局配置仅在唯一账号可明确归属时自动迁入，多账号需各自重新配置。",
+      "scopes": ["frontend", "backend"]
+    },
+    {
+      "id": "desktop-pet-compact-and-usage-fit-20261117",
+      "date": "2026-11-17",
+      "category": "修复",
+      "title": "桌宠贴边只留唤出把手，用量窗口收紧空白",
+      "description": "桌面小柚闲置贴边后缩成窄小把手，悬停恢复原位置和大小；独立 AI 用量窗口按实际内容自动调整高度，移除底部大块空白。需同时更新桌面客户端。",
+      "scopes": ["frontend"]
+    },
+    {
+      "id": "assistant-controls-whale-and-notices-20261117",
+      "date": "2026-11-17",
+      "category": "优化",
+      "title": "统一助手开关与发布结果提醒，新增鲸鱼娘形象",
+      "description": "头像菜单集中管理小柚任务提示和悬浮助手，移除其他页面重复开关；发布详情、进度展示、小柚气泡与普通通知互斥，批量结果合并并优先提示失败；新增鲸鱼娘 Q版与成熟版，可保存账号形象偏好。",
+      "scopes": ["frontend", "backend"]
+    },
+    {
+      "id": "release-paper-rocket-and-overview-20261116",
+      "date": "2026-11-16",
+      "category": "优化",
+      "title": "发布改用轻量二维火箭，概览回归简洁",
+      "description": "网站、JAR 和编排发布提交后显示二维火箭，按真实任务状态准备、点火和完成；可收起查看执行记录，失败时提示核对，性能模式下呈现静态状态。移除星舰驾驶舱与旧三维发射舞台。",
+      "scopes": ["frontend"]
+    },
+    {
+      "id": "changelog-readable-history-20261113",
+      "date": "2026-11-13",
+      "category": "优化",
+      "title": "更新日志优先展示具体变化",
+      "description": "默认查看新增功能、体验改进和问题修复；常规部署可在“全部部署记录”中查看。时间只展示一次，提交编号收进构建信息，长列表滚动时关闭按钮始终可见。",
+      "scopes": ["frontend"]
+    },
+    {
+      "id": "memory-confirm-request-fix-20261113",
+      "date": "2026-11-13",
+      "category": "修复",
+      "title": "修复记忆确认与编辑失败",
+      "description": "确认或修改记忆时只提交可编辑字段，解决操作被提示“请求参数无效”的问题。",
+      "scopes": ["frontend"]
+    },
+    {
+      "id": "release-dialog-open-performance-20261113",
+      "date": "2026-11-13",
+      "category": "优化",
+      "title": "发布弹窗打开更流畅",
+      "description": "发射动画按需准备并在就绪后淡入，减少打开发布弹窗时的卡顿。",
+      "scopes": ["frontend"]
+    },
+    {
+      "id": "workspace-performance-mode-20261112",
+      "date": "2026-11-12",
+      "category": "新增",
+      "title": "新增性能模式",
+      "description": "可在个人设置中减少动画、毛玻璃与三维特效，降低设备负担；桌面端通过桌面设置统一控制。",
+      "scopes": ["frontend"]
+    },
+    {
+      "id": "workspace-cosmos-and-launch-20261112",
+      "date": "2026-11-12",
+      "category": "优化",
+      "title": "星空工作区与发布进度展示",
+      "description": "细化记忆星图与星舰驾驶舱，登录页增加星空背景；发布任务的发射动画随实际任务状态变化，支持收起。",
+      "scopes": ["frontend"]
+    },
+    {
+      "id": "role-permission-project-progress-20261109",
+      "date": "2026-11-09",
+      "category": "新增",
+      "title": "角色菜单权限与项目进度管理",
+      "description": "固定三种角色改为可配置的多角色授权：菜单、操作能力与服务器、数据库、项目数据范围按角色分别生效，旧账号一次性迁移并保持原有运维能力。新增顶部服务器、项目进度、系统管理工作区；项目支持成员与汇报关系、工作项列表与看板、两位小数的进度贡献、验收、冲回与人工纠正、截止时间改期审批、站内定向通知与持久提醒。新业务数据保存在数据目录的 collaboration.db。",
+      "scopes": ["frontend", "backend"]
+    },
+    {
+      "id": "remove-release-http-probe-20261106",
+      "date": "2026-11-06",
+      "category": "优化",
+      "title": "移除发布 HTTP 健康检查",
+      "description": "网站与容器发布移除可选 HTTP 健康检查地址，清理表单、任务字段、地址校验及发布和回滚中的 HTTP 探测逻辑。发布按文件与容器状态验证，继续核对容器已有 Docker 健康状态；旧备份中的地址不再触发请求。",
+      "scopes": ["frontend", "backend"]
+    },
+    {
+      "id": "architecture-sandbox-20261106",
+      "date": "2026-11-06",
+      "category": "新增",
+      "title": "资源架构沙盘",
+      "description": "新增可缩放、拖动和筛选的资源关系图，支持单台或全部服务器快照、容器与网站配置归属、共享网站目录及管理员数据库连接。点选节点查看详情，点选连线查看来源依据，支持关联聚焦、异常筛选和关系导出；快照状态与未探测状态明确区分。",
+      "scopes": ["frontend", "backend"]
+    },
+    {
+      "id": "container-restart-readiness-20261105",
+      "date": "2026-11-05",
+      "category": "修复",
+      "title": "容器重启验证与日志断线恢复",
+      "description": "启动和重启需验证启动时间更新；配置 Docker 健康检查时等待就绪，未配置时明确标注业务未验证；超时保留待核对状态，不自动重复重启。日志断线后限次自动重连并重新定位容器，保留显示内容并提示容器编号和启动时间。",
+      "scopes": ["frontend", "backend"]
+    },
+    {
+      "id": "release-database-linkage-20261105",
+      "date": "2026-11-05",
+      "category": "新增",
+      "title": "数据库发布联动",
+      "description": "网站与 JAR 发布可附带 SQL 变更，支持 MySQL、PostgreSQL 和 DM8：执行前在同库自动备份涉及的表，可选应用切换前或发布验证通过后执行，结果写入同一发布记录并参与通知；失败后可一键恢复表数据，管理员确认后可删除备份表。",
+      "scopes": ["frontend", "backend"]
+    },
+    {
+      "id": "login-session-storage-hardening-20261104",
+      "date": "2026-11-04",
+      "category": "优化",
+      "title": "登录限流、会话保持与任务日志存储",
+      "description": "登录失败改按来源 IP 与账号分别计数，经反向代理时识别真实来源，他人输错密码不再锁住所有人；工具重启或升级后保持登录；任务步骤日志改为按任务单独追加保存，发布过程中不再反复重写整份数据文件。",
+      "scopes": ["backend"]
+    },
+    {
+      "id": "database-table-designer-20261102",
+      "date": "2026-11-02",
+      "category": "新增",
+      "title": "数据库表右键与结构设计",
+      "description": "数据库树新增表右键操作与表结构设计页，支持新建表、字段调整和单字段索引；结构变更先预览并检查原表变化。",
+      "scopes": ["frontend", "backend"]
+    },
+    {
+      "id": "database-grid-sql-tools-20261030",
+      "date": "2026-10-30",
+      "category": "优化",
+      "title": "数据库表格与 SQL 编辑增强",
+      "description": "支持连接树、SSH 隧道、多选复制、表格粘贴、记录视图、SQL 预览与导出；SQL 编辑器增加联想和统一执行，数据库树支持搜索库、模式和表。",
+      "scopes": ["frontend", "backend"]
+    },
+    {
+      "id": "opsdeck-database-workspace-20261030",
+      "date": "2026-10-30",
+      "category": "新增",
+      "title": "OpsDeck 工作区与数据库工作台",
+      "description": "系统显示名称统一为 OpsDeck，保留原有发布运维功能。数据库工作台内置 MySQL、PostgreSQL 和 DM8 连接管理、表数据批量编辑及 SQL 执行，支持 AI 生成 SQL 和分析执行错误。",
+      "scopes": [
+        "frontend",
+        "backend"
+      ]
+    },
+    {
+      "id": "ai-memory-atlas-20261029",
+      "date": "2026-10-29",
+      "category": "新增",
+      "title": "记忆星图与小柚长期记忆",
+      "description": "AI 大模型新增记忆星图，支持主题星系、候选确认、编辑停用、双向关联、来源追溯和导出；普通聊天可按账号开启同次请求候选提取，已确认记忆按中文关键词和项目范围召回，回答可定位参考记忆。",
+      "scopes": [
+        "frontend",
+        "backend"
+      ]
+    },
+    {
+      "id": "assistant-chat-pasted-images-20261029",
+      "date": "2026-10-29",
+      "category": "新增",
+      "title": "聊天图片粘贴、移除和大图预览",
+      "description": "聊天框支持 Ctrl+V 与右键粘贴图片，悬停移除、点击放大；图片随消息发送并在历史中保留，兼容 Chat Completions 和 Responses，按账号隔离存储并沿用重复发送保护。",
+      "scopes": [
+        "frontend",
+        "backend"
+      ]
+    },
+    {
+      "id": "assistant-appearance-split-view-20261029",
+      "date": "2026-10-29",
+      "category": "优化",
+      "title": "助手形象分栏选择",
+      "description": "左侧紧凑预览并直接使用，右侧搜索、分类和独立滚动选择形象；展示设置默认折叠，窄屏适配上下布局。",
+      "scopes": [
+        "frontend"
+      ]
+    },
+    {
+      "id": "ai-upstream-auto-pricing-20261029",
+      "date": "2026-10-29",
+      "category": "优化",
+      "title": "AI 费用与币种自动获取",
+      "description": "取消手填模型输入价、输出价和币种，优先记录上游返回费用，否则按自动获取的模型报价估算；DeepSeek 官方接口支持缓存和峰谷参考区间，报价缺失时保留未知。",
+      "scopes": [
+        "frontend",
+        "backend"
+      ]
+    },
+    {
+      "id": "assistant-seaside-photo-motion-20261029",
+      "date": "2026-10-29",
+      "category": "新增",
+      "title": "海风轻动态助手形象",
+      "description": "从用户提供的参考图提取透明背景正面人物，加入轻微呼吸、摇摆与悬停反馈；形象可按账号选择，沿用大小、透明度及贴边隐藏设置，并适配减少动态效果。",
+      "scopes": [
+        "frontend",
+        "backend"
+      ]
+    },
+    {
+      "id": "assistant-models-display-settings-20261029",
+      "date": "2026-10-29",
+      "category": "优化",
+      "title": "Live2D 平滑切换、形象扩充与展示设置",
+      "description": "切换形象时保留旧画布，首帧就绪后替换；Live2D 从十款扩展到三十六款，支持搜索、分类和真实缩略图；可按账号保存贴边隐藏延迟、大小与透明度。",
+      "scopes": [
+        "frontend",
+        "backend"
+      ]
+    },
+    {
+      "id": "workspace-navy-login-redesign-20261029",
+      "date": "2026-10-29",
+      "category": "优化",
+      "title": "深海蓝工作台与全新登录页面",
+      "description": "工作台改用深海蓝与雾白配色，保留操作状态语义色；重构登录页的分栏布局、发布流程插画及移动端表单，增加密码显隐。",
+      "scopes": [
+        "frontend"
+      ]
+    },
+    {
+      "id": "release-timeline-incremental-20261029",
+      "date": "2026-10-29",
+      "category": "修复",
+      "title": "按部署批次展示增量更新日志",
+      "description": "以实际部署时间区分每次更新，只记录本次新增或修改的功能说明，不再重复导入全部 Git 提交；兼容隐藏旧记录中的重复条目。",
+      "scopes": [
+        "frontend",
+        "deployment"
+      ]
+    },
+    {
+      "id": "assistant-answer-limit-20261029",
+      "date": "2026-10-29",
+      "category": "修复",
+      "title": "AI 故障分析额度与手动续答",
+      "description": "正式问答输出上限提高到 16384 Token，截断后可主动继续回答，保留会话上下文。",
+      "scopes": [
+        "frontend",
+        "backend"
+      ]
+    },
+    {
+      "id": "assistant-notice-layout-20261029",
+      "date": "2026-10-29",
+      "category": "修复",
+      "title": "聊天通知和模型测试按钮显示",
+      "description": "助手聊天打开时暂停通知浮窗和提示音，通知记录仍保留；加宽模型配置弹窗并固定测试操作列。",
+      "scopes": [
+        "frontend"
+      ]
+    },
+    {
+      "id": "assistant-conversations-20261028",
+      "date": "2026-10-28",
+      "category": "新增",
+      "title": "全局萌妹助手与连续会话",
+      "description": "支持拖动、贴边隐藏、历史会话、新会话、全屏和后台连续问答，历史故障问答可继续追问。",
+      "scopes": [
+        "frontend",
+        "backend"
+      ]
+    },
+    {
+      "id": "header-onboarding-20261028",
+      "date": "2026-10-28",
+      "category": "优化",
+      "title": "顶部操作和首次服务器引导",
+      "description": "刷新改为图标按钮，加宽环境选择，未配置服务器时引导管理员添加并自动选中。",
+      "scopes": [
+        "frontend"
+      ]
+    },
+    {
+      "id": "release-timeline-20261028",
+      "date": "2026-10-28",
+      "category": "新增",
+      "title": "更新日志时间轴与部署记录",
+      "description": "构建自动汇总更新文档及 Git 提交；健康检查通过后记录实际部署范围，重复部署不重复追加。",
+      "scopes": [
+        "frontend",
+        "backend",
+        "deployment"
+      ]
+    },
+    {
+      "id": "jar-reuse-ai-20261028",
+      "date": "2026-10-28",
+      "category": "新增",
+      "title": "远端 JAR 复用与 AI 故障助手",
+      "description": "失败重发可校验并复用远端完整包；支持外部模型配置、模型发现、hi 测试、后台询问及 Token 和估算费用记录。",
+      "scopes": [
+        "frontend",
+        "backend"
+      ]
+    },
+    {
+      "id": "personal-notice-names-20261028",
+      "date": "2026-10-28",
+      "category": "优化",
+      "title": "我的通知及账号姓名",
+      "description": "发布与 AI 结果统一进入本人通知，可全部已读或清空；账号可填写姓名，操作人优先显示姓名。",
+      "scopes": [
+        "frontend",
+        "backend"
+      ]
+    },
+    {
+      "id": "git-8169449",
+      "date": "2026-10-28",
+      "category": "新增",
+      "title": "容器启动、重启、停止和统一分页",
+      "description": "容器卡片和列表可管理单个容器；各业务列表增加分页、搜索联动及跨页选择。",
+      "scopes": [
+        "frontend",
+        "backend"
+      ],
+      "commit": "8169449"
+    },
+    {
+      "id": "git-d05b0da",
+      "date": "2026-10-28",
+      "category": "修复",
+      "title": "本地运行环境镜像与发布通知",
+      "description": "缺失的 school 运行环境按已核对配方本地构建，避免向公共镜像站拉取自定义镜像产生 403；新增站内结果提醒。",
+      "scopes": [
+        "frontend",
+        "backend"
+      ],
+      "commit": "d05b0da"
+    },
+    {
+      "id": "git-60678e6",
+      "date": "2026-10-28",
+      "category": "修复",
+      "title": "批量发布取消状态和错误原因",
+      "description": "前序任务失败后未执行的项目显示取消发布，状态悬停可查看失败或取消原因。",
+      "scopes": [
+        "frontend",
+        "backend"
+      ],
+      "commit": "60678e6"
+    },
+    {
+      "id": "git-ef34ae0",
+      "date": "2026-10-26",
+      "category": "修复",
+      "title": "阻止历史 JAR 镜像层累积",
+      "description": "使用核对后的固定运行环境及原始配方构建新镜像，保留镜像层和基础来源校验。",
+      "scopes": [
+        "backend"
+      ],
+      "commit": "ef34ae0"
+    },
+    {
+      "id": "git-985e173",
+      "date": "2026-10-26",
+      "category": "优化",
+      "title": "一键部署按范围更新",
+      "description": "支持仅前端、仅后端及完整部署，保留未选中部分并检查真实路径、备份和健康状态。",
+      "scopes": [
+        "deployment"
+      ],
+      "commit": "985e173"
+    },
+    {
+      "id": "git-a718307",
+      "date": "2026-10-26",
+      "category": "修复",
+      "title": "镜像回滚与版本恢复",
+      "description": "修正镜像回滚流程，保留原版本及恢复所需配置。",
+      "scopes": [
+        "backend"
+      ],
+      "commit": "a718307"
+    },
+    {
+      "id": "git-881e0e1",
+      "date": "2026-10-26",
+      "category": "优化",
+      "title": "发布进度与推送通知",
+      "description": "优化发布阶段展示和发布结果推送。",
+      "scopes": [
+        "frontend",
+        "backend"
+      ],
+      "commit": "881e0e1"
+    },
+    {
+      "id": "git-610133f",
+      "date": "2026-10-26",
+      "category": "新增",
+      "title": "新手操作指引",
+      "description": "提供页面内操作教程，帮助定位发布和管理入口。",
+      "scopes": [
+        "frontend"
+      ],
+      "commit": "610133f"
+    },
+    {
+      "id": "git-96ead34",
+      "date": "2026-10-26",
+      "category": "新增",
+      "title": "发布排队与远程文件批量上传",
+      "description": "同一服务器按顺序发布，容器页面优化，远程文件支持批量上传。",
+      "scopes": [
+        "frontend",
+        "backend"
+      ],
+      "commit": "96ead34"
+    },
+    {
+      "id": "git-6b472db",
+      "date": "2026-10-26",
+      "category": "修复",
+      "title": "对应服务安装包筛选",
+      "description": "容器发布只展示对应服务的最新 JAR，避免误选其他服务安装包。",
+      "scopes": [
+        "frontend"
+      ],
+      "commit": "6b472db"
+    }
+  ]
+}

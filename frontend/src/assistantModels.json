@@ -1,0 +1,202 @@
+[
+  {
+    "id": "rem",
+    "name": "雷姆",
+    "note": "蓝发女仆 · 温柔守候",
+    "url": "/live2d/featured/rem/rem.json",
+    "group": "精选",
+    "color": "#edf1fa"
+  },
+  {
+    "id": "mashiro",
+    "name": "真白 · 制服",
+    "note": "樱花庄 · 清新制服",
+    "url": "/live2d/featured/mashiro/seifuku.model.json",
+    "group": "精选",
+    "color": "#edf1fa"
+  },
+  {
+    "id": "kanna",
+    "name": "康娜",
+    "note": "龙女仆 · 软萌伙伴",
+    "url": "/live2d/featured/kanna/Kobayaxi.model.json",
+    "group": "精选",
+    "color": "#edf1fa"
+  },
+  {
+    "id": "sagiri",
+    "name": "纱雾",
+    "note": "银发画师 · 宅家时光",
+    "url": "/live2d/featured/sagiri/sagiri.model.json",
+    "group": "精选",
+    "color": "#edf1fa"
+  },
+  {
+    "id": "mashiro-casual",
+    "name": "真白 · 私服",
+    "note": "樱花庄 · 轻松日常",
+    "url": "/live2d/featured/mashiro/shifuku.model.json",
+    "group": "精选",
+    "color": "#edf1fa"
+  },
+  {
+    "id": "mashiro-maid",
+    "name": "真白 · 洋装",
+    "note": "樱花庄 · 精致洋装",
+    "url": "/live2d/featured/mashiro/ryoufuku.model.json",
+    "group": "精选",
+    "color": "#edf1fa"
+  },
+  {
+    "id": "megumi",
+    "name": "加藤惠",
+    "note": "清爽少女 · 安静相伴",
+    "url": "/live2d/featured/megumi/katou_01.model.json",
+    "group": "精选",
+    "color": "#edf1fa"
+  },
+  {
+    "id": "pio",
+    "name": "Pio",
+    "note": "药水工坊 · 甜美日常",
+    "url": "/live2d/library/model/Potion-Maker/Pio/index.json",
+    "group": "精选",
+    "color": "#edf1fa"
+  },
+  {
+    "id": "tia",
+    "name": "Tia",
+    "note": "药水工坊 · 元气搭档",
+    "url": "/live2d/library/model/Potion-Maker/Tia/index.json",
+    "group": "精选",
+    "color": "#edf1fa"
+  },
+  {
+    "id": "bilibili-22",
+    "name": "22 娘",
+    "note": "哔哩哔哩 · 活力应援",
+    "url": "/live2d/library/model/bilibili-live/22/index.json",
+    "group": "精选",
+    "color": "#edf1fa"
+  },
+  {
+    "id": "bilibili-33",
+    "name": "33 娘",
+    "note": "哔哩哔哩 · 可爱陪伴",
+    "url": "/live2d/library/model/bilibili-live/33/index.json",
+    "group": "精选",
+    "color": "#edf1fa"
+  },
+  {
+    "id": "murakumo",
+    "name": "丛云",
+    "note": "舰队收藏 · 银发舰娘",
+    "url": "/live2d/library/model/KantaiCollection/murakumo/index.json",
+    "group": "幻想",
+    "color": "#edf1fa"
+  },
+  {
+    "id": "blanc-classic",
+    "name": "布兰 · 经典",
+    "note": "海王星 · 典雅白裙",
+    "url": "/live2d/library/model/HyperdimensionNeptunia/blanc_classic/index.json",
+    "group": "幻想",
+    "color": "#edf1fa"
+  },
+  {
+    "id": "blanc",
+    "name": "布兰 · 日常",
+    "note": "海王星 · 清新日常",
+    "url": "/live2d/library/model/HyperdimensionNeptunia/blanc_normal/index.json",
+    "group": "幻想",
+    "color": "#edf1fa"
+  },
+  {
+    "id": "histoire",
+    "name": "伊斯特瓦尔",
+    "note": "海王星 · 书之精灵",
+    "url": "/live2d/library/model/HyperdimensionNeptunia/histoire/index.json",
+    "group": "幻想",
+    "color": "#edf1fa"
+  },
+  {
+    "id": "nepgear",
+    "name": "涅普姬雅",
+    "note": "海王星 · 紫发少女",
+    "url": "/live2d/library/model/HyperdimensionNeptunia/nepgear/index.json",
+    "group": "幻想",
+    "color": "#edf1fa"
+  },
+  {
+    "id": "nepgear-extra",
+    "name": "涅普姬雅 · 战装",
+    "note": "海王星 · 冒险时刻",
+    "url": "/live2d/library/model/HyperdimensionNeptunia/nepgear_extra/index.json",
+    "group": "幻想",
+    "color": "#edf1fa"
+  },
+  {
+    "id": "nepmaid",
+    "name": "涅普 · 女仆",
+    "note": "海王星 · 女仆装扮",
+    "url": "/live2d/library/model/HyperdimensionNeptunia/nepmaid/index.json",
+    "group": "幻想",
+    "color": "#edf1fa"
+  },
+  {
+    "id": "neptune",
+    "name": "涅普缇努 · 经典",
+    "note": "海王星 · 经典装束",
+    "url": "/live2d/library/model/HyperdimensionNeptunia/neptune_classic/index.json",
+    "group": "幻想",
+    "color": "#edf1fa"
+  },
+  {
+    "id": "neptune-santa",
+    "name": "涅普缇努 · 圣诞",
+    "note": "海王星 · 节日限定",
+    "url": "/live2d/library/model/HyperdimensionNeptunia/neptune_santa/index.json",
+    "group": "幻想",
+    "color": "#edf1fa"
+  },
+  {
+    "id": "noir",
+    "name": "诺瓦露",
+    "note": "海王星 · 黑发双马尾",
+    "url": "/live2d/library/model/HyperdimensionNeptunia/noir/index.json",
+    "group": "幻想",
+    "color": "#edf1fa"
+  },
+  {
+    "id": "noir-classic",
+    "name": "诺瓦露 · 经典",
+    "note": "海王星 · 典雅装束",
+    "url": "/live2d/library/model/HyperdimensionNeptunia/noir_classic/index.json",
+    "group": "幻想",
+    "color": "#edf1fa"
+  },
+  {
+    "id": "noir-santa",
+    "name": "诺瓦露 · 圣诞",
+    "note": "海王星 · 冬日节庆",
+    "url": "/live2d/library/model/HyperdimensionNeptunia/noir_santa/index.json",
+    "group": "幻想",
+    "color": "#edf1fa"
+  },
+  {
+    "id": "vert-classic",
+    "name": "贝露 · 经典",
+    "note": "海王星 · 优雅金发",
+    "url": "/live2d/library/model/HyperdimensionNeptunia/vert_classic/index.json",
+    "group": "幻想",
+    "color": "#edf1fa"
+  },
+  {
+    "id": "vert",
+    "name": "贝露 · 日常",
+    "note": "海王星 · 悠闲时光",
+    "url": "/live2d/library/model/HyperdimensionNeptunia/vert_normal/index.json",
+    "group": "幻想",
+    "color": "#edf1fa"
+  }
+]

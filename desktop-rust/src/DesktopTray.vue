@@ -1,0 +1,274 @@
+<script setup lang="ts">
+// 作者：Lethe；创建日期：2026-12-11。
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import Icon from './Icon.vue'
+import { desktopAction, desktopRequest } from './desktopClient'
+import { themeWaveTransition } from './uiEffects'
+
+const state = ref<any>(null)
+const error = ref('')
+const pending = ref(false)
+const localTheme = ref<'dark' | 'light'>('dark')
+
+const resolvedTheme = computed<'dark' | 'light'>(() => {
+  const configured = state.value?.config?.theme
+  if (configured === 'system') return matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+  if (configured === 'dark' || configured === 'light') return configured
+  return localTheme.value
+})
+
+const unreadCount = computed(() => Number(state.value?.desktop?.unread || 0))
+const pluginCards = computed<any[]>(() => state.value?.pluginCenter?.cards || [])
+const pluginUpdatesCount = computed(() =>
+  (state.value?.pluginCenter?.plugins || []).filter((p: any) => p.updateAvailable).length
+)
+const versionText = computed(() => state.value?.desktop?.version || '0.1.0')
+const connected = computed(() => Boolean(state.value?.connected))
+const routeMode = computed(() => state.value?.config?.mode || 'auto')
+const serviceProfile = computed(() => state.value?.serviceProfile || state.value?.config?.service_profile || 'self_hosted')
+const isOfficialProfile = computed(() => serviceProfile.value === 'official')
+const localAccelerate = computed(() => Boolean(state.value?.localAccelerate ?? state.value?.effectiveLocalAccelerate ?? state.value?.config?.local_accelerate))
+const routeLabel = computed(() => {
+  if (!connected.value) return '等待连接服务'
+  if (isOfficialProfile.value) return '官方云端 + 本机加速'
+  const base = state.value?.origin && state.value?.origin === state.value?.config?.lan ? '远程 · 内网' : '远程 · 外网'
+  return localAccelerate.value ? `${base} + 本机加速` : base
+})
+
+function applyTheme(theme: 'dark' | 'light', glass = 'full') {
+  document.documentElement.dataset.rustTheme = theme
+  document.documentElement.dataset.rustGlass = glass
+}
+
+const trayEl = ref<HTMLElement | null>(null)
+
+async function syncTrayHeight() {
+  await nextTick()
+  const el = trayEl.value
+  if (!el || !state.value) return
+  const h = Math.ceil(el.scrollHeight)
+  if (h >= 380) {
+    try { await desktopAction('tray-resize', { height: h }) } catch { /* 忽略 */ }
+  }
+}
+
+async function refresh() {
+  try {
+    state.value = await desktopRequest('status')
+    applyTheme(resolvedTheme.value, state.value?.config?.glass || 'full')
+    void syncTrayHeight()
+  } catch (cause) {
+    // 浏览器预览模式降级展示本地主题
+    try {
+      const saved = JSON.parse(localStorage.getItem('opsdeck-rust-appearance') || '{}')
+      localTheme.value = saved.theme === 'light' ? 'light' : 'dark'
+    } catch {
+      localTheme.value = 'dark'
+    }
+    applyTheme(localTheme.value)
+    if (location.protocol !== 'http:' && location.protocol !== 'https:') {
+      error.value = (cause as Error).message
+    }
+  }
+}
+
+async function toggleTheme(event?: MouseEvent) {
+  const next: 'dark' | 'light' = resolvedTheme.value === 'dark' ? 'light' : 'dark'
+  themeWaveTransition(event, () => {
+    localTheme.value = next
+    applyTheme(next, state.value?.config?.glass || 'full')
+  })
+  if (state.value?.config) {
+    state.value.config.theme = next
+    try {
+      await desktopRequest('preferences', {
+        theme: next,
+        glass: state.value.config.glass || 'full',
+        desktop: state.value.desktop?.preferences
+      })
+    } catch { /* 静默忽略后台同步失败 */ }
+  } else {
+    try { localStorage.setItem('opsdeck-rust-appearance', JSON.stringify({ theme: next, glass: 'full' })) } catch { /* 忽略 */ }
+  }
+}
+
+async function run(action: string) {
+  if (pending.value) return
+  pending.value = true
+  error.value = ''
+  try {
+    await desktopAction(action)
+    await refresh()
+  } catch (cause) {
+    error.value = (cause as Error).message
+  } finally {
+    pending.value = false
+  }
+}
+
+const primaryItems = [
+  { action: 'open', label: '打开云舵工作台', icon: 'compass', tone: 'blue' },
+  { action: 'assistant', label: '打开小柚聊天', icon: 'sparkles', tone: 'violet' },
+  { action: 'inbox', label: '我的通知', icon: 'bell', tone: 'amber', badge: 'unread' },
+  { action: 'plugin-market', label: '插件市场', icon: 'package', tone: 'indigo', badge: 'updates' },
+  { action: 'settings', label: '桌面设置', icon: 'settings', tone: 'slate' },
+  { action: 'check-update', label: '检查软件更新', icon: 'refresh', tone: 'emerald' }
+] as const
+
+async function runPluginCard(card: any) {
+  if (pending.value) return
+  pending.value = true
+  error.value = ''
+  try {
+    await desktopAction('plugins', { action: 'command', id: card.id, command: card.command })
+  } catch (cause) {
+    error.value = (cause as Error).message
+  } finally {
+    pending.value = false
+  }
+}
+
+const routes = [
+  { value: 'auto', label: '自动' },
+  { value: 'lan', label: '内网' },
+  { value: 'wan', label: '外网' }
+] as const
+
+function handleThemeSync(event: Event) {
+  const detail = (event as CustomEvent<{ theme?: string; resolvedTheme?: 'dark' | 'light'; glass?: string }>).detail
+  if (!detail) return
+  const rawTheme = detail.theme
+  const resolved: 'dark' | 'light' =
+    detail.resolvedTheme === 'dark' || detail.resolvedTheme === 'light'
+      ? detail.resolvedTheme
+      : rawTheme === 'system'
+        ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+        : rawTheme === 'light'
+          ? 'light'
+          : 'dark'
+  localTheme.value = resolved
+  if (state.value?.config && rawTheme) state.value.config.theme = rawTheme
+  if (state.value?.config && detail.glass) state.value.config.glass = detail.glass
+  applyTheme(resolved, detail.glass || state.value?.config?.glass || 'full')
+}
+
+onMounted(() => {
+  void refresh()
+  window.addEventListener('yunduo:tray-refresh', refresh)
+  window.addEventListener('yunduo:theme-sync', handleThemeSync)
+})
+onUnmounted(() => {
+  window.removeEventListener('yunduo:tray-refresh', refresh)
+  window.removeEventListener('yunduo:theme-sync', handleThemeSync)
+})
+</script>
+
+<template>
+  <main ref="trayEl" class="desktop-tray">
+    <header class="tray-hero">
+      <div class="desktop-tray-brand">
+        <span class="tray-emblem"><Icon name="compass" :size="18" /></span>
+        <div class="tray-brand-text">
+          <div class="tray-brand-row">
+            <strong>云舵</strong>
+            <span class="desktop-tray-version">v{{ versionText }}</span>
+          </div>
+          <small class="tray-status-line" :class="{ online: connected }">
+            <i></i>{{ routeLabel }}
+          </small>
+        </div>
+      </div>
+      <button
+        class="tray-theme-toggle"
+        :title="resolvedTheme === 'dark' ? '切换到纯净浅色' : '切换到深邃石墨'"
+        :aria-label="resolvedTheme === 'dark' ? '切换到纯净浅色' : '切换到深邃石墨'"
+        @click="toggleTheme($event)"
+      >
+        <Icon :name="resolvedTheme === 'dark' ? 'sun' : 'moon'" :size="15" />
+      </button>
+    </header>
+
+    <section v-if="pluginCards.length" class="tray-plugin-cards" aria-label="插件状态卡片">
+      <button v-for="card in pluginCards" :key="card.id" class="tray-usage" :title="`${card.title} · ${card.detail}`" @click="runPluginCard(card)">
+        <template v-if="card.metrics?.length">
+          <span v-for="m in card.metrics" :key="m.label" class="tray-classic-track">
+            <span
+              class="tray-classic-fill"
+              :data-tone="m.percent == null ? 'unknown' : m.percent >= 90 ? 'danger' : m.percent >= 75 ? 'warning' : 'normal'"
+              :style="{ width: `${Math.min(100, Math.max(0, Number(m.percent) || 0))}%` }"
+            ></span>
+            <span class="tray-classic-label">
+              {{ m.label }}　{{ m.percent == null ? '暂无数据' : `已用 ${Math.round(m.percent * 10) / 10}%` }}{{ card.status ? ` · ${card.status}` : '' }}
+            </span>
+          </span>
+        </template>
+        <small v-else>{{ card.title }} · {{ card.detail }}</small>
+      </button>
+    </section>
+
+    <nav class="tray-section" aria-label="快捷入口">
+      <button
+        v-for="item in primaryItems"
+        :key="item.action"
+        class="tray-item"
+        :disabled="pending"
+        @click="run(item.action)"
+      >
+        <span class="tray-item-icon" :data-tone="item.tone"><Icon :name="item.icon" :size="15" /></span>
+        <span class="tray-item-label">{{ item.label }}</span>
+        <span v-if="'badge' in item && item.badge === 'unread' && unreadCount > 0" class="tray-badge">{{ unreadCount > 99 ? '99+' : unreadCount }}</span>
+        <span v-else-if="'badge' in item && item.badge === 'updates' && pluginUpdatesCount > 0" class="tray-badge">{{ pluginUpdatesCount }}</span>
+        <Icon v-else name="arrow" :size="13" class="tray-chevron" />
+      </button>
+    </nav>
+
+    <section class="tray-control-card" aria-label="连接与提醒控制">
+      <button class="tray-quiet-row" :disabled="pending" @click="run('quiet')">
+        <span class="tray-item-icon" data-tone="indigo"><Icon name="bell" :size="14" /></span>
+        <span class="tray-item-label">定时免打扰</span>
+        <i class="account-switch" :class="{ on: state?.desktop?.preferences?.quietEnabled }"></i>
+      </button>
+
+      <button class="tray-quiet-row" :disabled="pending || isOfficialProfile" :title="isOfficialProfile ? '官方云端模式自动锁定开启本机直连加速' : '切换本机直连加速'" @click="run('local-accelerate')">
+        <span class="tray-item-icon" data-tone="emerald"><Icon name="activity" :size="14" /></span>
+        <span class="tray-item-label">{{ isOfficialProfile ? '本机直连加速（官方锁定）' : '本机直连加速' }}</span>
+        <i class="account-switch" :class="{ on: localAccelerate }"></i>
+      </button>
+
+      <div v-if="!isOfficialProfile" class="tray-route-block">
+        <span class="tray-route-caption">连接方式</span>
+        <div class="desktop-tray-routes" role="group" aria-label="连接方式">
+          <button
+            v-for="item in routes"
+            :key="item.value"
+            :aria-pressed="routeMode === item.value"
+            :disabled="pending"
+            @click="run(item.value)"
+          >
+            {{ item.label }}
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <div class="tray-quick-grid" aria-label="维护操作">
+      <button class="tray-chip" :disabled="pending" @click="run('memory')">
+        <Icon name="activity" :size="14" />
+        <span>释放内存</span>
+      </button>
+      <button class="tray-chip" :disabled="pending" @click="run('reset')">
+        <Icon name="refresh" :size="14" />
+        <span>重建缓存</span>
+      </button>
+    </div>
+
+    <footer class="tray-footer">
+      <button class="tray-quit-btn" :disabled="pending" @click="run('quit')">
+        <Icon name="logout" :size="15" />
+        <span>退出云舵</span>
+      </button>
+    </footer>
+
+    <p v-if="error" class="tray-error" role="alert">{{ error }}</p>
+  </main>
+</template>

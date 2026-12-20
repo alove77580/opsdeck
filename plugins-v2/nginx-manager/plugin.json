@@ -1,0 +1,44 @@
+{
+  "id": "cn.opsdeck.nginx-manager",
+  "name": "本地 Nginx 管理器",
+  "description": "本地 Nginx 管理器独立插件，界面与业务逻辑随插件包更新。",
+  "author": "云舵官方",
+  "version": "2.1.3",
+  "apiVersion": 2,
+  "dataVersion": 1,
+  "engines": {
+    "min": "0.2.5",
+    "maxExclusive": "1.0.0"
+  },
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "architectures": [
+    "x64",
+    "arm64"
+  ],
+  "permissions": [
+    "windows",
+    "storage",
+    "localSystem",
+    "http"
+  ],
+  "files": [
+    "dist"
+  ],
+  "releaseNotes": "迁出桌面主体，使用通用 SDK 独立运行。",
+  "contributes": {
+    "windows": [
+      {
+        "id": "main",
+        "title": "云舵 · 本地 Nginx 管理器",
+        "page": "dist/index.html",
+        "width": 1120,
+        "height": 760
+      }
+    ]
+  },
+  "configurableHttp": true
+}

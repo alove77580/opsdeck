@@ -1,0 +1,87 @@
+# 作者：Lethe；创建日期：2026-11-10。
+name: Rust 桌面端安装包
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: '构建成功后签名并发布到 GitHub Releases'
+        type: boolean
+        default: false
+      channel:
+        description: '发布通道'
+        type: choice
+        options: [stable, beta]
+        default: stable
+  push:
+    tags:
+      - 'desktop-v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Rust ${{ matrix.artifact }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: OpsDeck-Rust-Windows-x64
+            output: .local/desktop-windows/*
+          - os: macos-latest
+            artifact: OpsDeck-Rust-macOS-universal
+            output: .local/desktop-macos/*
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop-rust/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: 准备 Rust 稳定工具链
+        run: rustup toolchain install stable --profile minimal --no-self-update
+      - run: rustup default stable
+      - name: 构建 Rust 客户端与本机引擎
+        run: node scripts/build-rust-desktop.cjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.output }}
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: 签名并公开双平台发布
+    needs: build
+    if: github.event_name == 'push' || inputs.publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: desktop-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: OpsDeck-Rust-*
+          path: .local/github-artifacts
+      - name: 准备并验签完整发布
+        env:
+          OPSDECK_UPDATE_SIGNING_KEY: ${{ secrets.OPSDECK_UPDATE_SIGNING_KEY }}
+          RELEASE_CHANNEL: ${{ inputs.channel || (endsWith(github.ref_name, '-beta') && 'beta' || 'stable') }}
+        run: node scripts/publish-github-release.cjs prepare-desktop .local/github-artifacts .local/github-release "$RELEASE_CHANNEL"
+      - name: 上传草稿后正式公开
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/publish-github-release.cjs publish .local/github-release

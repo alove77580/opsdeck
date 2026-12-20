@@ -1,0 +1,395 @@
+/* 作者：Lethe；创建日期：2026-12-13。 */
+/* 公共炫彩流光提醒组件样式：采用 @property 旋转流光边框 + 毛玻璃表面 + 倒计时进度条，
+   同时兼容浅色网页端、深/浅色 Rust 液态玻璃桌面端与性能降级模式。 */
+
+@property --aura-notice-angle {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 0deg;
+}
+
+@keyframes auraNoticeSpin {
+  from { --aura-notice-angle: 0deg; }
+  to { --aura-notice-angle: 360deg; }
+}
+
+@keyframes auraNoticeCountdown {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+
+.aura-notice-viewport {
+  position: fixed;
+  top: var(--aura-offset-top, 62px);
+  right: 16px;
+  z-index: 9200;
+  width: min(392px, calc(100vw - 24px));
+  pointer-events: none;
+}
+
+.aura-notice-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.aura-notice {
+  --aura-c1: #38bdf8;
+  --aura-c2: #6366f1;
+  --aura-c3: #ec4899;
+  --aura-c4: #22d3ee;
+  --aura-icon-fg: #0284c7;
+  --aura-icon-bg: rgb(56 189 248 / 0.14);
+  --aura-surface-bg: rgb(255 255 255 / 0.92);
+  --aura-title: #0f172a;
+  --aura-body: #475569;
+  --aura-muted: #64748b;
+  --aura-close-hover: rgb(15 23 42 / 0.08);
+  --aura-btn-bg: rgb(15 23 42 / 0.06);
+  --aura-btn-hover: rgb(15 23 42 / 0.11);
+
+  position: relative;
+  border-radius: 15px;
+  padding: 1.5px;
+  pointer-events: auto;
+  isolation: isolate;
+  box-shadow: 0 14px 36px -10px rgb(15 23 42 / 0.22), 0 4px 12px -4px rgb(15 23 42 / 0.1);
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 220ms ease;
+}
+
+.aura-notice:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 18px 42px -10px rgb(15 23 42 / 0.28), 0 6px 16px -4px rgb(15 23 42 / 0.14);
+}
+
+/* 语义流光色盘 */
+.aura-notice.tone-success {
+  --aura-c1: #34d399;
+  --aura-c2: #06b6d4;
+  --aura-c3: #60a5fa;
+  --aura-c4: #10b981;
+  --aura-icon-fg: #059669;
+  --aura-icon-bg: rgb(16 185 129 / 0.14);
+}
+
+.aura-notice.tone-warning {
+  --aura-c1: #fbbf24;
+  --aura-c2: #f97316;
+  --aura-c3: #fb7185;
+  --aura-c4: #f59e0b;
+  --aura-icon-fg: #d97706;
+  --aura-icon-bg: rgb(245 158 11 / 0.15);
+}
+
+.aura-notice.tone-error {
+  --aura-c1: #fb7185;
+  --aura-c2: #ef4444;
+  --aura-c3: #f97316;
+  --aura-c4: #ec4899;
+  --aura-icon-fg: #dc2626;
+  --aura-icon-bg: rgb(239 68 68 / 0.14);
+}
+
+.aura-notice.tone-aurora {
+  --aura-c1: #22d3ee;
+  --aura-c2: #818cf8;
+  --aura-c3: #f472b6;
+  --aura-c4: #34d399;
+  --aura-icon-fg: #6366f1;
+  --aura-icon-bg: rgb(99 102 241 / 0.14);
+}
+
+/* 深色桌面端液态玻璃适配 */
+:root[data-rust-theme=dark] .aura-notice {
+  --aura-surface-bg: rgb(17 24 39 / 0.86);
+  --aura-title: #f8fafc;
+  --aura-body: #cbd5e1;
+  --aura-muted: #94a3b8;
+  --aura-close-hover: rgb(255 255 255 / 0.12);
+  --aura-btn-bg: rgb(255 255 255 / 0.08);
+  --aura-btn-hover: rgb(255 255 255 / 0.15);
+  box-shadow: 0 18px 44px -10px rgb(0 0 0 / 0.56), 0 4px 14px -4px rgb(0 0 0 / 0.35);
+}
+
+:root[data-rust-theme=dark] .aura-notice.tone-info { --aura-icon-fg: #38bdf8; }
+:root[data-rust-theme=dark] .aura-notice.tone-success { --aura-icon-fg: #34d399; }
+:root[data-rust-theme=dark] .aura-notice.tone-warning { --aura-icon-fg: #fbbf24; }
+:root[data-rust-theme=dark] .aura-notice.tone-error { --aura-icon-fg: #fb7185; }
+:root[data-rust-theme=dark] .aura-notice.tone-aurora { --aura-icon-fg: #a5b4fc; }
+
+/* 炫彩流光边框层 */
+.aura-notice-border {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: conic-gradient(
+    from var(--aura-notice-angle),
+    var(--aura-c1) 0deg,
+    var(--aura-c2) 95deg,
+    var(--aura-c3) 190deg,
+    var(--aura-c4) 280deg,
+    var(--aura-c1) 360deg
+  );
+  animation: auraNoticeSpin 4.2s linear infinite;
+  pointer-events: none;
+  z-index: -1;
+}
+
+.aura-notice.paused .aura-notice-border {
+  animation-play-state: paused;
+}
+
+/* 柔和环境光晕层 */
+.aura-notice-glow {
+  position: absolute;
+  inset: -2px;
+  border-radius: 17px;
+  background: conic-gradient(
+    from var(--aura-notice-angle),
+    var(--aura-c1) 0deg,
+    var(--aura-c2) 95deg,
+    var(--aura-c3) 190deg,
+    var(--aura-c4) 280deg,
+    var(--aura-c1) 360deg
+  );
+  filter: blur(12px);
+  opacity: 0.32;
+  animation: auraNoticeSpin 4.2s linear infinite;
+  pointer-events: none;
+  z-index: -2;
+}
+
+:root[data-rust-theme=dark] .aura-notice-glow {
+  opacity: 0.42;
+}
+
+.aura-notice.paused .aura-notice-glow {
+  animation-play-state: paused;
+}
+
+/* 内容承载层 */
+.aura-notice-surface {
+  position: relative;
+  border-radius: 13.5px;
+  background: var(--aura-surface-bg);
+  backdrop-filter: blur(18px) saturate(165%);
+  -webkit-backdrop-filter: blur(18px) saturate(165%);
+  overflow: hidden;
+}
+
+.aura-notice-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 12px 12px 12px 13px;
+}
+
+.aura-notice.kind-toast .aura-notice-main {
+  align-items: center;
+  padding: 11px 11px 11px 13px;
+}
+
+.aura-notice-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  flex-shrink: 0;
+  color: var(--aura-icon-fg);
+  background: var(--aura-icon-bg);
+}
+
+.aura-notice-copy {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: inherit;
+}
+
+.aura-notice.clickable .aura-notice-copy {
+  cursor: pointer;
+}
+
+.aura-notice-eyebrow {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--aura-icon-fg);
+}
+
+.aura-notice-title {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--aura-title);
+  overflow-wrap: anywhere;
+}
+
+.aura-notice-body {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--aura-body);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.aura-notice-hint {
+  font-size: 11.5px;
+  font-style: normal;
+  color: var(--aura-muted);
+  margin-top: 1px;
+}
+
+.aura-notice-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  margin: -2px -2px 0 0;
+  flex-shrink: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--aura-muted);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.aura-notice-close:hover {
+  background: var(--aura-close-hover);
+  color: var(--aura-title);
+}
+
+.aura-notice-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 0 12px 10px 52px;
+}
+
+.aura-notice-action {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 0;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease, transform 140ms ease;
+}
+
+.aura-notice-action.is-ghost {
+  background: var(--aura-btn-bg);
+  color: var(--aura-body);
+}
+
+.aura-notice-action.is-ghost:hover {
+  background: var(--aura-btn-hover);
+  color: var(--aura-title);
+}
+
+.aura-notice-action.is-primary {
+  background: linear-gradient(120deg, var(--aura-c1), var(--aura-c2));
+  color: #ffffff;
+}
+
+.aura-notice-action.is-primary:hover {
+  filter: brightness(1.06);
+}
+
+/* 底部自动消失流光进度条 */
+.aura-notice-track {
+  position: relative;
+  height: 2.5px;
+  width: 100%;
+  background: rgb(148 163 184 / 0.16);
+  overflow: hidden;
+}
+
+.aura-notice-progress {
+  display: block;
+  width: 100%;
+  height: 100%;
+  transform-origin: left center;
+  background: linear-gradient(90deg, var(--aura-c1), var(--aura-c2), var(--aura-c3));
+  animation-name: auraNoticeCountdown;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
+/* 进出场队列动效 */
+.aura-notice-stack-enter-active {
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease, filter 220ms ease;
+}
+
+.aura-notice-stack-leave-active {
+  transition: transform 200ms cubic-bezier(0.4, 0, 1, 1), opacity 180ms ease;
+}
+
+.aura-notice-stack-move {
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.aura-notice-stack-enter-from {
+  opacity: 0;
+  transform: translate3d(28px, -6px, 0) scale(0.95);
+  filter: blur(4px);
+}
+
+.aura-notice-stack-leave-to {
+  opacity: 0;
+  transform: translate3d(32px, 0, 0) scale(0.96);
+}
+
+/* 性能模式与减弱动态效果降级 */
+html.perf-mode .aura-notice-border {
+  animation: none !important;
+}
+
+html.perf-mode .aura-notice-glow {
+  display: none;
+}
+
+html.perf-mode .aura-notice-surface {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aura-notice-border,
+  .aura-notice-glow {
+    animation: none;
+  }
+  .aura-notice-stack-enter-active,
+  .aura-notice-stack-leave-active,
+  .aura-notice-stack-move {
+    transition: opacity 120ms linear;
+  }
+  .aura-notice-stack-enter-from,
+  .aura-notice-stack-leave-to {
+    transform: none;
+    filter: none;
+  }
+}
+
+@media (max-width: 600px) {
+  .aura-notice-viewport {
+    right: 12px;
+    top: max(12px, var(--aura-offset-top, 56px));
+  }
+}

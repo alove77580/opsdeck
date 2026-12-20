@@ -1,0 +1,750 @@
+/* 作者：Lethe；创建日期：2026-12-13。 */
+/* 全局命令面板样式：Raycast / Linear 级液态玻璃 + @property 炫彩旋转流光边框 + 弹性磁吸高亮滑块，
+   同时适配浅色 Web 端、深/浅色 Rust 桌面端（:root[data-rust-theme=dark]）与性能降级模式。 */
+
+@property --cmdp-angle {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 0deg;
+}
+
+@keyframes cmdpBorderSpin {
+  from { --cmdp-angle: 0deg; }
+  to { --cmdp-angle: 360deg; }
+}
+
+/* ========== 遮罩与定位容器 ========== */
+.cmdp-backdrop {
+  --cmdp-c1: #38bdf8;
+  --cmdp-c2: #6366f1;
+  --cmdp-c3: #ec4899;
+  --cmdp-c4: #22d3ee;
+
+  --cmdp-overlay-bg: rgb(15 23 42 / 0.34);
+  --cmdp-surface-bg: rgb(255 255 255 / 0.86);
+  --cmdp-surface-sheen: linear-gradient(180deg, rgb(255 255 255 / 0.72) 0%, rgb(255 255 255 / 0.12) 48%, transparent 100%);
+  --cmdp-inner-border: rgb(255 255 255 / 0.76);
+  --cmdp-divider: rgb(15 23 42 / 0.08);
+  --cmdp-footer-bg: rgb(248 250 252 / 0.74);
+
+  --cmdp-text-1: #0f172a;
+  --cmdp-text-2: #475569;
+  --cmdp-text-3: #64748b;
+  --cmdp-placeholder: #94a3b8;
+
+  --cmdp-icon-bg: rgb(15 23 42 / 0.055);
+  --cmdp-icon-fg: #334155;
+  --cmdp-icon-active-bg: rgb(99 102 241 / 0.14);
+  --cmdp-icon-active-fg: #4f46e5;
+
+  --cmdp-kbd-bg: rgb(15 23 42 / 0.055);
+  --cmdp-kbd-border: rgb(15 23 42 / 0.11);
+  --cmdp-kbd-fg: #475569;
+
+  --cmdp-highlight-bg: linear-gradient(95deg, rgb(56 189 248 / 0.14) 0%, rgb(99 102 241 / 0.13) 55%, rgb(236 72 153 / 0.1) 100%);
+  --cmdp-highlight-border: rgb(99 102 241 / 0.24);
+  --cmdp-highlight-bar: linear-gradient(180deg, #38bdf8 0%, #6366f1 55%, #ec4899 100%);
+  --cmdp-highlight-shadow: 0 4px 16px -6px rgb(99 102 241 / 0.24), inset 0 1px 0 rgb(255 255 255 / 0.65);
+
+  --cmdp-shadow: 0 28px 70px -16px rgb(15 23 42 / 0.32), 0 10px 26px -10px rgb(15 23 42 / 0.18);
+  --cmdp-scroll-thumb: rgb(15 23 42 / 0.16);
+  --cmdp-scroll-thumb-hover: rgb(15 23 42 / 0.28);
+
+  /* 语义色 */
+  --cmdp-prod-fg: #c2410c;
+  --cmdp-prod-bg: rgb(234 88 12 / 0.12);
+  --cmdp-prod-border: rgb(234 88 12 / 0.24);
+  --cmdp-ok-fg: #15803d;
+  --cmdp-ok-bg: rgb(22 163 74 / 0.12);
+  --cmdp-ok-border: rgb(22 163 74 / 0.24);
+  --cmdp-warn-fg: #b45309;
+  --cmdp-warn-bg: rgb(217 119 6 / 0.13);
+  --cmdp-warn-border: rgb(217 119 6 / 0.25);
+
+  position: fixed;
+  inset: 0;
+  z-index: 9500;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: min(16vh, 148px) 16px 24px;
+  background: var(--cmdp-overlay-bg);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+/* ========== 深色 Rust 桌面端适配 ========== */
+:root[data-rust-theme=dark] .cmdp-backdrop {
+  --cmdp-overlay-bg: rgb(2 6 23 / 0.58);
+  --cmdp-surface-bg: rgb(15 23 42 / 0.84);
+  --cmdp-surface-sheen: linear-gradient(180deg, rgb(255 255 255 / 0.08) 0%, rgb(255 255 255 / 0.015) 45%, transparent 100%);
+  --cmdp-inner-border: rgb(255 255 255 / 0.11);
+  --cmdp-divider: rgb(255 255 255 / 0.09);
+  --cmdp-footer-bg: rgb(10 15 30 / 0.68);
+
+  --cmdp-text-1: #f8fafc;
+  --cmdp-text-2: #cbd5e1;
+  --cmdp-text-3: #94a3b8;
+  --cmdp-placeholder: #64748b;
+
+  --cmdp-icon-bg: rgb(255 255 255 / 0.07);
+  --cmdp-icon-fg: #cbd5e1;
+  --cmdp-icon-active-bg: rgb(129 140 248 / 0.22);
+  --cmdp-icon-active-fg: #a5b4fc;
+
+  --cmdp-kbd-bg: rgb(255 255 255 / 0.075);
+  --cmdp-kbd-border: rgb(255 255 255 / 0.14);
+  --cmdp-kbd-fg: #cbd5e1;
+
+  --cmdp-highlight-bg: linear-gradient(95deg, rgb(56 189 248 / 0.2) 0%, rgb(99 102 241 / 0.22) 55%, rgb(236 72 153 / 0.16) 100%);
+  --cmdp-highlight-border: rgb(129 140 248 / 0.34);
+  --cmdp-highlight-bar: linear-gradient(180deg, #38bdf8 0%, #818cf8 55%, #f472b6 100%);
+  --cmdp-highlight-shadow: 0 6px 20px -6px rgb(0 0 0 / 0.45), inset 0 1px 0 rgb(255 255 255 / 0.12);
+
+  --cmdp-shadow: 0 34px 84px -16px rgb(0 0 0 / 0.72), 0 12px 32px -10px rgb(0 0 0 / 0.5);
+  --cmdp-scroll-thumb: rgb(255 255 255 / 0.18);
+  --cmdp-scroll-thumb-hover: rgb(255 255 255 / 0.32);
+
+  --cmdp-prod-fg: #fb923c;
+  --cmdp-prod-bg: rgb(249 115 22 / 0.18);
+  --cmdp-prod-border: rgb(249 115 22 / 0.34);
+  --cmdp-ok-fg: #34d399;
+  --cmdp-ok-bg: rgb(16 185 129 / 0.18);
+  --cmdp-ok-border: rgb(16 185 129 / 0.32);
+  --cmdp-warn-fg: #fbbf24;
+  --cmdp-warn-bg: rgb(245 158 11 / 0.18);
+  --cmdp-warn-border: rgb(245 158 11 / 0.34);
+}
+
+/* ========== 流光外框外壳 ========== */
+.cmdp-shell {
+  position: relative;
+  width: min(620px, 100%);
+  border-radius: 18px;
+  padding: 1.5px;
+  isolation: isolate;
+  box-shadow: var(--cmdp-shadow);
+}
+
+/* 炫彩旋转流光边框 */
+.cmdp-border {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: conic-gradient(
+    from var(--cmdp-angle),
+    var(--cmdp-c1) 0deg,
+    var(--cmdp-c2) 95deg,
+    var(--cmdp-c3) 190deg,
+    var(--cmdp-c4) 280deg,
+    var(--cmdp-c1) 360deg
+  );
+  animation: cmdpBorderSpin 5.4s linear infinite;
+  pointer-events: none;
+  z-index: -1;
+}
+
+/* 柔和环境流光光晕 */
+.cmdp-glow {
+  position: absolute;
+  inset: -4px;
+  border-radius: 22px;
+  background: conic-gradient(
+    from var(--cmdp-angle),
+    var(--cmdp-c1) 0deg,
+    var(--cmdp-c2) 95deg,
+    var(--cmdp-c3) 190deg,
+    var(--cmdp-c4) 280deg,
+    var(--cmdp-c1) 360deg
+  );
+  filter: blur(22px);
+  opacity: 0.28;
+  animation: cmdpBorderSpin 5.4s linear infinite;
+  pointer-events: none;
+  z-index: -2;
+}
+
+:root[data-rust-theme=dark] .cmdp-glow {
+  opacity: 0.42;
+}
+
+/* ========== 液态毛玻璃主体 ========== */
+.cmdp-surface {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border-radius: 16.5px;
+  background: var(--cmdp-surface-bg);
+  backdrop-filter: blur(26px) saturate(180%);
+  -webkit-backdrop-filter: blur(26px) saturate(180%);
+  box-shadow: inset 0 1px 0 var(--cmdp-inner-border);
+  overflow: hidden;
+  color: var(--cmdp-text-1);
+}
+
+.cmdp-surface::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--cmdp-surface-sheen);
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* ========== 顶部搜索栏 ========== */
+.cmdp-header {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--cmdp-divider);
+}
+
+.cmdp-search-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--cmdp-text-3);
+  flex-shrink: 0;
+  transition: color 180ms ease;
+}
+
+.cmdp-header:focus-within .cmdp-search-icon {
+  color: var(--cmdp-icon-active-fg);
+}
+
+.cmdp-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  padding: 2px 0;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  outline: none !important;
+  font-size: 15px;
+  line-height: 1.45;
+  font-weight: 450;
+  color: var(--cmdp-text-1);
+  caret-color: var(--cmdp-icon-active-fg);
+}
+
+.cmdp-input::placeholder {
+  color: var(--cmdp-placeholder);
+}
+
+.cmdp-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: var(--cmdp-kbd-bg);
+  color: var(--cmdp-text-3);
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, transform 140ms ease;
+}
+
+.cmdp-clear:hover {
+  background: var(--cmdp-icon-active-bg);
+  color: var(--cmdp-icon-active-fg);
+}
+
+.cmdp-clear:active {
+  transform: scale(0.92);
+}
+
+.cmdp-esc-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--cmdp-kbd-border);
+  background: var(--cmdp-kbd-bg);
+  color: var(--cmdp-kbd-fg);
+  font-family: var(--font-mono, "Cascadia Mono", Consolas, monospace);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.cmdp-esc-btn:hover {
+  color: var(--cmdp-text-1);
+  border-color: var(--cmdp-highlight-border);
+}
+
+/* ========== 结果列表与弹性磁吸高亮滑块 ========== */
+.cmdp-list {
+  position: relative;
+  z-index: 1;
+  max-height: min(52vh, 420px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 8px 10px 10px;
+  scroll-padding-block: 10px;
+}
+
+.cmdp-list::-webkit-scrollbar {
+  width: 6px;
+}
+
+.cmdp-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.cmdp-list::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: var(--cmdp-scroll-thumb);
+}
+
+.cmdp-list::-webkit-scrollbar-thumb:hover {
+  background: var(--cmdp-scroll-thumb-hover);
+}
+
+/* 弹性磁吸高亮滑块（通过 transform + height 配合弹簧曲线平滑跟随） */
+.cmdp-highlight {
+  position: absolute;
+  top: 0;
+  left: 10px;
+  right: 10px;
+  border-radius: 11px;
+  background: var(--cmdp-highlight-bg);
+  border: 1px solid var(--cmdp-highlight-border);
+  box-shadow: var(--cmdp-highlight-shadow);
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0;
+  will-change: transform, height, opacity;
+}
+
+.cmdp-highlight::before {
+  content: '';
+  position: absolute;
+  left: 3px;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: 999px;
+  background: var(--cmdp-highlight-bar);
+  opacity: 0.92;
+}
+
+.cmdp-highlight.visible {
+  opacity: 1;
+}
+
+.cmdp-highlight.animated {
+  transition:
+    transform 250ms cubic-bezier(0.22, 1.24, 0.36, 1),
+    height 220ms cubic-bezier(0.22, 1.18, 0.36, 1),
+    opacity 150ms ease,
+    border-color 180ms ease;
+}
+
+/* 语义高亮微调 */
+.cmdp-highlight[data-tone="prod"] {
+  --cmdp-highlight-bg: linear-gradient(95deg, rgb(249 115 22 / 0.16) 0%, rgb(239 68 68 / 0.12) 60%, rgb(251 146 60 / 0.08) 100%);
+  --cmdp-highlight-border: rgb(249 115 22 / 0.34);
+  --cmdp-highlight-bar: linear-gradient(180deg, #fb923c 0%, #ef4444 100%);
+}
+
+.cmdp-highlight[data-tone="ok"] {
+  --cmdp-highlight-bg: linear-gradient(95deg, rgb(16 185 129 / 0.15) 0%, rgb(6 182 212 / 0.12) 65%, rgb(52 211 153 / 0.08) 100%);
+  --cmdp-highlight-border: rgb(16 185 129 / 0.32);
+  --cmdp-highlight-bar: linear-gradient(180deg, #34d399 0%, #06b6d4 100%);
+}
+
+.cmdp-highlight[data-tone="warn"] {
+  --cmdp-highlight-bg: linear-gradient(95deg, rgb(245 158 11 / 0.16) 0%, rgb(249 115 22 / 0.11) 65%, rgb(251 191 36 / 0.08) 100%);
+  --cmdp-highlight-border: rgb(245 158 11 / 0.32);
+  --cmdp-highlight-bar: linear-gradient(180deg, #fbbf24 0%, #f97316 100%);
+}
+
+/* ========== 分组与条目 ========== */
+.cmdp-group + .cmdp-group {
+  margin-top: 8px;
+}
+
+.cmdp-group-label {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 10px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--cmdp-text-3);
+  user-select: none;
+}
+
+.cmdp-group-count {
+  font-family: var(--font-mono, "Cascadia Mono", Consolas, monospace);
+  font-size: 10.5px;
+  font-weight: 500;
+  opacity: 0.72;
+}
+
+.cmdp-item {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 9px 12px 9px 13px;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--cmdp-text-1);
+  text-align: left;
+  cursor: pointer;
+  transition: color 140ms ease;
+}
+
+.cmdp-item-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: var(--cmdp-icon-bg);
+  color: var(--cmdp-icon-fg);
+  flex-shrink: 0;
+  transition: background-color 160ms ease, color 160ms ease, transform 180ms cubic-bezier(0.22, 1.24, 0.36, 1);
+}
+
+.cmdp-item.active .cmdp-item-icon {
+  background: var(--cmdp-icon-active-bg);
+  color: var(--cmdp-icon-active-fg);
+  transform: scale(1.04);
+}
+
+.cmdp-item.tone-prod .cmdp-item-icon {
+  background: var(--cmdp-prod-bg);
+  color: var(--cmdp-prod-fg);
+}
+
+.cmdp-item.tone-ok .cmdp-item-icon {
+  background: var(--cmdp-ok-bg);
+  color: var(--cmdp-ok-fg);
+}
+
+.cmdp-item.tone-warn .cmdp-item-icon {
+  background: var(--cmdp-warn-bg);
+  color: var(--cmdp-warn-fg);
+}
+
+.cmdp-item-body {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.cmdp-item-title-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.cmdp-item-title {
+  font-size: 13.5px;
+  font-weight: 550;
+  line-height: 1.35;
+  color: var(--cmdp-text-1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cmdp-item-subtitle {
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--cmdp-text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cmdp-item.active .cmdp-item-subtitle {
+  color: var(--cmdp-text-2);
+}
+
+.cmdp-item-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.cmdp-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  border: 1px solid var(--cmdp-kbd-border);
+  background: var(--cmdp-kbd-bg);
+  color: var(--cmdp-text-2);
+  white-space: nowrap;
+}
+
+.cmdp-badge.tone-prod {
+  background: var(--cmdp-prod-bg);
+  border-color: var(--cmdp-prod-border);
+  color: var(--cmdp-prod-fg);
+}
+
+.cmdp-badge.tone-ok {
+  background: var(--cmdp-ok-bg);
+  border-color: var(--cmdp-ok-border);
+  color: var(--cmdp-ok-fg);
+}
+
+.cmdp-badge.tone-warn {
+  background: var(--cmdp-warn-bg);
+  border-color: var(--cmdp-warn-border);
+  color: var(--cmdp-warn-fg);
+}
+
+.cmdp-shortcut {
+  display: inline-flex;
+  align-items: center;
+  height: 21px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--cmdp-kbd-border);
+  background: var(--cmdp-kbd-bg);
+  color: var(--cmdp-kbd-fg);
+  font-family: var(--font-mono, "Cascadia Mono", Consolas, monospace);
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1;
+}
+
+.cmdp-enter-hint {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  color: var(--cmdp-icon-active-fg);
+  font-family: var(--font-mono, "Cascadia Mono", Consolas, monospace);
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0;
+  transform: translateX(-4px);
+  transition: opacity 150ms ease, transform 180ms cubic-bezier(0.22, 1.24, 0.36, 1);
+}
+
+.cmdp-item.active .cmdp-enter-hint {
+  opacity: 0.9;
+  transform: translateX(0);
+}
+
+/* ========== 空状态 ========== */
+.cmdp-empty {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 36px 16px;
+  text-align: center;
+  color: var(--cmdp-text-3);
+}
+
+.cmdp-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  background: var(--cmdp-icon-bg);
+  color: var(--cmdp-text-3);
+  margin-bottom: 2px;
+}
+
+.cmdp-empty-title {
+  font-size: 13.5px;
+  font-weight: 550;
+  color: var(--cmdp-text-2);
+}
+
+.cmdp-empty-desc {
+  font-size: 12px;
+  color: var(--cmdp-text-3);
+}
+
+/* ========== 底部快捷键提示 ========== */
+.cmdp-footer {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 15px;
+  border-top: 1px solid var(--cmdp-divider);
+  background: var(--cmdp-footer-bg);
+  font-size: 11.5px;
+  color: var(--cmdp-text-3);
+  user-select: none;
+}
+
+.cmdp-hints {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.cmdp-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.cmdp-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 19px;
+  padding: 0 5px;
+  border-radius: 5px;
+  border: 1px solid var(--cmdp-kbd-border);
+  background: var(--cmdp-kbd-bg);
+  color: var(--cmdp-kbd-fg);
+  font-family: var(--font-mono, "Cascadia Mono", Consolas, monospace);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.cmdp-count {
+  font-family: var(--font-mono, "Cascadia Mono", Consolas, monospace);
+  font-size: 11px;
+  color: var(--cmdp-text-3);
+  white-space: nowrap;
+}
+
+/* ========== 进出场过渡动效 ========== */
+.cmdp-fade-enter-active {
+  transition: opacity 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cmdp-fade-leave-active {
+  transition: opacity 150ms cubic-bezier(0.4, 0, 1, 1);
+}
+
+.cmdp-fade-enter-active .cmdp-shell {
+  transition: transform 240ms cubic-bezier(0.22, 1.18, 0.36, 1), opacity 200ms ease;
+}
+
+.cmdp-fade-leave-active .cmdp-shell {
+  transition: transform 150ms cubic-bezier(0.4, 0, 1, 1), opacity 140ms ease;
+}
+
+.cmdp-fade-enter-from,
+.cmdp-fade-leave-to {
+  opacity: 0;
+}
+
+.cmdp-fade-enter-from .cmdp-shell {
+  opacity: 0;
+  transform: translate3d(0, -12px, 0) scale(0.96);
+}
+
+.cmdp-fade-leave-to .cmdp-shell {
+  opacity: 0;
+  transform: translate3d(0, -6px, 0) scale(0.975);
+}
+
+/* ========== 性能模式与减弱动态效果自动降级 ========== */
+html.perf-mode .cmdp-backdrop {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+html.perf-mode .cmdp-border {
+  animation: none !important;
+}
+
+html.perf-mode .cmdp-glow {
+  display: none;
+}
+
+html.perf-mode .cmdp-surface {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+html.perf-mode .cmdp-highlight.animated {
+  transition: opacity 100ms linear;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cmdp-border,
+  .cmdp-glow {
+    animation: none;
+  }
+
+  .cmdp-highlight.animated {
+    transition: opacity 100ms linear;
+  }
+
+  .cmdp-fade-enter-active,
+  .cmdp-fade-leave-active,
+  .cmdp-fade-enter-active .cmdp-shell,
+  .cmdp-fade-leave-active .cmdp-shell {
+    transition: opacity 120ms linear;
+  }
+
+  .cmdp-fade-enter-from .cmdp-shell,
+  .cmdp-fade-leave-to .cmdp-shell {
+    transform: none;
+  }
+}
+
+@media (max-width: 600px) {
+  .cmdp-backdrop {
+    padding: min(10vh, 72px) 10px 16px;
+  }
+
+  .cmdp-list {
+    max-height: 58vh;
+  }
+
+  .cmdp-footer {
+    padding: 8px 12px;
+  }
+
+  .cmdp-hints {
+    gap: 8px;
+  }
+}

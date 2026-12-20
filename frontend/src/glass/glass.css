@@ -1,0 +1,293 @@
+/* 作者：Lethe；创建日期：2026-11-30。
+   标题栏、侧栏、弹窗共用局部材质。禁止给整个工作区或表格添加模糊。
+   调整弹簧参数后派发 opsdeck:glass-tune；其余变量可直接覆盖。
+   不动画化模糊、阴影或纹理；不永久使用 will-change。 */
+:root[data-glass=true] {
+  --glass-blur-ultra-thin:8px;--glass-blur-thin:12px;--glass-blur-regular:18px;--glass-blur-thick:24px;
+  --glass-saturation:145%;--glass-noise-opacity:.035;--glass-damping:.92;--glass-response:.3;
+  --glass-spring:cubic-bezier(.23,1,.32,1);--glass-duration:360ms;
+  --glass-rgb:246 248 252;--glass-ink:#202632;--glass-secondary:#505b6b;
+  --glass-line:rgb(55 65 85 / .14);--glass-highlight:rgb(255 255 255 / .65);
+  --glass-shadow:0 12px 36px rgb(30 42 62 / .09),inset 0 1px var(--glass-highlight);
+  --glass-opacity:.68;--glass-blur:var(--glass-blur-regular);
+  --text:var(--glass-ink);--muted:var(--glass-secondary);--subtle:#626e7d;
+  --text-1:var(--glass-ink);--text-2:var(--glass-secondary);--text-3:#626e7d;--text-4:#707d8c;
+  --bg:#edf1f6;--surface:#fafbfd;--surface-2:#eaf0f7;--surface-3:#dde5ee;
+  --border:var(--glass-line);--border-strong:rgb(55 65 85 / .24);
+  --bar:rgb(var(--glass-rgb) / .68);--control:rgb(255 255 255 / .72);--hover:rgb(80 110 160 / .1);
+  --accent:#245bb7;--accent-text:#fff;--radius:9px;--radius-lg:16px;
+  --shell:rgb(var(--glass-rgb) / .78);--shell-2:rgb(90 110 145 / .12);--shell-text:var(--glass-secondary);
+  --ease-spring:var(--glass-spring);--ease-spring-strong:var(--glass-spring);
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif;
+  color:var(--glass-ink);color-scheme:light;
+  background:radial-gradient(ellipse at 10% 0%,#e3eafb,transparent 55%),radial-gradient(ellipse at 100% 90%,#e2eeea,transparent 50%),var(--bg);
+}
+:root[data-glass=true][data-theme=dark] {
+  --glass-rgb:30 34 43;--glass-ink:#f0f3f8;--glass-secondary:#b7c2d3;--glass-line:rgb(210 225 255 / .13);
+  --glass-highlight:rgb(255 255 255 / .1);--glass-shadow:0 12px 36px rgb(0 0 0 / .18),inset 0 1px var(--glass-highlight);
+  --text-3:#a1aec0;--text-4:#94a2b5;--subtle:#a1aec0;
+  --bg:#191d25;--surface:#232a35;--surface-2:#2e3745;--surface-3:#3a4555;
+  --border-strong:rgb(210 225 255 / .24);--control:rgb(58 67 83 / .8);--hover:rgb(185 205 240 / .12);--accent:#9ebfff;--accent-hover:#b5ceff;--accent-text:#172438;--accent-soft:rgb(140 180 240 / .16);
+  /* 状态前景与底色成对切换，避免暗色文字令牌叠在浅色提示卡片上。 */
+  --ok:#8ed9ad;--ok-bg:#1c3b2d;--info:#a8cbff;--info-bg:#243950;
+  --warn:#f3c979;--warn-bg:#3d321f;--warn-border:#69512c;--warn-text:#30220a;
+  --err:#ffaaa2;--err-bg:#452827;--err-text:#351412;
+  --violet:#d0b4f5;--violet-bg:#342b48;
+  --prod:#ffb38a;--prod-bg:#422d24;--prod-border:#76503b;--prod-text:#321b10;
+  color-scheme:dark;background:radial-gradient(ellipse at 10% 0%,#283347,transparent 55%),var(--bg);
+}
+:root[data-glass=true] body {background:transparent;color:var(--glass-ink)}
+:root[data-glass=true][data-glass-native=true] {background:transparent}
+/* 基础组件：.glass + data-material 四档；文字前景独立，保证未知背景上的对比度。 */
+:root[data-glass=true] :is(.glass,.titlebar,.settings-titlebar,.settings-layout>nav,.app-shell>.sidebar,.workspace-bar,.modal,.account-dropdown) {
+  background:rgb(var(--glass-rgb) / var(--glass-opacity));
+  -webkit-backdrop-filter:blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  backdrop-filter:blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  color:var(--glass-ink);border-color:var(--glass-line);box-shadow:inset 0 1px var(--glass-highlight);
+}
+/* 静态图片单独承载噪点，透明度只控制纹理，不影响材质和文字。 */
+:root[data-glass=true] :is(.glass,.settings-layout>nav,.modal) {position:relative;isolation:isolate}
+:root[data-glass=true] :is(.glass,.titlebar,.settings-titlebar,.settings-layout>nav,.app-shell>.sidebar,.modal)::after {
+  content:"";position:absolute;inset:0;border-radius:inherit;background:url('./glass-noise.png') repeat;
+  opacity:var(--glass-noise-opacity);pointer-events:none;z-index:-1;
+}
+:root[data-glass=true] [data-material=ultra-thin] {--glass-blur:var(--glass-blur-ultra-thin);--glass-opacity:.48}
+:root[data-glass=true] [data-material=thin] {--glass-blur:var(--glass-blur-thin);--glass-opacity:.58}
+:root[data-glass=true] [data-material=regular] {--glass-blur:var(--glass-blur-regular);--glass-opacity:.68}
+:root[data-glass=true] [data-material=thick] {--glass-blur:var(--glass-blur-thick);--glass-opacity:.82}
+:root[data-glass=true] :is(.titlebar,.settings-titlebar,.workspace-bar) {--glass-blur:var(--glass-blur-thin)}
+/* Windows 原生标题栏避开滤镜合成，保留材质底色；按钮命中区域不跟随按压缩放。 */
+:root[data-glass=true][data-platform=win32] :is(.titlebar,.settings-titlebar) {backdrop-filter:none;-webkit-backdrop-filter:none}
+:root[data-glass=true] .titlebar button:active:not(:disabled) {transform:none}
+:root[data-glass=true] .settings-titlebar {position:fixed}
+:root[data-glass=true] .settings-layout>nav {margin:16px 0 16px 12px;border:1px solid var(--glass-line);border-radius:16px;padding:12px 8px;align-self:start}
+:root[data-glass=true] .app-shell>.sidebar {position:fixed;--glass-opacity:.7;border-right-color:var(--glass-line)}
+:root[data-glass=true] :is(.sidebar nav button,.settings-layout>nav button) {border-radius:9px}
+:root[data-glass=true] .workspace-bar :is(.workspace-tab,.account-trigger,.bar-icon,.inbox-trigger,.environment-select) {color:var(--glass-ink)}
+:root[data-glass=true] .workspace-bar .workspace-tab.active {color:var(--accent)}
+:root[data-glass=true] .workspace-bar .server-picker {border-color:var(--glass-line)}
+:root[data-glass=true] .workspace-bar :is(.workspace-brand,.workspace-tabs button,.workspace-actions .secondary,.account-trigger,.server-picker .environment-select) {color:var(--glass-ink)}
+:root[data-glass=true] .workspace-bar .workspace-tabs button[aria-pressed=true] {color:var(--accent)}
+:root[data-glass=true] .production-environment .workspace-bar {box-shadow:inset 0 -2px 0 var(--prod)}
+:root[data-glass=true] .modal {--glass-opacity:.82;border-radius:18px;box-shadow:var(--glass-shadow)}
+/* 大尺寸编辑弹窗移除实时模糊，避免高 DPI 下离屏纹理过大。 */
+:root[data-glass=true] .modal:is(.wide,.large,.xl,[data-glass-solid=true]) {backdrop-filter:none;-webkit-backdrop-filter:none;background:var(--surface)}
+:root[data-glass=true] .modal-backdrop {background:rgb(14 20 32 / .22);backdrop-filter:none;-webkit-backdrop-filter:none}
+:root[data-glass=true] :is(button,.liquid-button) {transition:transform var(--glass-duration) var(--glass-spring);touch-action:manipulation}
+:root[data-glass=true] :is(button,.liquid-button):active:not(:disabled) {transform:scale(.975)}
+:root[data-glass=true] :is(.primary,.secondary,.retry-button,.liquid-button) {border-radius:10px}
+:root[data-glass=true] :is(.primary:not(.production-confirm-button),.workspace-logo) {color:var(--accent-text)}
+:root[data-glass=true] .primary:not(.production-confirm-button):hover:not(:disabled) {background:var(--accent)}
+:root[data-glass=true] :is(.liquid-button,.icon-button,.settings-layout>nav button) {position:relative;overflow:hidden}
+:root[data-glass=true] :is(.liquid-button,.icon-button,.settings-layout>nav button)::after {
+  content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;
+  background:radial-gradient(ellipse at var(--glass-press-x,50%) var(--glass-press-y,35%),rgb(160 188 240 / .28),transparent 75%);
+  opacity:0;transform:scale(.65);transition:opacity 160ms,transform var(--glass-duration) var(--glass-spring);
+}
+:root[data-glass=true] :is(.liquid-button,.icon-button,.settings-layout>nav button):active::after {opacity:1;transform:scale(1.15)}
+@media(hover:hover) and (pointer:fine) {
+  :root[data-glass=true] :is(.liquid-button,.icon-button,.settings-layout>nav button):hover::after {opacity:.7;transform:scale(1)}
+}
+:root[data-glass=true] .setting input[type=checkbox]::before {left:3px;transition:transform var(--glass-duration) var(--glass-spring)}
+:root[data-glass=true] .setting input[type=checkbox]:checked::before {left:3px;transform:translateX(15px)}
+/* 保留系统触控板惯性，不拦截 wheel，不逐帧改写 scrollTop。 */
+:root[data-glass=true] :is(.sidebar nav,.primary-pane>.content,.modal) {overscroll-behavior:contain;scrollbar-width:thin}
+:root[data-glass=true][data-glass-quality=low] {--glass-blur-ultra-thin:4px;--glass-blur-thin:6px;--glass-blur-regular:8px;--glass-blur-thick:12px;--glass-noise-opacity:0}
+:root[data-glass=true]:is([data-glass-quality=off],[data-glass-paused=true],.perf-mode) :is(.glass,.titlebar,.settings-titlebar,.settings-layout>nav,.app-shell>.sidebar,.workspace-bar,.modal,.account-dropdown) {
+  backdrop-filter:none;-webkit-backdrop-filter:none;background:var(--surface);
+}
+:root[data-glass=true]:is([data-glass-quality=off],[data-glass-paused=true],.perf-mode) {--glass-noise-opacity:0;--glass-duration:0ms!important}
+@supports not (backdrop-filter:blur(1px)) {
+  :root[data-glass=true] :is(.glass,.titlebar,.settings-titlebar,.settings-layout>nav,.app-shell>.sidebar,.workspace-bar,.modal,.account-dropdown) {background:var(--surface)}
+}
+@media(prefers-reduced-transparency:reduce),(prefers-contrast:more) {
+  :root[data-glass=true] {--glass-noise-opacity:0}
+  :root[data-glass=true] :is(.glass,.titlebar,.settings-titlebar,.settings-layout>nav,.app-shell>.sidebar,.workspace-bar,.modal,.account-dropdown) {backdrop-filter:none;-webkit-backdrop-filter:none;background:var(--surface)}
+}
+@media(prefers-reduced-motion:reduce) {
+  :root[data-glass=true] {--glass-duration:0ms!important}
+  :root[data-glass=true] button:active:not(:disabled) {transform:none}
+}
+@media(forced-colors:active) {
+  :root[data-glass=true] {--glass-ink:CanvasText;--glass-secondary:CanvasText;--glass-line:CanvasText;--surface:Canvas;--accent:LinkText;background:Canvas}
+}
+
+/* 液态玻璃只承载桌面导航与操作，内容面板保持稳定对比度。 */
+:root[data-glass=true][data-liquid=true] {
+  --glass-rgb:248 250 255;--glass-ink:#1d293b;--glass-secondary:#506078;
+  --glass-line:rgb(255 255 255 / .56);--glass-highlight:rgb(255 255 255 / .92);
+  --glass-opacity:.55;--glass-saturation:150%;--glass-blur-regular:22px;--glass-blur-thick:28px;
+  --glass-shadow:0 20px 56px rgb(38 59 94 / .14),0 4px 12px rgb(38 59 94 / .06),inset 0 1px var(--glass-highlight),inset 0 -1px rgb(255 255 255 / .25);
+  --glass-edge:inset 0 1px var(--glass-highlight),inset 0 -1px rgb(255 255 255 / .22),0 5px 18px rgb(38 59 94 / .06);
+  --glass-content:rgb(250 252 255 / .92);--glass-selected:rgb(255 255 255 / .76);
+  --glass-field:rgb(232 239 249 / .85);--glass-muted-fill:rgb(110 134 172 / .1);
+  --glass-canvas:radial-gradient(ellipse at 0% 10%,rgb(133 186 236 / .4),transparent 52%),radial-gradient(ellipse at 95% 15%,rgb(191 175 226 / .28),transparent 50%),radial-gradient(ellipse at 20% 100%,rgb(152 206 204 / .26),transparent 52%),linear-gradient(145deg,rgb(239 244 252 / .78),rgb(242 244 250 / .88));
+  --bg:#ecf1f8;--surface:#f9fbfe;--surface-2:#edf2f8;--surface-3:#dfe7f1;
+  --border:rgb(71 91 123 / .12);--border-strong:rgb(71 91 123 / .24);
+  --text-1:var(--glass-ink);--text-2:var(--glass-secondary);--text-3:#65748a;--text-4:#728097;--subtle:#65748a;
+  --accent:#0967d9;--accent-hover:#0057be;--accent-soft:rgb(0 113 227 / .09);--accent-text:#fff;
+  --success:#257849;--error:#ba332c;--radius:10px;--radius-lg:18px;
+  --control:rgb(255 255 255 / .72);--hover:rgb(99 130 176 / .12);--bar:rgb(var(--glass-rgb) / .5);
+  --shell:rgb(var(--glass-rgb) / .55);--shell-text:var(--glass-secondary);
+  --shadow-pop:var(--glass-shadow);--shadow-modal:var(--glass-shadow);
+  background:var(--glass-canvas),var(--bg);-webkit-font-smoothing:antialiased;
+}
+:root[data-glass=true][data-liquid=true][data-theme=dark] {
+  --glass-rgb:40 49 65;--glass-ink:#f1f5fc;--glass-secondary:#bdc9da;
+  --glass-line:rgb(222 235 255 / .19);--glass-highlight:rgb(238 246 255 / .25);
+  --glass-shadow:0 24px 60px rgb(0 0 0 / .3),0 4px 12px rgb(0 0 0 / .14),inset 0 1px var(--glass-highlight),inset 0 -1px rgb(255 255 255 / .06);
+  --glass-edge:inset 0 1px var(--glass-highlight),inset 0 -1px rgb(255 255 255 / .05),0 5px 18px rgb(0 0 0 / .1);
+  --glass-content:rgb(29 36 48 / .95);--glass-selected:rgb(196 219 255 / .16);
+  --glass-field:rgb(18 25 37 / .6);--glass-muted-fill:rgb(190 216 255 / .08);
+  --glass-canvas:radial-gradient(ellipse at 0% 0%,rgb(48 112 155 / .38),transparent 55%),radial-gradient(ellipse at 100% 20%,rgb(103 85 152 / .25),transparent 55%),radial-gradient(ellipse at 10% 100%,rgb(49 117 117 / .22),transparent 50%),linear-gradient(145deg,rgb(24 34 51 / .83),rgb(28 32 45 / .91));
+  --bg:#17202e;--surface:#232c3b;--surface-2:#2b3647;--surface-3:#38465a;
+  --border:rgb(207 225 255 / .11);--border-strong:rgb(207 225 255 / .24);
+  --text-3:#a4b3c9;--text-4:#94a5be;--subtle:#a4b3c9;
+  --accent:#87bbff;--accent-hover:#aed2ff;--accent-soft:rgb(112 174 255 / .14);--accent-text:#112b48;
+  --success:#8ed9ad;--error:#ffaaa2;--control:rgb(174 200 240 / .1);--hover:rgb(190 216 255 / .12);
+  background:var(--glass-canvas),var(--bg);
+}
+:root[data-glass=true][data-liquid=true][data-glass-native=true] {background:var(--glass-canvas)}
+:root[data-glass=true][data-liquid=true] :is(.titlebar,.settings-titlebar,.settings-layout>nav,.app-shell>.sidebar,.workspace-bar,.modal,.account-dropdown,.find-bar,.usage-panel) {
+  background:linear-gradient(145deg,rgb(255 255 255 / .1),transparent 42%,rgb(255 255 255 / .035)),rgb(var(--glass-rgb) / var(--glass-opacity));
+  border-color:var(--glass-line);box-shadow:var(--glass-edge);
+}
+/* 原生标题栏保持固定命中区域，右侧系统按钮透明叠在同一底材上。 */
+:root[data-glass=true][data-liquid=true] :is(.titlebar,.settings-titlebar) {--glass-opacity:.38;border-bottom:0;box-shadow:inset 0 1px var(--glass-highlight)}
+:root[data-glass=true][data-liquid=true] .titlebar-actions {gap:4px}
+:root[data-glass=true][data-liquid=true] :is(.icon-button,.bar-icon,.inbox-trigger,.account-trigger,.usage-chip,.plugin-chip,.update-ready) {border-radius:999px}
+:root[data-glass=true][data-liquid=true] .icon-button {color:var(--glass-secondary)}
+:root[data-glass=true][data-liquid=true] .titlebar .app-identity {font-weight:600;letter-spacing:-.2px}
+:root[data-glass=true][data-liquid=true] .find-bar {border-bottom:1px solid var(--glass-line)}
+:root[data-glass=true][data-liquid=true] :is(.find-bar input,.setting select,.setting input:not([type=checkbox]),.usage-field input,.usage-field select) {background:var(--glass-field);border:1px solid var(--border);border-radius:12px}
+
+/* 顶部胶囊与侧栏悬浮在底材上，业务内容独立成面板。 */
+:root[data-glass=true][data-liquid=true] .workspace-bar {inset:8px 12px auto;height:44px;padding:0 12px 0 16px;gap:12px;border:1px solid var(--glass-line);border-radius:24px;--glass-opacity:.64}
+:root[data-glass=true][data-liquid=true] .workspace-tabs {gap:3px}
+:root[data-glass=true][data-liquid=true] .workspace-tabs button {height:30px;padding:0 12px;border-radius:999px}
+:root[data-glass=true][data-liquid=true] :is(.workspace-tabs button[aria-pressed=true],.settings-layout>nav button[aria-current=page],.sidebar nav button.active) {background:var(--glass-selected);color:var(--glass-ink);box-shadow:inset 0 1px var(--glass-highlight),0 2px 6px rgb(20 40 70 / .06)}
+:root[data-glass=true][data-liquid=true] :is(.workspace-tabs button,.workspace-actions .secondary,.account-trigger,.bar-icon,.inbox-trigger):hover:not(:disabled) {color:var(--glass-ink)}
+:root[data-glass=true][data-liquid=true] .workspace-bar .server-picker {border-radius:999px;background:var(--glass-muted-fill);border-color:var(--border)}
+:root[data-glass=true][data-liquid=true] .server-picker .environment-select option {background:var(--surface);color:var(--glass-ink)}
+:root[data-glass=true][data-liquid=true] .app-shell>.sidebar {top:64px;left:12px;bottom:12px;width:188px;padding:10px 8px 8px;border:1px solid var(--glass-line);border-radius:22px;--glass-opacity:.42}
+:root[data-glass=true][data-liquid=true] .app-shell>.sidebar.collapsed {width:52px;padding-left:5px;padding-right:5px}
+:root[data-glass=true][data-liquid=true] .app-shell>.main {padding-top:60px;margin-left:208px}
+:root[data-glass=true][data-liquid=true] .app-shell.nav-collapsed>.main:not(.tools-main) {margin-left:72px}
+:root[data-glass=true][data-liquid=true] .app-shell>.main.tools-main {margin-left:4px}
+:root[data-glass=true][data-liquid=true] .sidebar nav button {height:36px;border-radius:12px}
+:root[data-glass=true][data-liquid=true] .sidebar nav button.active::before {display:none}
+:root[data-glass=true][data-liquid=true] .sidebar nav button.active svg {color:var(--accent)}
+:root[data-glass=true][data-liquid=true] .nav-group-label {padding-top:16px;font-size:11px;font-weight:600;letter-spacing:.4px}
+:root[data-glass=true][data-liquid=true] .nav-collapse {border-top:0;border-radius:12px;background:var(--glass-muted-fill);margin-top:8px}
+:root[data-glass=true][data-liquid=true] .primary-pane {margin:4px 12px 12px 0;border-radius:22px;border:1px solid var(--border);background:var(--glass-content)}
+:root[data-glass=true][data-liquid=true] .primary-pane>.content {padding-top:20px}
+:root[data-glass=true][data-liquid=true] :is(.primary,.secondary,.retry-button,.liquid-button) {border-radius:999px}
+:root[data-glass=true][data-liquid=true] .account-dropdown {padding:7px;border-radius:20px;--glass-opacity:.87;box-shadow:var(--glass-shadow)}
+:root[data-glass=true][data-liquid=true] .account-dropdown button {border-radius:12px}
+:root[data-glass=true][data-liquid=true] .modal {--glass-opacity:.88;border-radius:24px;border:1px solid var(--glass-line);box-shadow:var(--glass-shadow)}
+:root[data-glass=true][data-liquid=true] .modal:is(.wide,.large,.xl,[data-glass-solid=true]) {background:var(--surface)}
+:root[data-glass=true][data-liquid=true] .modal-backdrop {background:rgb(11 19 33 / .3)}
+
+/* 设置页采用固定导航和独立滚动内容，选中项像浮在玻璃中的透光胶囊。 */
+:root[data-glass=true][data-liquid=true]:has(.settings-layout) body {height:100dvh;overflow:hidden;display:flex;flex-direction:column}
+:root[data-glass=true][data-liquid=true] body>.settings-titlebar+header {padding:26px 30px 22px;border-bottom:0;flex-shrink:0}
+:root[data-glass=true][data-liquid=true] body>.settings-titlebar+header h1 {font-size:28px;font-weight:650;letter-spacing:-.8px;margin:7px 0}
+:root[data-glass=true][data-liquid=true] body>.settings-titlebar+header>span {letter-spacing:2.8px;font-size:9px;font-weight:700}
+:root[data-glass=true][data-liquid=true] .settings-layout {grid-template-columns:180px minmax(0,1fr);flex:1;min-height:0;gap:14px;padding:0 18px 18px}
+:root[data-glass=true][data-liquid=true] .settings-layout>nav {margin:0;padding:10px 8px;border-radius:24px;align-self:stretch;overflow:auto;--glass-opacity:.45;gap:5px}
+:root[data-glass=true][data-liquid=true] .settings-layout>nav button {display:flex;align-items:center;gap:11px;padding:12px 14px;text-align:left;border:0;border-radius:15px;font-size:13px;font-weight:500;background:transparent;color:var(--glass-secondary)}
+:root[data-glass=true][data-liquid=true] .settings-layout>nav button[aria-current=page] {background:var(--glass-selected);color:var(--glass-ink)}
+:root[data-glass=true][data-liquid=true] .settings-layout>nav button svg {width:18px;height:18px;flex-shrink:0;color:var(--accent)}
+:root[data-glass=true][data-liquid=true] .settings-layout>main {margin:0;padding:8px 24px 24px;border:1px solid var(--border);border-radius:24px;overflow:auto;scrollbar-width:thin;scrollbar-gutter:stable;min-width:0;background:var(--glass-content);text-align:left}
+:root[data-glass=true][data-liquid=true] .settings-page {padding-top:20px}
+:root[data-glass=true][data-liquid=true] .settings-page h2 {font-size:19px;letter-spacing:-.4px;margin-bottom:16px}
+:root[data-glass=true][data-liquid=true] .setting {padding:17px 0;border-bottom:1px solid var(--border)}
+:root[data-glass=true][data-liquid=true] .setting:last-child {border-bottom:0}
+:root[data-glass=true][data-liquid=true] .setting>span {gap:6px;min-width:0}
+:root[data-glass=true][data-liquid=true] .setting strong {font-size:13px;font-weight:600;line-height:1.5}
+:root[data-glass=true][data-liquid=true] .setting small {font-size:12px;line-height:1.65}
+:root[data-glass=true][data-liquid=true] .setting input[type=checkbox] {width:42px;height:25px;min-width:42px;border:1px solid var(--border);border-radius:999px;background:var(--surface-3);box-shadow:inset 0 1px 3px rgb(0 0 0 / .07)}
+:root[data-glass=true][data-liquid=true] .setting input[type=checkbox]::before {top:2px;left:2px;width:19px;height:19px;transform:none;background:linear-gradient(155deg,#fff,#edf2f8);box-shadow:0 1px 4px rgb(0 0 0 / .22),inset 0 1px #fff}
+:root[data-glass=true][data-liquid=true] .setting input[type=checkbox]:checked {background:#258653;border-color:rgb(0 0 0 / .08)}
+:root[data-glass=true][data-liquid=true] .setting input[type=checkbox]:checked::before {left:2px;transform:translateX(17px)}
+:root[data-glass=true][data-liquid=true] .setting input[type=checkbox]:active:not(:disabled)::before {scale:1.08 .94}
+:root[data-glass=true][data-liquid=true] .setting input[type=checkbox]::before {transition:transform 180ms var(--glass-spring),scale 120ms var(--ease-out,cubic-bezier(.2,.8,.3,1))}
+
+/* 高频控件只提供即时按压反馈，光泽仅在交互时出现，不跟踪指针逐帧重绘。 */
+:root[data-glass=true][data-liquid=true] :is(button,.liquid-button) {transition:transform 160ms var(--glass-spring)}
+:root[data-glass=true][data-liquid=true] :is(.sidebar nav button,.workspace-tabs button,.icon-button):active:not(:disabled) {transform:scale(.97)}
+:root[data-glass=true][data-liquid=true] .titlebar button:active:not(:disabled) {transform:none}
+@media(max-width:1100px) {
+  :root[data-glass=true][data-liquid=true] .workspace-bar {gap:8px;padding-left:12px}
+  :root[data-glass=true][data-liquid=true] .workspace-tabs button {padding-inline:8px}
+}
+@media(max-width:900px) {
+  :root[data-glass=true][data-liquid=true] .app-shell>.sidebar {width:52px;padding-inline:5px}
+  :root[data-glass=true][data-liquid=true] .app-shell>.main:not(.tools-main) {margin-left:72px}
+  :root[data-glass=true][data-liquid=true] .settings-layout {grid-template-columns:156px minmax(0,1fr);gap:12px;padding-inline:14px}
+  :root[data-glass=true][data-liquid=true] .settings-layout>main {padding-inline:20px}
+}
+@media(max-width:760px) {
+  :root[data-glass=true][data-liquid=true] .workspace-bar {height:80px;border-radius:20px}
+  :root[data-glass=true][data-liquid=true] .app-shell>.main {padding-top:96px}
+  :root[data-glass=true][data-liquid=true] .app-shell>.sidebar {top:100px}
+}
+/* 切换层独立于半透明导航底材；同时兼容服务器上尚未更新的组件样式。 */
+:root[data-glass=true] .server-switch {--switch-enter:200ms;inset:0;padding:24px;border:0;clip-path:none;background:rgb(9 15 26 / .7);color:var(--text-1);backdrop-filter:none;-webkit-backdrop-filter:none}
+:root[data-glass=true] .server-switch-body {width:min(100%,440px);padding:28px;border:1px solid var(--border-strong);border-radius:24px;background:var(--surface);box-shadow:var(--glass-shadow);text-align:center}
+:root[data-glass=true] .server-switch-label {margin:0 0 16px;font-size:12px;color:var(--text-3)}
+:root[data-glass=true] .server-switch-route {gap:10px;margin-bottom:14px}
+:root[data-glass=true] .server-switch-from {font-size:13px;color:var(--text-3);text-decoration:none;max-width:100%}
+:root[data-glass=true] .server-switch-arrow {color:var(--text-3)}
+:root[data-glass=true] .server-switch-to {font-size:22px;line-height:1.4;color:var(--text-1);max-width:100%}
+:root[data-glass=true] .server-switch-meta code {font-size:12px;color:var(--text-2);overflow-wrap:anywhere;max-width:100%}
+:root[data-glass=true] .server-switch-tag {font-size:11px;line-height:22px;padding:0 9px;border-radius:999px;background:var(--surface-2);color:var(--text-2)}
+:root[data-glass=true] .server-switch-warning {display:flex;align-items:flex-start;gap:8px;margin:20px 0 0;padding:12px;border-radius:12px;font-size:12px;line-height:1.7;text-align:left;background:var(--prod-bg);color:var(--prod)}
+:root[data-glass=true] .server-switch-warning svg {flex-shrink:0;margin-top:3px}
+:root[data-glass=true] .server-switch-progress {width:100%;height:3px;margin:24px auto 0;border-radius:3px;background:var(--surface-3)}
+:root[data-glass=true] .server-switch-progress span {background:var(--accent);animation-delay:var(--switch-enter)}
+:root[data-glass=true] .is-production :is(.server-switch-symbol,.server-switch-tag) {background:var(--prod-bg);color:var(--prod)}
+:root[data-glass=true] .is-production .server-switch-progress span {background:var(--prod)}
+:root[data-glass=true] .server-switch-enter-active {transition:opacity var(--switch-enter) var(--ease-out)}
+:root[data-glass=true] .server-switch-leave-active {transition:opacity 150ms var(--ease-out)}
+:root[data-glass=true] :is(.server-switch-enter-active,.server-switch-leave-active) .server-switch-body {transition:transform var(--switch-enter) var(--ease-out);opacity:1}
+:root[data-glass=true] :is(.server-switch-enter-from,.server-switch-leave-to) {clip-path:none;opacity:0}
+:root[data-glass=true] :is(.server-switch-enter-from,.server-switch-leave-to) .server-switch-body {transform:translateY(6px) scale(.98);opacity:1}
+:root[data-glass=true] .server-switch-enter-active .server-switch-body>* {transition:none;opacity:1;transform:none}
+:root[data-glass=true]:is([data-glass-quality=off],.perf-mode) .server-switch-progress span {animation:none;transform:scaleX(1)}
+@media(max-width:760px) {
+  :root[data-glass=true] .server-switch {top:0;padding:16px}
+  :root[data-glass=true] .server-switch-body {padding:24px}
+  :root[data-glass=true] .server-switch-to {font-size:20px}
+}
+@media(prefers-reduced-motion:reduce) {
+  :root[data-glass=true] :is(.server-switch-enter-from,.server-switch-leave-to) .server-switch-body {transform:none}
+  :root[data-glass=true] .server-switch-progress span {animation:none;transform:scaleX(1)}
+}
+@media(forced-colors:active) {
+  :root[data-glass=true] .server-switch {background:Canvas}
+  :root[data-glass=true] .server-switch-body {background:Canvas;border-color:CanvasText;box-shadow:none}
+}
+/* 降级规则放在材质之后，保证性能模式与系统辅助功能不会被新样式覆盖。 */
+:root[data-glass=true][data-liquid=true]:is([data-glass-quality=off],[data-glass-paused=true],.perf-mode) {background:var(--bg);--glass-noise-opacity:0}
+:root[data-glass=true][data-liquid=true]:is([data-glass-quality=off],[data-glass-paused=true],.perf-mode) :is(.glass,.titlebar,.settings-titlebar,.settings-layout>nav,.app-shell>.sidebar,.workspace-bar,.modal,.account-dropdown,.find-bar,.usage-panel) {background:var(--surface);backdrop-filter:none;-webkit-backdrop-filter:none;box-shadow:none}
+:root[data-glass=true][data-liquid=true]:is([data-glass-quality=off],[data-glass-paused=true],.perf-mode) :is(button,input),:root[data-glass=true][data-liquid=true]:is([data-glass-quality=off],[data-glass-paused=true],.perf-mode) input::before {transition:none!important;scale:none!important}
+:root[data-glass=true][data-liquid=true]:is([data-glass-quality=off],[data-glass-paused=true],.perf-mode) button {transform:none!important}
+@media(prefers-reduced-motion:reduce) {
+  :root[data-glass=true][data-liquid=true] :is(button,input),:root[data-glass=true][data-liquid=true] input::before {transition:none!important;scale:none!important}
+  :root[data-glass=true][data-liquid=true] button:active:not(:disabled) {transform:none}
+}
+@media(prefers-reduced-transparency:reduce),(prefers-contrast:more) {
+  :root[data-glass=true][data-liquid=true] {background:var(--bg);--glass-selected:var(--surface-3);--glass-noise-opacity:0}
+  :root[data-glass=true][data-liquid=true] :is(.glass,.titlebar,.settings-titlebar,.settings-layout>nav,.app-shell>.sidebar,.workspace-bar,.modal,.account-dropdown,.find-bar,.usage-panel) {background:var(--surface);backdrop-filter:none;-webkit-backdrop-filter:none;box-shadow:none}
+}
+@supports not (backdrop-filter:blur(1px)) {
+  :root[data-glass=true][data-liquid=true] :is(.glass,.titlebar,.settings-titlebar,.settings-layout>nav,.app-shell>.sidebar,.workspace-bar,.modal,.account-dropdown,.find-bar,.usage-panel) {background:var(--surface)}
+}
+@media(forced-colors:active) {
+  :root[data-glass=true][data-liquid=true] {--glass-ink:CanvasText;--glass-secondary:CanvasText;--text-3:CanvasText;--text-4:CanvasText;--glass-line:CanvasText;--glass-content:Canvas;--glass-field:Canvas;--glass-selected:Highlight;--bg:Canvas;--surface:Canvas;--border:CanvasText;--accent:LinkText;--glass-noise-opacity:0;background:Canvas}
+  :root[data-glass=true][data-liquid=true] :is(.workspace-bar,.app-shell>.sidebar,.settings-layout>nav,.modal,.account-dropdown,.titlebar,.settings-titlebar) {background:Canvas;box-shadow:none;backdrop-filter:none}
+  :root[data-glass=true][data-liquid=true] :is(.settings-layout>nav button[aria-current=page],.sidebar nav button.active,.workspace-tabs button[aria-pressed=true]) {background:Highlight;color:HighlightText}
+  :root[data-glass=true][data-liquid=true] .setting input[type=checkbox] {appearance:auto;box-shadow:none}
+  :root[data-glass=true][data-liquid=true] .setting input[type=checkbox]::before {display:none}
+}

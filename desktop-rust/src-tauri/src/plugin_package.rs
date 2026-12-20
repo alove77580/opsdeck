@@ -1,0 +1,412 @@
+// 作者：Lethe；创建日期：2026-12-11。
+// 静态插件包的纯校验层：验签、兼容性、路径和无压缩 ZIP 均在写盘前核实。
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use ring::{
+    digest::{digest, SHA256},
+    signature::{UnparsedPublicKey, ED25519},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashSet};
+
+pub const LIMIT: usize = 32 * 1024 * 1024;
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Manifest {
+    pub id: String,
+    pub name: String,
+    pub author: String,
+    pub version: String,
+    pub description: String,
+    pub api_version: u32,
+    pub data_version: u32,
+    pub engines: Engines,
+    pub platforms: Vec<String>,
+    pub architectures: Vec<String>,
+    pub permissions: Vec<String>,
+    pub contributes: Contributions,
+    #[serde(default)]
+    pub http_origins: Vec<String>,
+    #[serde(default)]
+    pub release_notes: String,
+    #[serde(default)]
+    pub background: Option<String>,
+    #[serde(default)]
+    pub session_paths: Vec<String>,
+    #[serde(default)]
+    pub configurable_http: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Engines {
+    pub min: String,
+    pub max_exclusive: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Contributions {
+    pub windows: Vec<Window>,
+    #[serde(default)]
+    pub settings: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Window {
+    pub id: String,
+    pub title: String,
+    pub page: String,
+    pub width: f64,
+    pub height: f64,
+    #[serde(default)]
+    pub floating: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Release {
+    pub manifest: Manifest,
+    pub url: String,
+    pub sha256: String,
+    pub size: usize,
+    #[serde(default)]
+    pub revoked: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Catalog {
+    pub schema_version: u32,
+    pub revision: u64,
+    pub channel: String,
+    pub plugins: Vec<Release>,
+}
+pub fn version(text: &str) -> Result<(u64, u64, u64), String> {
+    let parts: Vec<_> = text.split('.').collect();
+    if parts.len() != 3
+        || parts.iter().any(|p| {
+            p.is_empty()
+                || !p.bytes().all(|c| c.is_ascii_digit())
+                || p.len() > 1 && p.starts_with('0')
+        })
+    {
+        return Err("插件版本无效".into());
+    }
+    Ok((
+        parts[0].parse().map_err(|_| "插件版本无效")?,
+        parts[1].parse().map_err(|_| "插件版本无效")?,
+        parts[2].parse().map_err(|_| "插件版本无效")?,
+    ))
+}
+pub fn safe_path(text: &str) -> Result<(), String> {
+    if text.is_empty()
+        || text.len() > 200
+        || !text
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_.-/".contains(&c))
+    {
+        return Err("插件路径无效".into());
+    }
+    for part in text.split('/') {
+        let stem = part.split('.').next().unwrap_or("").to_ascii_lowercase();
+        if part.is_empty()
+            || part == "."
+            || part == ".."
+            || part.ends_with('.')
+            || ["con", "prn", "aux", "nul"].contains(&stem.as_str())
+            || (stem.len() == 4
+                && (stem.starts_with("com") || stem.starts_with("lpt"))
+                && stem.as_bytes()[3].is_ascii_digit())
+        {
+            return Err("插件路径包含保留名称".into());
+        }
+    }
+    Ok(())
+}
+pub fn valid_id(id: &str) -> bool {
+    id.len() <= 100
+        && id.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && id.contains('.')
+        && id.split(['.', '-']).all(|s| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        })
+}
+impl Manifest {
+    pub fn validate(&self) -> Result<(), String> {
+        if !valid_id(&self.id)
+            || self.api_version != 2
+            || self.data_version != 1
+            || self.name.is_empty()
+            || self.name.len() > 240
+            || self.description.len() > 6000
+            || self.permissions.iter().any(|p| {
+                ![
+                    "windows",
+                    "storage",
+                    "http",
+                    "session",
+                    "secrets",
+                    "tray",
+                    "notifications",
+                    "background",
+                    "localSystem",
+                ]
+                .contains(&p.as_str())
+            })
+            || self.permissions.iter().collect::<HashSet<_>>().len() != self.permissions.len()
+            || self.contributes.windows.is_empty()
+            || self.contributes.windows.len() > 16
+            || !self.permissions.iter().any(|p| p == "windows")
+        {
+            return Err("插件清单或权限不受支持".into());
+        }
+        version(&self.version)?;
+        if version(&self.engines.min)? >= version(&self.engines.max_exclusive)? {
+            return Err("插件兼容区间无效".into());
+        }
+        let mut ids = HashSet::new();
+        for w in &self.contributes.windows {
+            safe_path(&w.page)?;
+            if !ids.insert(&w.id)
+                || w.id.is_empty()
+                || w.id.len() > 40
+                || !w
+                    .id
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+                || !w.page.ends_with(".html")
+                || !w.width.is_finite()
+                || !w.height.is_finite()
+                || !(200.0..=4000.0).contains(&w.width)
+                || !(32.0..=4000.0).contains(&w.height)
+            {
+                return Err("插件窗口声明无效".into());
+            }
+        }
+        if let Some(page) = &self.background {
+            safe_path(page)?;
+            if !page.ends_with(".html") || !self.permissions.iter().any(|p| p == "background") {
+                return Err("插件后台入口无效".into());
+            }
+        }
+        if self
+            .contributes
+            .settings
+            .as_ref()
+            .is_some_and(|id| !ids.contains(id))
+        {
+            return Err("插件设置窗口不存在".into());
+        }
+        if self.session_paths.len() > 20
+            || self.session_paths.iter().any(|p| {
+                !p.starts_with("/api/")
+                    || p.contains("..")
+                    || p.contains(['\\', '?', '#', '%'])
+                    || p[..p.len().saturating_sub(1)].contains('*')
+            })
+        {
+            return Err("宿主会话路径声明无效".into());
+        }
+        if self.http_origins.len() > 20 {
+            return Err("网络来源过多".into());
+        }
+        for origin in &self.http_origins {
+            let url = url::Url::parse(origin).map_err(|_| "网络来源无效")?;
+            if !["http", "https"].contains(&url.scheme())
+                || url.origin().ascii_serialization() != *origin
+                || !url.username().is_empty()
+                || url.password().is_some()
+            {
+                return Err("网络来源无效".into());
+            }
+        }
+        Ok(())
+    }
+    pub fn compatible(&self, host: &str) -> bool {
+        let platform = if cfg!(target_os = "windows") {
+            "win32"
+        } else if cfg!(target_os = "macos") {
+            "darwin"
+        } else {
+            "linux"
+        };
+        let arch = if cfg!(target_arch = "x86_64") {
+            "x64"
+        } else {
+            "arm64"
+        };
+        self.validate().is_ok()
+            && self.platforms.iter().any(|p| p == platform)
+            && self.architectures.iter().any(|p| p == arch)
+            && matches!((version(host),version(&self.engines.min),version(&self.engines.max_exclusive)),(Ok(h),Ok(min),Ok(max)) if h>=min && h<max)
+    }
+}
+pub fn hash(bytes: &[u8]) -> String {
+    digest(&SHA256, bytes)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+pub fn verify(raw: &[u8]) -> Result<Value, String> {
+    if raw.len() > 4 * 1024 * 1024 {
+        return Err("签名目录过大".into());
+    }
+    let env: Value = serde_json::from_slice(raw).map_err(|_| "插件签名格式无效")?;
+    let payload = BASE64
+        .decode(env["payload"].as_str().ok_or("缺少签名载荷")?)
+        .map_err(|_| "签名载荷无效")?;
+    let signature = BASE64
+        .decode(env["signature"].as_str().ok_or("缺少签名")?)
+        .map_err(|_| "插件签名无效")?;
+    let pem = include_str!("../../../scripts/plugin-public.pem");
+    let key = BASE64
+        .decode(
+            pem.lines()
+                .filter(|l| !l.starts_with('-'))
+                .collect::<String>(),
+        )
+        .map_err(|_| "插件公钥无效")?;
+    if key.len() != 44 {
+        return Err("插件公钥格式无效".into());
+    }
+    UnparsedPublicKey::new(&ED25519, &key[12..])
+        .verify(&payload, &signature)
+        .map_err(|_| "插件签名校验失败")?;
+    serde_json::from_slice(&payload).map_err(|_| "签名内容无效".into())
+}
+pub fn catalog(raw: &[u8], channel: &str) -> Result<Catalog, String> {
+    let cat: Catalog = serde_json::from_value(verify(raw)?).map_err(|_| "插件市场格式无效")?;
+    if cat.schema_version != 1 || cat.channel != channel || cat.plugins.len() > 128 {
+        return Err("插件市场通道无效".into());
+    }
+    let mut ids = HashSet::new();
+    for r in &cat.plugins {
+        r.manifest.validate()?;
+        if !ids.insert(&r.manifest.id)
+            || r.url
+                != format!(
+                    "plugins/{}/versions/{}/package.opsp",
+                    r.manifest.id, r.manifest.version
+                )
+            || r.size > LIMIT
+            || r.size < 22
+            || r.sha256.len() != 64
+            || !r
+                .sha256
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        {
+            return Err("插件市场条目无效".into());
+        }
+    }
+    Ok(cat)
+}
+fn u16_at(b: &[u8], n: usize) -> Result<usize, String> {
+    Ok(u16::from_le_bytes(b.get(n..n + 2).ok_or("ZIP 越界")?.try_into().unwrap()) as usize)
+}
+fn u32_at(b: &[u8], n: usize) -> Result<usize, String> {
+    Ok(u32::from_le_bytes(b.get(n..n + 4).ok_or("ZIP 越界")?.try_into().unwrap()) as usize)
+}
+pub fn unpack(raw: &[u8], release: &Release) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    if raw.len() != release.size
+        || raw.len() > LIMIT
+        || raw.len() < 22
+        || hash(raw) != release.sha256
+    {
+        return Err("插件包大小或摘要不符".into());
+    }
+    let end = raw.len() - 22;
+    if u32_at(raw, end)? != 0x06054b50
+        || u16_at(raw, end + 4)? != 0
+        || u16_at(raw, end + 6)? != 0
+        || u16_at(raw, end + 20)? != 0
+    {
+        return Err("ZIP 尾部无效".into());
+    }
+    let count = u16_at(raw, end + 10)?;
+    let start = u32_at(raw, end + 16)?;
+    if count > 512
+        || count == 0
+        || count != u16_at(raw, end + 8)?
+        || start + u32_at(raw, end + 12)? != end
+    {
+        return Err("ZIP 索引无效".into());
+    }
+    let mut cursor = start;
+    let mut offset = 0;
+    let mut files = BTreeMap::new();
+    let mut names = HashSet::new();
+    for _ in 0..count {
+        if cursor + 46 > end || u32_at(raw, cursor)? != 0x02014b50 {
+            return Err("ZIP 条目无效".into());
+        }
+        let size = u32_at(raw, cursor + 24)?;
+        let len = u16_at(raw, cursor + 28)?;
+        let next = cursor + 46 + len;
+        if next > end
+            || u16_at(raw, cursor + 8)? != 0
+            || u16_at(raw, cursor + 10)? != 0
+            || u32_at(raw, cursor + 20)? != size
+            || u16_at(raw, cursor + 30)? != 0
+            || u16_at(raw, cursor + 32)? != 0
+            || u32_at(raw, cursor + 38)? != 0
+            || u32_at(raw, cursor + 42)? != offset
+            || offset + 30 + len + size > start
+            || u32_at(raw, offset)? != 0x04034b50
+            || u16_at(raw, offset + 6)? != 0
+            || u16_at(raw, offset + 8)? != 0
+            || u16_at(raw, offset + 26)? != len
+            || u16_at(raw, offset + 28)? != 0
+            || u32_at(raw, offset + 18)? != size
+            || u32_at(raw, offset + 22)? != size
+        {
+            return Err("ZIP 属性不受支持".into());
+        }
+        let name = std::str::from_utf8(&raw[cursor + 46..next])
+            .map_err(|_| "ZIP 文件名无效")?
+            .to_owned();
+        safe_path(&name)?;
+        if !names.insert(name.to_ascii_lowercase())
+            || raw[offset + 30..offset + 30 + len] != raw[cursor + 46..next]
+        {
+            return Err("ZIP 文件重名或路径冲突".into());
+        }
+        let data = &raw[offset + 30 + len..offset + 30 + len + size];
+        let crc = crc32fast::hash(data) as usize;
+        if crc != u32_at(raw, cursor + 16)? || crc != u32_at(raw, offset + 14)? {
+            return Err("ZIP 文件校验失败".into());
+        }
+        files.insert(name, data.to_vec());
+        offset += 30 + len + size;
+        cursor = next;
+    }
+    if cursor != end || offset != start {
+        return Err("ZIP 内容不完整".into());
+    }
+    for name in &names {
+        if names
+            .iter()
+            .any(|other| other.starts_with(&format!("{name}/")))
+        {
+            return Err("ZIP 文件目录冲突".into());
+        }
+    }
+    let value: Value = serde_json::from_slice(files.get("plugin.json").ok_or("插件清单缺失")?)
+        .map_err(|_| "插件清单无效")?;
+    if value.get("entry").is_some() {
+        return Err("不支持可执行插件入口".into());
+    }
+    let manifest: Manifest = serde_json::from_value(value).map_err(|_| "插件清单无效")?;
+    manifest.validate()?;
+    if serde_json::to_value(&manifest).ok() != serde_json::to_value(&release.manifest).ok()
+        || manifest
+            .contributes
+            .windows
+            .iter()
+            .any(|w| !files.contains_key(&w.page))
+        || manifest
+            .background
+            .as_ref()
+            .is_some_and(|page| !files.contains_key(page))
+    {
+        return Err("插件包与市场清单不一致".into());
+    }
+    Ok(files)
+}
