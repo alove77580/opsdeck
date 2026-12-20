@@ -18,11 +18,15 @@ export interface EdgeAuraEventDetail {
 interface ViewTransitionLike {
   ready: Promise<void>
   finished: Promise<void>
+  skipTransition?: () => void
 }
 
 type DocumentWithViewTransition = Document & {
   startViewTransition?: (callback: () => void | Promise<void>) => ViewTransitionLike
 }
+
+let activeThemeTransition: ViewTransitionLike | null = null
+let activeThemeTransitionId = 0
 
 /** 检测用户是否开启系统级减少动态效果偏好 */
 function prefersReducedMotion(): boolean {
@@ -46,7 +50,7 @@ export function triggerEdgeAura(tone: EdgeAuraTone = 'aurora'): void {
 /**
  * 主题切换圆形光波扩散转场。
  * 基于浏览器原生 View Transitions API，从点击坐标向视口最远角平滑扩散；
- * 在不支持该 API、开启性能模式或偏好减少动效时无缝降级为直接切换。
+ * 在不支持该 API、开启性能模式、连续快速点击或偏好减少动效时无缝降级为直接切换，确保状态必然生效。
  */
 export function themeWaveTransition(
   event: MouseEvent | PointerEvent | null | undefined,
@@ -63,6 +67,17 @@ export function themeWaveTransition(
     return
   }
 
+  const root = document.documentElement
+  // 连续快速点击时直接跳过旧转场并立即应用新主题，避免 WebView2 丢弃回调或动画卡死。
+  if (activeThemeTransition) {
+    try { activeThemeTransition.skipTransition?.() } catch { /* 忽略已结束的转场 */ }
+    activeThemeTransition = null
+    activeThemeTransitionId++
+    root.classList.remove('theme-wave-active')
+    applyTheme()
+    return
+  }
+
   const vw = window.innerWidth
   const vh = window.innerHeight
   const hasPoint =
@@ -75,25 +90,34 @@ export function themeWaveTransition(
   const y = hasPoint ? event.clientY : vh / 2
   const endRadius = Math.hypot(Math.max(x, vw - x), Math.max(y, vh - y))
 
-  const root = document.documentElement
   root.style.setProperty('--theme-wave-x', `${x}px`)
   root.style.setProperty('--theme-wave-y', `${y}px`)
   root.style.setProperty('--theme-wave-r', `${endRadius}px`)
   root.classList.add('theme-wave-active')
 
+  const transitionId = ++activeThemeTransitionId
+  let applied = false
+  const safeApply = () => {
+    if (applied || transitionId !== activeThemeTransitionId) return
+    applied = true
+    applyTheme()
+  }
+
   let transition: ViewTransitionLike
   try {
     transition = doc.startViewTransition(() => {
-      applyTheme()
+      safeApply()
     })
   } catch {
     root.classList.remove('theme-wave-active')
-    applyTheme()
+    safeApply()
     return
   }
+  activeThemeTransition = transition
 
   transition.ready
     .then(() => {
+      if (transitionId !== activeThemeTransitionId) return
       root.animate(
         {
           clipPath: [
@@ -109,13 +133,20 @@ export function themeWaveTransition(
       )
     })
     .catch(() => {
-      // 转场被中断或浏览器不支持 pseudoElement 动画时静默兜底
+      // 转场被中断或浏览器不支持 pseudoElement 动画时兜底确保主题已应用
+      safeApply()
     })
 
   transition.finished
-    .catch(() => {})
+    .catch(() => {
+      safeApply()
+    })
     .finally(() => {
-      root.classList.remove('theme-wave-active')
+      if (transitionId === activeThemeTransitionId) {
+        activeThemeTransition = null
+        root.classList.remove('theme-wave-active')
+      }
+      safeApply()
     })
 }
 

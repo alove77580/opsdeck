@@ -349,7 +349,10 @@ impl DynamicPlugins {
         }
     }
     pub async fn action(&self, act: &str, id: &str, value: &Value) -> Result<(), String> {
-        if matches!(act, "install" | "enable" | "open" | "background" | "update") {
+        if matches!(
+            act,
+            "install" | "install-local" | "enable" | "open" | "background" | "update"
+        ) {
             crate::gateway::require_plugin_entitlement(&self.app).await?;
         }
         if act == "refresh" {
@@ -372,6 +375,16 @@ impl DynamicPlugins {
             }
             // 通道已持久化切换，刷新结果（含空通道提示）通过 snapshot().marketError 同步给前端。
             let _ = self.refresh().await;
+            return Ok(());
+        }
+        if act == "install-local" {
+            let _op = self
+                .operation
+                .try_lock()
+                .map_err(|_| "另一个插件操作正在执行")?;
+            let file_path = value["path"].as_str().unwrap_or("").trim();
+            self.install_local(file_path).await?;
+            self.changed();
             return Ok(());
         }
         if !package::valid_id(id) {
@@ -587,7 +600,150 @@ impl DynamicPlugins {
         if generation != s.generation {
             return Err("插件市场连接已切换，取消安装".into());
         }
-        let parent = self.root.join(id);
+        self.commit_installed(&mut s, release, &raw, &signed)
+    }
+    /// 从本地 `.opsp` 包导入安装：仍必须通过官方 Ed25519 签名 `release.json` 校验，拒绝未签名或被篡改的插件包。
+    async fn install_local(&self, file_path: &str) -> Result<(), String> {
+        if file_path.is_empty() {
+            return Err("未选择插件安装包".into());
+        }
+        let path = PathBuf::from(file_path);
+        if !path.is_absolute() {
+            return Err("插件包路径必须是绝对路径".into());
+        }
+        let canonical = fs::canonicalize(&path).map_err(|_| "无法访问所选插件包")?;
+        if canonical
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| !e.eq_ignore_ascii_case("opsp"))
+            .unwrap_or(true)
+        {
+            return Err("仅支持导入 .opsp 格式的云舵插件包".into());
+        }
+        let meta = fs::metadata(&canonical).map_err(|_| "无法读取插件包信息")?;
+        if !meta.is_file() || meta.len() < 22 || meta.len() > package::LIMIT as u64 {
+            return Err("插件包文件大小异常".into());
+        }
+        let raw = fs::read(&canonical).map_err(|_| "读取本地插件包失败")?;
+        let manifest = package::inspect_manifest(&raw)?;
+        let local_hash = package::hash(&raw);
+        let local_size = raw.len();
+
+        // 优先查找同目录配套的签名 release.json，其次向已连接的签名市场后端拉取对应版本的官方签名清单。
+        let mut signed_bytes: Option<Vec<u8>> = None;
+        if let Some(parent) = canonical.parent() {
+            let mut candidates = vec![parent.join("release.json")];
+            if let Some(stem) = canonical.file_stem().and_then(|s| s.to_str()) {
+                candidates.insert(0, parent.join(format!("{stem}.release.json")));
+            }
+            for cand in candidates {
+                if let Ok(cm) = fs::metadata(&cand) {
+                    if cm.is_file() && cm.len() <= 4 * 1024 * 1024 {
+                        if let Ok(bytes) = fs::read(&cand) {
+                            if let Ok(val) = package::verify(&bytes) {
+                                if let Ok(r) = serde_json::from_value::<Release>(val) {
+                                    if r.manifest.id == manifest.id
+                                        && r.manifest.version == manifest.version
+                                        && r.sha256 == local_hash
+                                        && r.size == local_size
+                                    {
+                                        signed_bytes = Some(bytes);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if signed_bytes.is_none() {
+            let (origin, generation) = {
+                let s = self.state.lock().await;
+                (s.origin.clone(), s.generation)
+            };
+            let origin = match origin {
+                Some(o) => o,
+                None => {
+                    let _ = self.refresh().await;
+                    let s = self.state.lock().await;
+                    s.origin
+                        .clone()
+                        .ok_or("未连接到插件市场，且本地未找到配套签名 release.json，无法校验插件签名")?
+                }
+            };
+            let release_rel = format!(
+                "plugins/{}/versions/{}/release.json",
+                manifest.id, manifest.version
+            );
+            let fetched = self
+                .download(
+                    &format!("{origin}/plugin-market/{release_rel}"),
+                    4 * 1024 * 1024,
+                    None,
+                )
+                .await
+                .map_err(|_| {
+                    "未找到该插件版本的官方签名清单（release.json），无法校验插件来源与完整性".to_owned()
+                })?;
+            let current_gen = self.state.lock().await.generation;
+            if generation != 0 && current_gen != generation {
+                return Err("插件市场连接已切换，请重试本地导入".into());
+            }
+            signed_bytes = Some(fetched);
+        }
+        let signed = signed_bytes.ok_or("缺少官方签名清单")?;
+        let trusted: Release =
+            serde_json::from_value(package::verify(&signed)?).map_err(|_| "插件签名清单无效")?;
+        if trusted.manifest.id != manifest.id
+            || trusted.manifest.version != manifest.version
+            || trusted.sha256 != local_hash
+            || trusted.size != local_size
+        {
+            return Err("本地插件包与官方签名清单不符，可能已被修改，已拒绝安装".into());
+        }
+        if trusted.revoked || !trusted.manifest.compatible(env!("CARGO_PKG_VERSION")) {
+            return Err("该插件版本已撤回或与当前客户端不兼容".into());
+        }
+        // 本地随包签名清单可能是撤回前的历史签名，若可信市场目录已明确撤回则必须拒绝安装。
+        {
+            let has_catalog = self.state.lock().await.catalog.is_some();
+            if !has_catalog {
+                let _ = self.refresh().await;
+            }
+            let s = self.state.lock().await;
+            if let Some(cat) = s.catalog.as_ref() {
+                if let Some(entry) = cat.plugins.iter().find(|r| r.manifest.id == trusted.manifest.id) {
+                    let same_version = entry.manifest.version == trusted.manifest.version;
+                    if entry.revoked && (same_version || entry.sha256 == trusted.sha256) {
+                        return Err("该插件版本已被市场撤回，禁止安装".into());
+                    }
+                }
+            }
+        }
+        let _ = package::unpack(&raw, &trusted)?;
+        let mut s = self.state.lock().await;
+        if let Some(old) = s.registry.installed.get(&trusted.manifest.id) {
+            if package::version(&trusted.manifest.version)?
+                < package::version(&old.release.manifest.version)?
+                || trusted.manifest.version == old.release.manifest.version
+                    && trusted.sha256 != old.release.sha256
+                || trusted.manifest.data_version != old.release.manifest.data_version
+            {
+                return Err("插件降级、同版本替换或数据版本变化被阻止".into());
+            }
+        }
+        self.commit_installed(&mut s, trusted, &raw, &signed)
+    }
+    fn commit_installed(
+        &self,
+        s: &mut RuntimeState,
+        release: Release,
+        raw: &[u8],
+        signed: &[u8],
+    ) -> Result<(), String> {
+        let id = release.manifest.id.clone();
+        let parent = self.root.join(&id);
         let destination = parent.join(&release.manifest.version);
         no_links(&self.root, &destination)?;
         fs::create_dir_all(&parent).map_err(|_| "创建插件目录失败")?;
@@ -596,7 +752,7 @@ impl DynamicPlugins {
         } else {
             let staging = parent.join(format!("{}.tmp", uuid::Uuid::new_v4().simple()));
             fs::create_dir(&staging).map_err(|_| "创建插件暂存目录失败")?;
-            let result = fs::write(staging.join("package.opsp"), &raw)
+            let result = fs::write(staging.join("package.opsp"), raw)
                 .and_then(|_| fs::write(staging.join("release.json"), signed))
                 .and_then(|_| fs::rename(&staging, &destination));
             if result.is_err() {
@@ -605,18 +761,18 @@ impl DynamicPlugins {
             }
         }
         let mut next = s.registry.installed.clone();
-        let enabled = next.get(id).map(|p| p.enabled).unwrap_or(false);
+        let enabled = next.get(&id).map(|p| p.enabled).unwrap_or(false);
         let background = next
-            .get(id)
+            .get(&id)
             .map(|p| p.background)
             .unwrap_or(release.manifest.background.is_some());
-        let epoch = next.get(id).map(|p| p.epoch.saturating_add(1)).unwrap_or(1);
+        let epoch = next.get(&id).map(|p| p.epoch.saturating_add(1)).unwrap_or(1);
         let worker_epoch = next
-            .get(id)
+            .get(&id)
             .map(|p| p.worker_epoch.saturating_add(1))
             .unwrap_or(1);
         next.insert(
-            id.into(),
+            id.clone(),
             Installed {
                 release,
                 enabled,
@@ -631,8 +787,8 @@ impl DynamicPlugins {
                 installed: next.clone(),
             },
         )?;
-        self.close(id);
-        s.cards.remove(id);
+        self.close(&id);
+        s.cards.remove(&id);
         s.registry.installed = next;
         Ok(())
     }

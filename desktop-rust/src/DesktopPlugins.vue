@@ -1,10 +1,14 @@
 <script setup lang="ts">
 // 作者：Lethe；创建日期：2026-12-11。
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import Icon from './Icon.vue'
 import { desktopAction } from './desktopClient'
 
-const props = defineProps<{ native: boolean }>()
+const props = defineProps<{
+  native: boolean
+  initialPluginId?: string
+  initialChannel?: 'stable' | 'beta' | ''
+}>()
 
 const permissionLabels: Record<string, string> = {
   windows: '独立窗口',
@@ -109,21 +113,109 @@ function loadPreviewFallback() {
   statusText.value = '请在云舵客户端连接签名插件市场'
 }
 
+let pluginStateSeq = 0
+let channelReqSeq = 0
+let requestedChannel: 'stable' | 'beta' | null = null
 async function callPlugin(action: string, extra: Record<string, any> = {}) {
   if (!props.native) {
     loadPreviewFallback()
     return
   }
+  const reqSeq = ++pluginStateSeq
+  let chSeq = 0
+  if (action === 'channel' && (extra.channel === 'stable' || extra.channel === 'beta')) {
+    chSeq = ++channelReqSeq
+    requestedChannel = extra.channel
+  }
   pending.value = true
   statusText.value = ''
   try {
     const result = await desktopAction('plugins', { action, ...extra })
-    if (result?.plugins) center.value = result
+    // 只接受最新请求的状态回写，防止旧的 list/refresh/channel 响应覆盖当前通道与详情。
+    if (reqSeq !== pluginStateSeq) return
+    if (result?.plugins) {
+      center.value = result
+      if (detailItem.value) {
+        const refreshed = center.value.plugins.find(p => p.id === detailItem.value!.id)
+        if (refreshed) detailItem.value = refreshed
+      }
+    }
     if (action !== 'list') statusText.value = '操作已完成'
   } catch (err) {
+    if (reqSeq !== pluginStateSeq) return
     statusText.value = (err as Error).message || '插件操作失败'
   } finally {
-    pending.value = false
+    if (chSeq > 0 && chSeq === channelReqSeq) requestedChannel = null
+    if (reqSeq === pluginStateSeq) pending.value = false
+  }
+}
+
+async function importLocalPlugin() {
+  if (!props.native) {
+    loadPreviewFallback()
+    return
+  }
+  try {
+    const picked = await desktopAction<{ path?: string | null }>('pick-file', {
+      title: '选择云舵插件包（.opsp）',
+      kind: 'opsp'
+    })
+    const path = picked?.path?.trim()
+    if (!path) return
+    const prevIds = new Set(center.value.plugins.filter(p => p.installedVersion).map(p => p.id))
+    await callPlugin('install-local', { path })
+    const newlyInstalled = center.value.plugins.find(p => p.installedVersion && !prevIds.has(p.id))
+    if (newlyInstalled) {
+      statusText.value = `已从本地包导入 ${newlyInstalled.manifest?.name || newlyInstalled.id} v${newlyInstalled.installedVersion}`
+      tab.value = 'installed'
+      detailItem.value = newlyInstalled
+    }
+  } catch (err) {
+    statusText.value = (err as Error).message || '本地导入失败'
+  }
+}
+
+async function installFromDetail(item: PluginItem) {
+  await callPlugin('install', { id: item.id })
+}
+
+let openPluginSeq = 0
+async function openPluginById(id: string, channel?: string) {
+  const targetId = id.trim()
+  if (!targetId) return
+  const seq = ++openPluginSeq
+  if (props.native) {
+    const effectiveChannel = requestedChannel ?? center.value.channel
+    if ((channel === 'stable' || channel === 'beta') && effectiveChannel !== channel) {
+      await callPlugin('channel', { channel })
+    } else if (!center.value.plugins.length) {
+      await callPlugin('refresh')
+    }
+  }
+  if (seq !== openPluginSeq) return
+  const found = center.value.plugins.find(p => p.id === targetId)
+  if (found) {
+    tab.value = 'market'
+    detailItem.value = found
+  } else if (props.native) {
+    await callPlugin('refresh')
+    if (seq !== openPluginSeq) return
+    const retry = center.value.plugins.find(p => p.id === targetId)
+    if (retry) {
+      tab.value = 'market'
+      detailItem.value = retry
+    } else {
+      statusText.value = `未在当前通道找到插件：${targetId}`
+    }
+  }
+}
+
+function handleExternalOpenPlugin(event: Event) {
+  const detail = (event as CustomEvent<{ id?: string; channel?: string }>).detail
+  if (detail?.id) {
+    // 立刻使更早的初始化/异步深链目标失效，同时清掉后端缓存避免重复弹出。
+    if (props.native) void desktopAction('take-pending-market-plugin').catch(() => {})
+    void openPluginById(detail.id, detail.channel)
   }
 }
 
@@ -140,9 +232,28 @@ async function confirmUninstall() {
 }
 
 async function syncPlugins() {
+  const initSeq = openPluginSeq
   await callPlugin('list')
   if (props.native && !center.value.plugins.length) {
     await callPlugin('refresh')
+  }
+  // 初始化期间若已收到新的实时深链事件，不再回退使用旧的 initialPluginId。
+  if (initSeq !== openPluginSeq) return
+  let targetId = props.initialPluginId || ''
+  let targetChannel = props.initialChannel || ''
+  if (props.native) {
+    try {
+      const pending = await desktopAction<{ target?: { id?: string; channel?: string } | null }>('take-pending-market-plugin')
+      if (initSeq !== openPluginSeq) return
+      if (pending?.target?.id) {
+        targetId = pending.target.id
+        targetChannel = pending.target.channel === 'stable' || pending.target.channel === 'beta' ? pending.target.channel : ''
+      }
+    } catch { /* 忽略非原生预览或旧状态 */ }
+  }
+  if (initSeq !== openPluginSeq) return
+  if (targetId) {
+    await openPluginById(targetId, targetChannel || undefined)
   }
 }
 
@@ -151,7 +262,12 @@ watch(() => props.native, (ready) => {
 })
 
 onMounted(() => {
+  window.addEventListener('yunduo:open-plugin-detail', handleExternalOpenPlugin)
   void syncPlugins()
+})
+
+onUnmounted(() => {
+  window.removeEventListener('yunduo:open-plugin-detail', handleExternalOpenPlugin)
 })
 </script>
 
@@ -159,10 +275,16 @@ onMounted(() => {
   <div class="plugin-center">
     <div class="settings-section-heading first">
       <h3>插件市场</h3>
-      <button class="desktop-secondary" :disabled="pending || center.busy" @click="callPlugin('refresh')">
-        <Icon name="refresh" :size="14" />
-        <span>刷新市场</span>
-      </button>
+      <div style="display:flex;align-items:center;gap:8px">
+        <button class="desktop-secondary" :disabled="pending || center.busy" @click="importLocalPlugin()">
+          <Icon name="upload" :size="14" />
+          <span>本地安装</span>
+        </button>
+        <button class="desktop-secondary" :disabled="pending || center.busy" @click="callPlugin('refresh')">
+          <Icon name="refresh" :size="14" />
+          <span>刷新市场</span>
+        </button>
+      </div>
     </div>
     <p class="settings-origin">独立插件通过签名市场安装和更新。已迁出的插件无需重新安装桌面主体；后台常驻按插件能力提供。</p>
 
@@ -293,7 +415,15 @@ onMounted(() => {
         <footer>
           <button v-if="detailItem.installedVersion" class="desktop-secondary plugin-danger-btn" @click="const target = detailItem; detailItem = null; askUninstall(target)">卸载</button>
           <button v-if="detailItem.installDir" class="desktop-secondary" @click="callPlugin('open-dir', { id: detailItem.id })">打开插件目录</button>
-          <button class="desktop-primary" @click="detailItem = null">关闭</button>
+          <button
+            v-if="!detailItem.installedVersion || detailItem.updateAvailable"
+            class="desktop-primary"
+            :disabled="pending || center.busy || !detailItem.compatible || detailItem.revoked"
+            @click="installFromDetail(detailItem)"
+          >
+            {{ detailItem.installedVersion ? '更新插件' : '下载安装' }}
+          </button>
+          <button :class="!detailItem.installedVersion || detailItem.updateAvailable ? 'desktop-secondary' : 'desktop-primary'" @click="detailItem = null">关闭</button>
         </footer>
       </div>
     </div>

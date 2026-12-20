@@ -84,6 +84,7 @@ pub struct DesktopState {
     data: PathBuf,
     gateway_origin: Mutex<String>,
     market_open: Mutex<()>,
+    pending_market_plugin: Mutex<Option<Value>>,
     prefs: Mutex<Preferences>,
     warning: Mutex<String>,
     unread: std::sync::atomic::AtomicUsize,
@@ -121,6 +122,7 @@ pub fn init(app: &tauri::AppHandle, base_data: PathBuf, data: PathBuf) {
         data,
         gateway_origin: Mutex::new(String::new()),
         market_open: Mutex::new(()),
+        pending_market_plugin: Mutex::new(None),
         prefs: Mutex::new(prefs.clone()),
         warning: Mutex::new(String::new()),
         unread: std::sync::atomic::AtomicUsize::new(0),
@@ -523,16 +525,60 @@ pub fn gateway_origin(app: &tauri::AppHandle) -> Option<String> {
 
 /// 插件市场使用固定窗口标识，所有入口复用同一个窗口，不唤起主工作台。
 pub fn open_plugin_market(app: &tauri::AppHandle) -> Result<(), String> {
+    open_plugin_market_with_target(app, None, None)
+}
+
+/// 通过深链等外部入口打开插件市场并定位到指定插件详情弹窗，不自动静默安装。
+pub fn open_plugin_market_for_plugin(
+    app: &tauri::AppHandle,
+    plugin_id: &str,
+    channel: Option<&str>,
+) -> Result<(), String> {
+    if !crate::plugin_package::valid_id(plugin_id) {
+        return Err("插件编号无效".into());
+    }
+    let clean_channel = channel.filter(|c| matches!(*c, "stable" | "beta"));
+    open_plugin_market_with_target(app, Some(plugin_id), clean_channel)
+}
+
+fn open_plugin_market_with_target(
+    app: &tauri::AppHandle,
+    plugin_id: Option<&str>,
+    channel: Option<&str>,
+) -> Result<(), String> {
     let state = app.state::<DesktopState>();
     let _guard = state.market_open.recover_lock();
+    if let Some(id) = plugin_id {
+        *state.pending_market_plugin.recover_lock() =
+            Some(json!({ "id": id, "channel": channel.unwrap_or("") }));
+    }
     if let Some(window) = app.get_webview_window("plugin-market") {
         let _ = window.unminimize();
         window.show().map_err(|_| "无法显示插件市场")?;
+        if let Some(id) = plugin_id {
+            let payload = json!({ "id": id, "channel": channel.unwrap_or("") });
+            let _ = window.eval(format!(
+                "window.dispatchEvent(new CustomEvent('yunduo:open-plugin-detail', {{ detail: {} }}))",
+                payload
+            ));
+        }
         return window.set_focus().map_err(|_| "无法聚焦插件市场".into());
     }
     let origin = gateway_origin(app).ok_or("本机桌面服务尚未就绪")?;
     let allowed_origin = origin.clone();
-    let entry = format!("{origin}/?desktopMarket=1");
+    let mut entry = format!("{origin}/?desktopMarket=1");
+    if let Some(id) = plugin_id {
+        if let Ok(mut parsed) = url::Url::parse(&entry) {
+            {
+                let mut pairs = parsed.query_pairs_mut();
+                pairs.append_pair("plugin", id);
+                if let Some(ch) = channel {
+                    pairs.append_pair("channel", ch);
+                }
+            }
+            entry = parsed.into();
+        }
+    }
     let window = WebviewWindowBuilder::new(
         app,
         "plugin-market",
@@ -777,7 +823,7 @@ fn open_tray(
             ),
         )
         .title("云舵托盘菜单")
-        .inner_size(312.0, 520.0)
+        .inner_size(312.0, 440.0)
         .decorations(false)
         .resizable(false)
         .skip_taskbar(true)
@@ -1233,6 +1279,7 @@ fn pick_file(title: &str, kind: &str) -> Result<Option<String>, String> {
         let filter = match kind {
             "site" => "前端压缩包 (*.zip)|*.zip",
             "jar" => "JAR 安装包 (*.jar)|*.jar",
+            "opsp" => "云舵插件包 (*.opsp)|*.opsp",
             _ => "安装包 (*.zip;*.jar)|*.zip;*.jar",
         };
         let script = format!(
@@ -1265,6 +1312,7 @@ $owner.Dispose();$d.Dispose()"
         let type_filter = match kind {
             "site" => " of type {\"zip\"}",
             "jar" => " of type {\"jar\"}",
+            "opsp" => " of type {\"opsp\"}",
             _ => " of type {\"zip\", \"jar\"}",
         };
         let output = Command::new("osascript")
@@ -1609,6 +1657,7 @@ pub fn action(app: &tauri::AppHandle, action: &str, value: Value) -> Result<Valu
         "pick-directory",
         "pick-file",
         "tray-resize",
+        "take-pending-market-plugin",
     ]
     .contains(&action)
     {
@@ -1617,14 +1666,46 @@ pub fn action(app: &tauri::AppHandle, action: &str, value: Value) -> Result<Valu
         }
     }
     match action {
+        "take-pending-market-plugin" => {
+            let target = app
+                .state::<DesktopState>()
+                .pending_market_plugin
+                .recover_lock()
+                .take();
+            return Ok(json!({ "target": target }));
+        }
         "tray-resize" => {
             if let Some(window) = app.get_webview_window("tray") {
                 let target_h = value
                     .get("height")
                     .and_then(Value::as_f64)
-                    .unwrap_or(520.0)
-                    .clamp(380.0, 680.0);
+                    .unwrap_or(440.0)
+                    .clamp(240.0, 680.0);
+                let old_pos = window.outer_position().ok();
+                let old_size = window.outer_size().ok();
                 let _ = window.set_size(tauri::LogicalSize::new(312.0, target_h));
+                // 保持托盘菜单底边锚点不变，防止收缩后悬空脱离任务栏。
+                if let (Some(pos), Some(old), Ok(new_size)) =
+                    (old_pos, old_size, window.outer_size())
+                {
+                    let scale = window.scale_factor().unwrap_or(1.0);
+                    let bottom = pos.y + old.height as i32;
+                    let mut next_y = bottom - new_size.height as i32;
+                    let mut next_x = pos.x;
+                    if let Ok(Some(monitor)) = window.current_monitor() {
+                        let area = monitor.work_area();
+                        let margin = (8.0 * scale) as i32;
+                        next_x = next_x.max(area.position.x + margin).min(
+                            (area.position.x + area.size.width as i32 - new_size.width as i32 - margin)
+                                .max(area.position.x),
+                        );
+                        next_y = next_y.max(area.position.y + margin).min(
+                            (area.position.y + area.size.height as i32 - new_size.height as i32 - margin)
+                                .max(area.position.y),
+                        );
+                    }
+                    let _ = window.set_position(PhysicalPosition::new(next_x, next_y));
+                }
             }
         }
         "open" => show(app),

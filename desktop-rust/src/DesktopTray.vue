@@ -41,13 +41,16 @@ function applyTheme(theme: 'dark' | 'light', glass = 'full') {
 }
 
 const trayEl = ref<HTMLElement | null>(null)
+let trayResizeObserver: ResizeObserver | null = null
+let lastSyncedHeight = 0
 
-async function syncTrayHeight() {
+async function syncTrayHeight(force = false) {
   await nextTick()
   const el = trayEl.value
-  if (!el || !state.value) return
-  const h = Math.ceil(el.scrollHeight)
-  if (h >= 380) {
+  if (!el) return
+  const h = Math.ceil(el.getBoundingClientRect().height)
+  if (h >= 240 && (force || Math.abs(h - lastSyncedHeight) >= 2)) {
+    lastSyncedHeight = h
     try { await desktopAction('tray-resize', { height: h }) } catch { /* 忽略 */ }
   }
 }
@@ -55,8 +58,10 @@ async function syncTrayHeight() {
 async function refresh() {
   try {
     state.value = await desktopRequest('status')
-    applyTheme(resolvedTheme.value, state.value?.config?.glass || 'full')
-    void syncTrayHeight()
+    if (!pendingThemeValue) {
+      applyTheme(resolvedTheme.value, state.value?.config?.glass || 'full')
+    }
+    void syncTrayHeight(true)
   } catch (cause) {
     // 浏览器预览模式降级展示本地主题
     try {
@@ -72,14 +77,20 @@ async function refresh() {
   }
 }
 
+let themeToggleSeq = 0
+let pendingThemeValue: 'dark' | 'light' | null = null
 async function toggleTheme(event?: MouseEvent) {
-  const next: 'dark' | 'light' = resolvedTheme.value === 'dark' ? 'light' : 'dark'
+  const base = pendingThemeValue ?? resolvedTheme.value
+  const next: 'dark' | 'light' = base === 'dark' ? 'light' : 'dark'
+  const seq = ++themeToggleSeq
+  pendingThemeValue = next
   themeWaveTransition(event, () => {
     localTheme.value = next
+    if (state.value?.config) state.value.config.theme = next
     applyTheme(next, state.value?.config?.glass || 'full')
   })
+  try { localStorage.setItem('opsdeck-rust-appearance', JSON.stringify({ theme: next, glass: state.value?.config?.glass || 'full' })) } catch { /* 忽略 */ }
   if (state.value?.config) {
-    state.value.config.theme = next
     try {
       await desktopRequest('preferences', {
         theme: next,
@@ -87,8 +98,11 @@ async function toggleTheme(event?: MouseEvent) {
         desktop: state.value.desktop?.preferences
       })
     } catch { /* 静默忽略后台同步失败 */ }
-  } else {
-    try { localStorage.setItem('opsdeck-rust-appearance', JSON.stringify({ theme: next, glass: 'full' })) } catch { /* 忽略 */ }
+    finally {
+      if (seq === themeToggleSeq) pendingThemeValue = null
+    }
+  } else if (seq === themeToggleSeq) {
+    pendingThemeValue = null
   }
 }
 
@@ -146,6 +160,7 @@ function handleThemeSync(event: Event) {
         : rawTheme === 'light'
           ? 'light'
           : 'dark'
+  if (pendingThemeValue && resolved !== pendingThemeValue) return
   localTheme.value = resolved
   if (state.value?.config && rawTheme) state.value.config.theme = rawTheme
   if (state.value?.config && detail.glass) state.value.config.glass = detail.glass
@@ -154,10 +169,18 @@ function handleThemeSync(event: Event) {
 
 onMounted(() => {
   void refresh()
+  if (typeof ResizeObserver !== 'undefined' && trayEl.value) {
+    trayResizeObserver = new ResizeObserver(() => {
+      void syncTrayHeight()
+    })
+    trayResizeObserver.observe(trayEl.value)
+  }
   window.addEventListener('yunduo:tray-refresh', refresh)
   window.addEventListener('yunduo:theme-sync', handleThemeSync)
 })
 onUnmounted(() => {
+  trayResizeObserver?.disconnect()
+  trayResizeObserver = null
   window.removeEventListener('yunduo:tray-refresh', refresh)
   window.removeEventListener('yunduo:theme-sync', handleThemeSync)
 })

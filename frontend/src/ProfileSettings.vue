@@ -118,7 +118,7 @@ const kindLabels: Record<string, string> = { bark: 'Bark', webhook: 'Webhook', w
         <section class="ps-card">
           <div class="pf-card-head"><span class="pf-card-icon"><Icon name="bell" :size="16" /></span><div><h3>站外通知订阅</h3><p>站内通知始终在顶部铃铛展示。这里选择要额外推送到外部渠道的事件；外部消息只含最小摘要，详情需登录查看。</p></div></div>
           <p v-if="loading" role="status" class="muted">正在加载通知订阅…</p>
-          <p v-if="loadError" role="alert" class="pj-error">{{ loadError }} <button type="button" class="text-button" @click="load">重新加载</button></p>
+          <p v-if="loadError" role="alert" class="pj-error">{{ loadError }} <button type="button" class="text-button" style="display:inline-flex;align-items:center;gap:5px" @click="load"><Icon name="refresh" :size="14" /><span>重新加载</span></button></p>
           <div v-if="view && !view.channels.length && !bindings.length" class="pf-empty">
             <span class="pf-empty-icon"><Icon name="bell" :size="22" /></span>
             <strong>暂无可绑定的外部渠道</strong>

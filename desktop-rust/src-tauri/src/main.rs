@@ -62,10 +62,10 @@ fn main() {
             desktop::set_gateway_origin(app.handle(), gateway.origin.clone());
             let auth_handle = app.handle().clone();
             app.deep_link().on_open_url(move |event| {
-                for url in event.urls() { gateway::receive_auth_callback(&auth_handle, url.as_str()); }
+                for url in event.urls() { gateway::receive_deep_link(&auth_handle, url.as_str()); }
             });
             if let Ok(Some(urls)) = app.deep_link().get_current() {
-                for url in urls { gateway::receive_auth_callback(app.handle(), url.as_str()); }
+                for url in urls { gateway::receive_deep_link(app.handle(), url.as_str()); }
             }
             plugins::init(
                 app.handle(),

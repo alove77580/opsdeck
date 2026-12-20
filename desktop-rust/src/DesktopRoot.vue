@@ -245,14 +245,27 @@ function appearance() {
   if (ready.value) { try { localStorage.setItem('opsdeck-rust-appearance', JSON.stringify({ theme: config.theme, glass: config.glass })) } catch { /* 存储受限时仅本次生效。 */ } }
 }
 watch(() => [config.theme, config.glass, preferences.desktopPet, preferences.auroraGlow], appearance, { immediate: true })
+let themeToggleSeq = 0
+let pendingThemeValue: 'dark' | 'light' | null = null
 async function toggleTheme(event?: MouseEvent) {
-  const next = resolvedTheme.value === 'dark' ? 'light' : 'dark'
+  const base = pendingThemeValue ?? (resolvedTheme.value === 'dark' ? 'dark' : 'light')
+  const next: 'dark' | 'light' = base === 'dark' ? 'light' : 'dark'
+  const seq = ++themeToggleSeq
+  pendingThemeValue = next
+  // startViewTransition 的回调在下一帧微任务执行，后端请求必须直接发送目标值 next，避免把旧主题广播回覆盖界面。
   themeWaveTransition(event, () => {
     config.theme = next
     appearance()
   })
   if (native.value) {
-    try { await desktop('preferences', { theme: config.theme, glass: config.glass, desktop: { ...preferences } }) } catch { /* 外观已即时生效，静默忽略后台同步失败。 */ }
+    try {
+      await desktop('preferences', { theme: next, glass: config.glass, desktop: { ...preferences } })
+    } catch { /* 外观已即时生效，静默忽略后台同步失败。 */ }
+    finally {
+      if (seq === themeToggleSeq) pendingThemeValue = null
+    }
+  } else if (seq === themeToggleSeq) {
+    pendingThemeValue = null
   }
 }
 function scheduleRetry() {
@@ -491,6 +504,7 @@ function desktopEvent(event: Event) { const detail = (event as CustomEvent).deta
 function handleThemeSync(event: Event) {
   const detail = (event as CustomEvent<{ theme?: string; glass?: string }>).detail
   if (!detail) return
+  if (pendingThemeValue && detail.theme && detail.theme !== pendingThemeValue) return
   let changed = false
   if (detail.theme && ['system', 'light', 'dark'].includes(detail.theme) && config.theme !== detail.theme) {
     config.theme = detail.theme

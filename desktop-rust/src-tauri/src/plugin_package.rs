@@ -304,7 +304,57 @@ fn u16_at(b: &[u8], n: usize) -> Result<usize, String> {
 fn u32_at(b: &[u8], n: usize) -> Result<usize, String> {
     Ok(u32::from_le_bytes(b.get(n..n + 4).ok_or("ZIP 越界")?.try_into().unwrap()) as usize)
 }
+/// 仅在本地导入定位签名清单前安全解析 `.opsp` 包内清单；不授予信任，安装前仍须通过 Ed25519 `release.json` 验签与 `unpack` 复核。
+pub fn inspect_manifest(raw: &[u8]) -> Result<Manifest, String> {
+    let synthetic = Release {
+        manifest: Manifest {
+            id: "temp.inspect".into(),
+            name: "temp".into(),
+            author: String::new(),
+            version: "0.0.1".into(),
+            description: String::new(),
+            api_version: 2,
+            data_version: 1,
+            engines: Engines {
+                min: "0.0.0".into(),
+                max_exclusive: "99.0.0".into(),
+            },
+            platforms: Vec::new(),
+            architectures: Vec::new(),
+            permissions: vec!["windows".into()],
+            contributes: Contributions {
+                windows: Vec::new(),
+                settings: None,
+            },
+            http_origins: Vec::new(),
+            release_notes: String::new(),
+            background: None,
+            session_paths: Vec::new(),
+            configurable_http: false,
+        },
+        url: String::new(),
+        sha256: hash(raw),
+        size: raw.len(),
+        revoked: false,
+    };
+    let files = unpack_checked(raw, &synthetic, false)?;
+    let value: Value = serde_json::from_slice(files.get("plugin.json").ok_or("插件清单缺失")?)
+        .map_err(|_| "插件清单无效")?;
+    if value.get("entry").is_some() {
+        return Err("不支持可执行插件入口".into());
+    }
+    let manifest: Manifest = serde_json::from_value(value).map_err(|_| "插件清单无效")?;
+    manifest.validate()?;
+    Ok(manifest)
+}
 pub fn unpack(raw: &[u8], release: &Release) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    unpack_checked(raw, release, true)
+}
+fn unpack_checked(
+    raw: &[u8],
+    release: &Release,
+    verify_manifest: bool,
+) -> Result<BTreeMap<String, Vec<u8>>, String> {
     if raw.len() != release.size
         || raw.len() > LIMIT
         || raw.len() < 22
@@ -395,16 +445,17 @@ pub fn unpack(raw: &[u8], release: &Release) -> Result<BTreeMap<String, Vec<u8>>
     }
     let manifest: Manifest = serde_json::from_value(value).map_err(|_| "插件清单无效")?;
     manifest.validate()?;
-    if serde_json::to_value(&manifest).ok() != serde_json::to_value(&release.manifest).ok()
-        || manifest
-            .contributes
-            .windows
-            .iter()
-            .any(|w| !files.contains_key(&w.page))
-        || manifest
-            .background
-            .as_ref()
-            .is_some_and(|page| !files.contains_key(page))
+    if verify_manifest
+        && (serde_json::to_value(&manifest).ok() != serde_json::to_value(&release.manifest).ok()
+            || manifest
+                .contributes
+                .windows
+                .iter()
+                .any(|w| !files.contains_key(&w.page))
+            || manifest
+                .background
+                .as_ref()
+                .is_some_and(|page| !files.contains_key(page)))
     {
         return Err("插件包与市场清单不一致".into());
     }

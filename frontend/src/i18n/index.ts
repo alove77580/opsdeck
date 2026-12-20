@@ -174,7 +174,9 @@ const zhMessages = {
     metaPerms: '声明能力',
     metaBasicRead: '基础只读能力',
     releaseNotes: '更新说明',
-    installHint: '在云舵桌面端「设置 → 插件」中即可一键安装与更新',
+    installHint: '支持在线唤起桌面端安装，或下载 .opsp 插件包后在客户端「本地安装」导入',
+    installOnline: '在客户端安装',
+    openingClient: '正在唤起云舵桌面端插件详情…若未自动弹出，请确认已安装桌面端，或点击「下载插件包」手动导入。',
     downloadPkg: '下载插件包',
     gotIt: '知道了',
     permissions: {
@@ -439,7 +441,9 @@ const enMessages: typeof zhMessages = {
     metaPerms: 'Permissions',
     metaBasicRead: 'Basic read-only',
     releaseNotes: 'Release Notes',
-    installHint: 'Install and update with one click in Desktop Settings → Plugins.',
+    installHint: 'Launch the desktop client to install online, or download the .opsp package for local import.',
+    installOnline: 'Install in Client',
+    openingClient: 'Opening plugin details in YunDuo Desktop… If it does not launch, make sure the client is installed or download the .opsp package.',
     downloadPkg: 'Download Package',
     gotIt: 'Got it',
     permissions: {

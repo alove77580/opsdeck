@@ -1565,7 +1565,8 @@ body:has(.desktop-tray)::-webkit-scrollbar,
 }
 
 .desktop-tray {
-  min-height: 100dvh;
+  min-height: 0;
+  height: auto;
   box-sizing: border-box;
   padding: 10px;
   background:
@@ -1581,7 +1582,7 @@ body:has(.desktop-tray)::-webkit-scrollbar,
   gap: 7px;
   user-select: none;
   overflow-x: hidden;
-  overflow-y: auto;
+  overflow-y: hidden;
   scrollbar-width: none;
 }
 
@@ -1800,7 +1801,7 @@ body:has(.desktop-tray)::-webkit-scrollbar,
 }
 .tray-chip:hover { background: var(--desktop-hover); }
 
-.tray-footer { margin-top: auto; }
+.tray-footer { margin-top: 0; }
 .tray-quit-btn {
   width: 100%;
   height: 32px;

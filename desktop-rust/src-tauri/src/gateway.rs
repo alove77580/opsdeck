@@ -2644,6 +2644,37 @@ mod csp_tests {
     }
 }
 
+/// 统一分发客户端深链协议：授权回调与插件市场详情唤起，均严格校验参数且不执行静默安装。
+pub fn receive_deep_link(app: &tauri::AppHandle, raw: &str) {
+    if raw.starts_with("opsdeck://auth/callback?") {
+        receive_auth_callback(app, raw);
+        return;
+    }
+    if raw.starts_with("opsdeck://plugins/open?") {
+        let Ok(parsed) = url::Url::parse(raw) else {
+            return;
+        };
+        let mut plugin_id: Option<String> = None;
+        let mut channel: Option<String> = None;
+        for (k, v) in parsed.query_pairs() {
+            match k.as_ref() {
+                "id" => plugin_id = Some(v.into_owned()),
+                "channel" => {
+                    if matches!(v.as_ref(), "stable" | "beta") {
+                        channel = Some(v.into_owned());
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(id) = plugin_id {
+            if crate::plugin_package::valid_id(&id) {
+                let _ = crate::desktop::open_plugin_market_for_plugin(app, &id, channel.as_deref());
+            }
+        }
+    }
+}
+
 /// 深链只交给当前内存中的授权事务；错误不记录回调地址或授权码。
 pub fn receive_auth_callback(app: &tauri::AppHandle, raw: &str) {
     if !raw.starts_with("opsdeck://auth/callback?") { return; }

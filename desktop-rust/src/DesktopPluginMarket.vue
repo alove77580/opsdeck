@@ -12,9 +12,18 @@ import { setPerformanceMode } from './performanceMode'
 const native = ref(false)
 const statusReady = ref(false)
 const failure = ref('')
+const urlParams = new URLSearchParams(location.search)
+const initialPluginId = ref(urlParams.get('plugin') || '')
+const rawChannel = urlParams.get('channel')
+const initialChannel = ref<'stable' | 'beta' | ''>(rawChannel === 'stable' || rawChannel === 'beta' ? rawChannel : '')
 function theme(event: Event) {
   const value = (event as CustomEvent).detail
-  if (value?.theme) document.documentElement.dataset.rustTheme = value.theme === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : value.theme
+  const resolved = value?.resolvedTheme === 'dark' || value?.resolvedTheme === 'light'
+    ? value.resolvedTheme
+    : value?.theme === 'system'
+      ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+      : value?.theme
+  if (resolved) document.documentElement.dataset.rustTheme = resolved
   if (value?.glass) { document.documentElement.dataset.rustGlass = value.glass; setPerformanceMode(value.glass === 'reduced') }
 }
 async function windowAction(action: string) {
@@ -43,7 +52,7 @@ onUnmounted(() => window.removeEventListener('yunduo:theme-sync', theme))
       <div class="desktop-title" @pointerdown="event => { if (event.button === 0) void windowAction('drag') }" @dblclick="windowAction('maximize')"><span class="desktop-app-mark"><Icon name="package" :size="19" /></span><strong>插件市场</strong></div>
       <WindowControls @action="windowAction" />
     </header>
-    <main class="desktop-market-content"><p v-if="failure" role="alert">{{ failure }}</p><DesktopPlugins v-if="statusReady" :native="native" /></main>
+    <main class="desktop-market-content"><p v-if="failure" role="alert">{{ failure }}</p><DesktopPlugins v-if="statusReady" :native="native" :initial-plugin-id="initialPluginId" :initial-channel="initialChannel" /></main>
     <StarSupport /><DesktopDialogHost /><DesktopSelectHost />
   </div>
 </template>
