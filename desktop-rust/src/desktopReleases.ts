@@ -1,6 +1,8 @@
 // 作者：Lethe；创建日期：2026-12-18。
 // 云舵 Rust 桌面端结构化更新日志数据模型、内置版本说明与兼容解析工具。
 
+import releaseHistory from './desktop-releases.json'
+
 export type UpdateCategoryKey = 'feature' | 'fix' | 'performance' | 'breaking' | 'upgrade'
 
 export interface DesktopReleaseEntry {
@@ -55,138 +57,9 @@ export const DETAIL_CATEGORY_ORDER: UpdateCategoryKey[] = [
 ]
 
 // 内置近期 Rust 桌面端版本说明，用于更新完成后回看、离线预览与跨版本更新汇总。
-export const DESKTOP_RELEASE_HISTORY: DesktopReleaseNote[] = [
-  {
-    version: '0.2.30', date: '2026-12-18',
-    summary: ['安装包与插件统一从 GitHub 分发，默认使用加速线路，保留公司业务连接。'],
-    items: [
-      { category: 'feature', title: 'GitHub 统一分发与多线路下载', description: '更新与插件源独立于业务服务器；加速下载失败或摘要校验失败后自动切换备用线路。' },
-      { category: 'upgrade', title: '公司客户端平滑迁移', description: '保留原有连接、账号与插件数据；旧服务器仍可作为分发兜底。Windows 支持覆盖升级，Mac 下载验签后手动安装。' },
-    ],
-  },
-  {
-    version: '0.2.29',
-    date: '2026-12-18',
-    summary: [
-      '云舵 Rust 桌面端稳定版正式发布：全面引入结构化更新内容弹窗、标题栏版本快捷入口，修复托盘检查更新跳转偏移与桌面端外部链接打开问题，并支持从旧版无感静默覆盖升级。',
-    ],
-    items: [
-      {
-        category: 'feature',
-        title: '全新结构化更新内容弹窗与标题栏快捷入口',
-        description: '升级完成重启后自动展示版本对比、分类数量胶囊筛选、多版本折叠与双列特性卡片；标题栏「云舵」右侧新增版本号快捷按钮，随时一键查看更新内容。',
-      },
-      {
-        category: 'fix',
-        title: '托盘「检查软件更新」精准跳转与弹窗防遮挡',
-        description: '修复右键托盘检查更新因设置页异步撑高误落到「性能」区的问题，并在设置页点击「查看更新内容」时自动关闭设置页置顶展示弹窗。',
-      },
-      {
-        category: 'fix',
-        title: '桌面端 GitHub 与外部链接原生浏览器打开',
-        description: '修复更新内容弹窗「在 GitHub 上查看」及设置「关于」页外链在客户端内点击无反应的问题，统一直唤系统默认浏览器打开。',
-      },
-      {
-        category: 'upgrade',
-        title: '静默覆盖升级完整保留本地配置',
-        description: 'Windows 已安装环境自动关闭旧进程并静默覆盖原目录，保留登录状态、插件与个人偏好设置。',
-      },
-    ],
-  },
-  {
-    version: '0.2.28',
-    date: '2026-12-18',
-    summary: [
-      '本次抢先版补齐了标题栏版本快捷入口，并修复了从设置页打开更新内容弹窗时被遮挡以及桌面端外部链接无法唤起系统浏览器的问题。',
-    ],
-    items: [
-      {
-        category: 'feature',
-        title: '标题栏版本号快捷入口',
-        description: '在标题栏左上角「云舵」右侧新增当前版本胶囊按钮，随时一键打开更新内容弹窗，并避免误触发窗口拖拽或双击最大化。',
-      },
-      {
-        category: 'fix',
-        title: '更新内容弹窗不再被设置页遮挡',
-        description: '在设置页点击「查看更新内容」时自动保存并关闭设置页，同时提升更新内容弹窗层级，确保始终完整置顶显示。',
-      },
-      {
-        category: 'fix',
-        title: '修复 GitHub 与外部链接点击无反应',
-        description: '桌面端新增原生系统浏览器外链打开通道，修复更新内容弹窗「在 GitHub 上查看」及设置「关于」页外链无法跳转网页的问题。',
-      },
-    ],
-  },
-  {
-    version: '0.2.27',
-    date: '2026-12-18',
-    summary: [
-      '本次更新重构了桌面端更新内容弹窗与托盘更新跳转体验：升级完成后自动弹出版本更新概览，可直观对比更新前后版本、按分类查看新功能与修复详情，并支持在设置页随时回看历史更新。',
-      '同时修复了右键托盘点击「检查软件更新」因设置页异步加载撑高而错误定位到「性能」分区的问题，确保精准跳转至「更新」区并自动触发检查。',
-    ],
-    items: [
-      {
-        category: 'feature',
-        title: '全新结构化更新内容弹窗',
-        description: '支持版本对比条、分类数量胶囊筛选、多版本折叠手风琴、双列特性卡片与一键展开全部，更新完成后首次启动自动展示，也可在设置页随时查看。',
-      },
-      {
-        category: 'feature',
-        title: '发现新版本结构化预览',
-        description: '检测到新版本时直接在同款更新内容视图中呈现变更详情、安装包体积与静默覆盖升级进度，无需翻阅纯文本日志。',
-      },
-      {
-        category: 'fix',
-        title: '托盘「检查软件更新」精准跳转',
-        description: '修复右键托盘点击检查更新后，因插件与性能监控区块异步加载撑高导致滚动落到「性能」页的问题，现在会稳定锚定到「更新」分区并自动发起检测。',
-      },
-      {
-        category: 'fix',
-        title: '设置页已打开时的二次定位',
-        description: '修复桌面设置窗口已处于打开状态时，从托盘再次点击「检查软件更新」或「插件市场」未能切换对应分区的问题。',
-      },
-      {
-        category: 'performance',
-        title: '更新清单结构化字段向下兼容',
-        description: 'Ed25519 签名清单新增可选结构化更新日志字段，同时保留纯文本 releaseNotes 自动解析兜底，老版本清单无缝兼容。',
-      },
-      {
-        category: 'upgrade',
-        title: '静默覆盖升级保留本地配置',
-        description: 'Windows 已安装环境升级仍自动关闭旧进程并静默覆盖原目录，保留登录状态、插件与个人偏好设置，升级完成后自动启动新版。',
-      },
-    ],
-  },
-  {
-    version: '0.2.26',
-    date: '2026-12-15',
-    summary: [
-      '完善 Rust + Tauri 2 桌面端稳定版 / 抢先版双通道更新机制，并优化右键托盘菜单、插件市场与性能/存储可视化体验。',
-    ],
-    items: [
-      {
-        category: 'feature',
-        title: '稳定版与抢先版双更新通道',
-        description: '支持在设置页自由切换稳定版与抢先版更新通道，切换后自动刷新检测状态并独立校验通道签名清单。',
-      },
-      {
-        category: 'feature',
-        title: '独立签名静态 v2 插件中心',
-        description: '支持插件市场安装、启停、快捷启动与更新检测，宿主机仅保留通用安全能力边界。',
-      },
-      {
-        category: 'performance',
-        title: '后台自动降载与内存回收',
-        description: '窗口隐藏到托盘或空闲时支持按策略卸载业务页并回收 WebView 内存，降低常驻资源占用。',
-      },
-      {
-        category: 'fix',
-        title: '托盘与任务栏未读状态同步',
-        description: '修复后台轮询与前台工作区切换期间偶发的未读角标延迟与重复通知问题。',
-      },
-    ],
-  },
-]
+export const DESKTOP_RELEASE_HISTORY: DesktopReleaseNote[] = releaseHistory
+  .map(normalizeDesktopRelease)
+  .filter((release): release is DesktopReleaseNote => Boolean(release))
 
 function cleanVersion(value?: string): string {
   return (value || '').trim().replace(/^v/i, '')

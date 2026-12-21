@@ -7,6 +7,7 @@ const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const fmt = require('./plugin-format-v2.cjs');
 const security = require('./update-security.cjs');
+const notes = require('./desktop-release-notes.cjs');
 const root = path.resolve(__dirname, '..');
 const repo = process.env.GITHUB_RELEASE_REPO || 'alove77580/opsdeck';
 const json = file => JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -50,21 +51,22 @@ function prepareDesktop(input, output, channel = 'stable') {
   });
   const target = safeDirectory(output);
   for (const file of sourceFiles) fs.copyFileSync(file, path.join(target, path.basename(file)));
-  const notesFile = path.join(root, 'desktop-rust/src/release-notes.json');
-  const releaseNotes = fs.existsSync(notesFile) ? fs.readFileSync(notesFile, 'utf8').slice(0, 12000) : 'GitHub 统一分发，支持加速线路回退；保留公司业务连接与本地插件数据。';
+  const publishedAt = new Date().toISOString();
+  const content = notes.loadReleaseContent({ root, version, channel, publishedAt });
   const tag = `desktop-v${version}${channel === 'beta' ? '-beta' : ''}`;
   if (process.env.GITHUB_REF_TYPE === 'tag' && process.env.GITHUB_REF_NAME !== tag) throw Error('触发标签与源码版本、发布通道不一致');
   for (const platform of ['windows', 'mac']) {
     const mac = platform === 'mac';
-    const payload = { schemaVersion: 1, platform, arch: mac ? 'universal' : 'x64', channel, version,
-      files: [describe(path.join(target, names[mac ? 1 : 0]))], publishedAt: new Date().toISOString(), releaseNotes,
+    let payload = { schemaVersion: 1, platform, arch: mac ? 'universal' : 'x64', channel, version,
+      files: [describe(path.join(target, names[mac ? 1 : 0]))], publishedAt, releaseNotes: content.releaseNotes, releases: content.releases,
       releaseUrl: `https://github.com/${repo}/releases/tag/${tag}` };
     if (mac) { payload.installMode = 'manual'; payload.downloads = [describe(path.join(target, names[2]))]; }
+    payload = notes.fitPayload(payload);
     const envelope = sign(payload, privateKey);
     security.verifyManifest(envelope, fs.readFileSync(path.join(root, 'scripts/update-public.pem')), platform, payload.arch);
     write(target, `desktop-${platform}.json`, envelope);
   }
-  write(target, 'release-plan.json', { kind: 'desktop', tag, channel, repository: repo, version });
+  write(target, 'release-plan.json', { kind: 'desktop', tag, channel, repository: repo, version, releaseBody: content.releaseBody });
   console.log(`已准备双平台签名发布附件：${target}`);
   return target;
 }
@@ -165,7 +167,7 @@ async function publish(directory) {
   // 禁止覆盖已存在的版本；失败草稿也需要管理员检查后处理。
   const existing = await fetch(`${api}/releases/tags/${encodeURIComponent(plan.tag)}`, { headers: { Authorization: `Bearer ${secret}`, Accept: 'application/vnd.github+json' } });
   if (existing.status !== 404) throw Error('此发布标签已存在或状态不可确认，禁止覆盖版本');
-  const release = await request(`${api}/releases`, 'POST', { tag_name: plan.tag, target_commitish: process.env.GITHUB_SHA || 'main', name: plan.tag, draft: true, prerelease: plan.channel === 'beta', body: plan.kind === 'server' ? '开源私有部署 Docker 更新包，仅包含 Linux amd64 / arm64 后端与 Web 工作台。' : plan.kind === 'desktop' ? 'Rust 桌面客户端，包含 Windows x64 和 macOS Intel / Apple 芯片通用包。Mac 使用手动安装。' : '完整签名插件目录与独立开源插件包。' });
+  const release = await request(`${api}/releases`, 'POST', { tag_name: plan.tag, target_commitish: process.env.GITHUB_SHA || 'main', name: plan.tag, draft: true, prerelease: plan.channel === 'beta', body: plan.kind === 'server' ? '开源私有部署 Docker 更新包，仅包含 Linux amd64 / arm64 后端与 Web 工作台。' : plan.kind === 'desktop' ? plan.releaseBody : '完整签名插件目录与独立开源插件包。' });
   try {
     for (const name of fs.readdirSync(directory).filter(name => name !== 'release-plan.json')) {
       const bytes = fs.readFileSync(path.join(directory, name));
@@ -194,6 +196,7 @@ function verifyPrepared(directory, plan = json(path.join(directory, 'release-pla
   };
   if (plan.kind === 'desktop') {
     if (plan.tag !== `desktop-v${plan.version}${plan.channel === 'beta' ? '-beta' : ''}`) throw Error('桌面发布标签无效');
+    if (typeof plan.releaseBody !== 'string' || !plan.releaseBody.trim()) throw Error('桌面发布缺少更新说明正文，请重新准备发布附件');
     for (const platform of ['windows','mac']) {
       const name = `desktop-${platform}.json`;
       readSigned(name,'update-public.pem');
