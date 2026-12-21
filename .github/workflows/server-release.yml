@@ -46,10 +46,20 @@ jobs:
           npm run build
       - name: 构建无商业标签的双架构更新包
         run: node scripts/server-release.cjs pack '${{ matrix.arch }}' .local/server-artifacts
+      - name: 构建飞牛 fnOS 原生 .fpk 安装包
+        shell: bash
+        run: |
+          python3 -c 'import PIL' 2>/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-pil)
+          mkdir -p .local/tools
+          curl -fsSL -o .local/tools/fnpack https://static2.fnnas.com/fnpack/fnpack-1.3.4-linux-amd64
+          chmod +x .local/tools/fnpack
+          node scripts/build-fnos-fpk.cjs --arch='${{ matrix.arch }}' --out=.local/server-artifacts --fnpack=.local/tools/fnpack
       - uses: actions/upload-artifact@v4
         with:
           name: OpsDeck-server-${{ matrix.arch }}
-          path: .local/server-artifacts/*.tar.gz
+          path: |
+            .local/server-artifacts/*.tar.gz
+            .local/server-artifacts/*.fpk
           if-no-files-found: error
           retention-days: 7
   publish:

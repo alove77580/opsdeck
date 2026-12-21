@@ -116,6 +116,14 @@ function readChangelog() {
   };
 }
 
+function findPython() {
+  for (const bin of ['python3', 'python']) {
+    const res = spawnSync(bin, ['--version'], { stdio: 'ignore' });
+    if (!res.error && res.status === 0) return bin;
+  }
+  throw new Error('未找到 Python（需要 python3 或 python 并安装 Pillow）');
+}
+
 function ensureIcons(stageDir) {
   const uiImages = path.join(stageDir, 'app/ui/images');
   fs.mkdirSync(uiImages, { recursive: true });
@@ -127,7 +135,7 @@ function ensureIcons(stageDir) {
     `src.resize((64, 64), Image.LANCZOS).save(${JSON.stringify(path.join(uiImages, 'icon_64.png'))})`,
     `src.resize((256, 256), Image.LANCZOS).save(${JSON.stringify(path.join(uiImages, 'icon_256.png'))})`,
   ].join('\n');
-  runChecked('python', ['-c', py]);
+  runChecked(findPython(), ['-c', py]);
 }
 
 function writeLF(filePath, content) {
@@ -251,7 +259,7 @@ with tarfile.open(tmp, mode="w:gz", format=tarfile.GNU_FORMAT) as dst:
 
 os.replace(tmp, path)
 `;
-  runChecked('python', ['-c', py]);
+  runChecked(findPython(), ['-c', py]);
 }
 
 function sha256(filePath) {

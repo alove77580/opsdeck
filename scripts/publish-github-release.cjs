@@ -85,8 +85,18 @@ function prepareServer(input, output, channel = 'stable') {
   }
   const tag = `server-v${version}${channel === 'beta' && !version.includes('-') ? '-beta' : ''}`;
   if (process.env.GITHUB_REF_TYPE === 'tag' && process.env.GITHUB_REF_NAME !== tag) throw Error('触发标签与源码版本、通道不一致');
+  const extraFiles = [];
+  for (const fpkLabel of ['x86', 'arm']) {
+    const fpkName = `OpsDeck-fnos-${version}-${fpkLabel}.fpk`;
+    const matches = inputFiles.filter(file => path.basename(file) === fpkName);
+    if (matches.length > 1) throw Error(`存在重复的飞牛安装包附件：${fpkName}`);
+    if (matches.length === 1) {
+      fs.copyFileSync(path.join(input, matches[0]), path.join(target, fpkName));
+      extraFiles.push(fpkName);
+    }
+  }
   const payload = { schemaVersion: 1, edition: 'oss', version, channel, assets, releaseNotes: server.releaseNotes() };
-  const plan = { kind: 'server', tag, channel, repository: repo, version };
+  const plan = { kind: 'server', tag, channel, repository: repo, version, ...(extraFiles.length ? { extraFiles } : {}) };
   server.verify(payload, target, plan);
   write(target, 'server-release.json', sign(payload, privateKey));
   write(target, 'release-plan.json', plan);
@@ -167,7 +177,7 @@ async function publish(directory) {
   // 禁止覆盖已存在的版本；失败草稿也需要管理员检查后处理。
   const existing = await fetch(`${api}/releases/tags/${encodeURIComponent(plan.tag)}`, { headers: { Authorization: `Bearer ${secret}`, Accept: 'application/vnd.github+json' } });
   if (existing.status !== 404) throw Error('此发布标签已存在或状态不可确认，禁止覆盖版本');
-  const release = await request(`${api}/releases`, 'POST', { tag_name: plan.tag, target_commitish: process.env.GITHUB_SHA || 'main', name: plan.tag, draft: true, prerelease: plan.channel === 'beta', body: plan.kind === 'server' ? '开源私有部署 Docker 更新包，仅包含 Linux amd64 / arm64 后端与 Web 工作台。' : plan.kind === 'desktop' ? plan.releaseBody : '完整签名插件目录与独立开源插件包。' });
+  const release = await request(`${api}/releases`, 'POST', { tag_name: plan.tag, target_commitish: process.env.GITHUB_SHA || 'main', name: plan.tag, draft: true, prerelease: plan.channel === 'beta', body: plan.kind === 'server' ? (plan.extraFiles?.length ? '开源私有部署服务端发布包，包含 Linux amd64 / arm64 Docker 更新包及飞牛 fnOS 原生 .fpk 安装包（x86 / arm，当前为未签名手动安装包）。' : '开源私有部署 Docker 更新包，仅包含 Linux amd64 / arm64 后端与 Web 工作台。') : plan.kind === 'desktop' ? plan.releaseBody : '完整签名插件目录与独立开源插件包。' });
   try {
     for (const name of fs.readdirSync(directory).filter(name => name !== 'release-plan.json')) {
       const bytes = fs.readFileSync(path.join(directory, name));
@@ -212,6 +222,19 @@ function verifyPrepared(directory, plan = json(path.join(directory, 'release-pla
     const payload = readSigned('server-release.json', 'update-public.pem');
     require('./server-release.cjs').verify(payload, directory, plan);
     for (const file of payload.assets) expected.add(file.name);
+    if (plan.extraFiles !== undefined) {
+      if (!Array.isArray(plan.extraFiles)) throw Error('服务端附加附件列表无效');
+      for (const name of plan.extraFiles) {
+        if (name !== `OpsDeck-fnos-${plan.version}-x86.fpk` && name !== `OpsDeck-fnos-${plan.version}-arm.fpk`) {
+          throw Error(`服务端附加附件名称无效：${name}`);
+        }
+        const stat = fs.lstatSync(path.join(directory, name));
+        if (!stat.isFile() || stat.isSymbolicLink() || stat.size <= 0 || stat.size > 512 * 1024 * 1024) {
+          throw Error(`服务端附加附件异常：${name}`);
+        }
+        expected.add(name);
+      }
+    }
   } else if (plan.kind === 'plugins') {
     if (plan.tag !== `plugins-v${plan.revision}${plan.channel === 'beta' ? '-beta' : ''}`) throw Error('插件发布标签无效');
     const catalog = readSigned(plan.channel === 'beta' ? 'catalog-v2-beta.json' : 'catalog-v2.json','plugin-public.pem');
