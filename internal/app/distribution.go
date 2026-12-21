@@ -367,8 +367,31 @@ func (a *App) refreshDistribution(ctx context.Context) error {
 	}
 	sort.SliceStable(releases, func(i, j int) bool { return releases[i].PublishedAt > releases[j].PublishedAt })
 	selected := map[string]bool{}
+	fnosSelected := false
 	for _, release := range releases {
 		if release.Draft {
+			continue
+		}
+		// 从最新稳定版服务端 Release 提取可选的飞牛 fnOS 原生 .fpk 安装包，不影响旧版无 fpk 的发布。
+		if strings.HasPrefix(release.Tag, "server-v") && !release.Prerelease && !fnosSelected {
+			version := strings.TrimPrefix(release.Tag, "server-v")
+			if releaseVersionPattern.MatchString(version) {
+				foundAny := false
+				for _, arch := range []string{"x86", "arm"} {
+					name := "OpsDeck-fnos-" + version + "-" + arch + ".fpk"
+					for _, asset := range release.Assets {
+						if asset.Name == name && validDistributionAsset(c.Repository, asset) && asset.Size > 0 {
+							meta, _ := json.Marshal(map[string]string{"version": version, "arch": arch, "name": name})
+							entries["/fnos-downloads/"+arch] = distributionEntry{Body: meta, URL: asset.URL, Size: asset.Size}
+							foundAny = true
+							break
+						}
+					}
+				}
+				if foundAny {
+					fnosSelected = true
+				}
+			}
 			continue
 		}
 		kind := ""

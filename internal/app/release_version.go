@@ -24,6 +24,16 @@ type desktopDownload struct {
 	DownloadURLs []string `json:"downloadUrls,omitempty"` // 加速线路及 GitHub 直连
 }
 
+type fnosDownload struct {
+	Arch         string   `json:"arch"`                   // 飞牛硬件架构：x86 或 arm
+	Label        string   `json:"label"`                  // 页面展示名称
+	Available    bool     `json:"available"`              // 是否已从 GitHub Release 同步到可用安装包
+	Version      string   `json:"version,omitempty"`      // 对应服务端版本号
+	URL          string   `json:"url,omitempty"`          // 默认下载链接（优先加速线路）
+	Size         int64    `json:"size,omitempty"`         // 安装包字节数
+	DownloadURLs []string `json:"downloadUrls,omitempty"` // 加速线路及 GitHub 直连
+}
+
 // desktopDownloadsHTTP 只从已发布指针生成下载目录，不能把构建暂存包展示为可下载版本。
 var releaseVersionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
 
@@ -129,7 +139,26 @@ func (a *App) desktopDownloadsHTTP(w http.ResponseWriter, r *http.Request) {
 		item.Available, item.Version, item.Size, item.ReleaseNotes = true, release.Version, size, release.ReleaseNotes
 		item.URL = "/desktop-updates/" + item.Platform + "/" + item.Arch + "/versions/" + release.Version + "/" + name
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"platforms": items})
+	fnosItems := []fnosDownload{
+		{Arch: "x86", Label: "x86 (amd64)"},
+		{Arch: "arm", Label: "ARM (arm64)"},
+	}
+	for index := range fnosItems {
+		item := &fnosItems[index]
+		if entry, urls, ok := a.distributionEntry("/fnos-downloads/" + item.Arch); ok && len(urls) > 0 && entry.Size > 0 {
+			var meta struct {
+				Version string `json:"version"`
+			}
+			if json.Unmarshal(entry.Body, &meta) == nil && releaseVersionPattern.MatchString(meta.Version) {
+				item.Available = true
+				item.Version = meta.Version
+				item.Size = entry.Size
+				item.URL = urls[0]
+				item.DownloadURLs = urls
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"platforms": items, "fnos": fnosItems})
 }
 
 func regularDownloadPath(root, filename string) bool {
