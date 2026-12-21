@@ -28,6 +28,7 @@ type roleGrant struct {
 
 // authz 是一次请求中当前账号的完整授权快照，每个请求从数据库实时加载。
 type authz struct {
+	PlanProjects       bool            // 本次授权加载时的套餐项目权益状态
 	Cloud              bool            // 云端资源权限必须受工作区边界约束
 	WorkspaceRole      string          // 当前工作区成员角色
 	WorkspaceServers   map[string]bool // 当前工作区服务器快照
@@ -197,6 +198,8 @@ func (z *authz) workScopeAll(perm string, p projectRef) bool {
 func (a *App) loadAuthz(ctx context.Context, userID string) (*authz, error) {
 	z, err := loadAuthzQ(ctx, a.collab.db, userID)
 	if err == nil {
+		ctx = a.withCollabAccountSnapshot(ctx)
+		z.PlanProjects = ctx.Value(collabAccountSnapshotKey{}).(collabAccountSnapshot).Projects[userID]
 		a.attachPlanProjectGrant(ctx, a.collab.db, z)
 	}
 	return z, err
@@ -204,8 +207,13 @@ func (a *App) loadAuthz(ctx context.Context, userID string) (*authz, error) {
 
 // loadAuthzQT 在指定事务或连接上加载授权并叠加套餐项目进度权益。
 func (a *App) loadAuthzQT(ctx context.Context, q queryer, userID string) (*authz, error) {
+	snapshot, ok := ctx.Value(collabAccountSnapshotKey{}).(collabAccountSnapshot)
+	if !ok {
+		return nil, httpError(500, "事务鉴权缺少账号权益快照")
+	}
 	z, err := loadAuthzQ(ctx, q, userID)
 	if err == nil {
+		z.PlanProjects = snapshot.Projects[userID]
 		a.attachPlanProjectGrant(ctx, q, z)
 	}
 	return z, err
@@ -508,4 +516,47 @@ func ensureSuperAdminRemains(ctx context.Context, q queryer) error {
 		return httpError(400, "必须保留至少一名有效的超级管理员")
 	}
 	return nil
+}
+
+// collabAccountSnapshot 在协作写锁之前保存账号与权益，事务内不得再获取存储锁。
+type collabAccountSnapshot struct {
+	Names    map[string]string // 账号显示姓名与存在性
+	Projects map[string]bool   // 套餐项目权益
+}
+
+type collabAccountSnapshotKey struct{}
+
+// withCollabAccountSnapshot 覆盖当前请求所有候选人，审批链解析不回读订阅存储。
+func (a *App) withCollabAccountSnapshot(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(collabAccountSnapshotKey{}).(collabAccountSnapshot); ok {
+		return ctx
+	}
+	s := collabAccountSnapshot{Names: map[string]string{}, Projects: map[string]bool{}}
+	now := a.now()
+	a.store.mu.RLock()
+	for _, u := range a.store.state.Users {
+		s.Names[u.ID] = userDisplay(u)
+		s.Projects[u.ID] = a.planProjectsLocked(u, now)
+	}
+	a.store.mu.RUnlock()
+	return context.WithValue(ctx, collabAccountSnapshotKey{}, s)
+}
+
+// collabDisplayName 优先读取事务前快照，避免显示姓名时发生锁逆序。
+func (a *App) collabDisplayName(ctx context.Context, userID string) string {
+	if userID == "" {
+		return ""
+	}
+	if s, ok := ctx.Value(collabAccountSnapshotKey{}).(collabAccountSnapshot); ok {
+		if name, exists := s.Names[userID]; exists {
+			return name
+		}
+		var name string
+		_ = a.collab.db.QueryRowContext(ctx, `SELECT display_name FROM account_lifecycle WHERE user_id = ?`, userID).Scan(&name)
+		if name != "" {
+			return name
+		}
+		return "已删除账号"
+	}
+	return a.displayName(userID)
 }

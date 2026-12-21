@@ -78,7 +78,7 @@ func (a *App) initWorkspaces() error {
 	legacy := "ws_default"
 	if isCloudMode() {
 		for _, u := range a.store.state.Users {
-			z, e := a.loadAuthz(context.Background(), u.ID)
+			z, e := loadAuthzQ(context.Background(), a.collab.db, u.ID)
 			if e != nil {
 				return e
 			}

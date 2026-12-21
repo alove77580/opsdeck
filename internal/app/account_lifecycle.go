@@ -119,6 +119,11 @@ func (a *App) listUserOptions(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "当前账号没有此操作权限")
 		return
 	}
+	allowed, err := a.requestProjectUsers(r, u)
+	if err != nil {
+		failErr(w, err)
+		return
+	}
 	active := map[string]bool{}
 	rows, err := a.collab.db.QueryContext(r.Context(), `SELECT user_id FROM account_lifecycle WHERE state = 'active'`)
 	if err != nil {
@@ -134,7 +139,7 @@ func (a *App) listUserOptions(w http.ResponseWriter, r *http.Request) {
 	a.store.mu.Lock()
 	out := []UserOption{}
 	for _, x := range a.store.state.Users {
-		if active[x.ID] {
+		if active[x.ID] && (allowed == nil || allowed[x.ID]) {
 			out = append(out, UserOption{ID: x.ID, Username: x.Username, Name: userDisplay(x)})
 		}
 	}

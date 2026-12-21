@@ -87,6 +87,7 @@ const entitlementLabels: Record<string, string> = {
   'db.dm8': '达梦 DM8 企业级支持',
   'ai.gateway': '小柚 AI 诊断与记忆',
   'sync.cloud': '多设备云端配置同步',
+  'team.projects': '项目进度与协作管理 / Project Progress & Collaboration',
   'team.approval': '团队发布审批流',
   'team.audit': '团队操作审计日志',
   'license.offline': '企业离线 License 授权'

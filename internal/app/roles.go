@@ -507,5 +507,5 @@ func (a *App) myAuthorization(w http.ResponseWriter, r *http.Request) {
 func (a *App) permissionVersion(r *http.Request, userID string, z *authz) string {
 	var own int64
 	_ = a.collab.db.QueryRowContext(r.Context(), `SELECT permission_version FROM account_lifecycle WHERE user_id = ?`, userID).Scan(&own)
-	return strconv.FormatInt(z.Epoch, 10) + "." + strconv.FormatInt(own, 10) + a.planProjectVersionSuffix(r.Context(), userID)
+	return strconv.FormatInt(z.Epoch, 10) + "." + strconv.FormatInt(own, 10) + a.planProjectVersionSuffix(z)
 }

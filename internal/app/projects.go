@@ -123,6 +123,9 @@ func projectCapabilities(z *authz, ref projectRef) map[string]bool {
 
 // approverEligible 判断候选人能否审批申请人的工作项：账号有效、不是申请人、具备审批能力且能访问该项目和工作项。
 func (a *App) approverEligible(ctx context.Context, q queryer, projectID, candidateID, applicantID, perm string) bool {
+	if _, tx := q.(*sql.Tx); !tx {
+		ctx = a.withCollabAccountSnapshot(ctx)
+	}
 	if candidateID == "" || candidateID == applicantID || !a.userActive(ctx, candidateID) {
 		return false
 	}
@@ -192,6 +195,7 @@ func (a *App) visibleWorkStats(ctx context.Context, z *authz, ref projectRef, g 
 }
 
 func (a *App) listProjects(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "project.view")
 	if !ok {
 		return
@@ -235,8 +239,8 @@ func (a *App) listProjects(w http.ResponseWriter, r *http.Request) {
 		}
 		p.VisibleWork, p.VisibleOpen, p.VisibleOverdue, _ = a.visibleWorkStats(r.Context(), z, ref, g, now)
 		p.Capabilities = projectCapabilities(z, ref)
-		p.OwnerName = a.displayName(p.OwnerID)
-		p.FallbackApproverName = a.displayName(p.FallbackApproverID)
+		p.OwnerName = a.collabDisplayName(r.Context(), p.OwnerID)
+		p.FallbackApproverName = a.collabDisplayName(r.Context(), p.FallbackApproverID)
 		out = append(out, p)
 	}
 	page, size := pageParams(r)
@@ -267,6 +271,7 @@ func (a *App) projectFor(r *http.Request, u User, id, perm string) (Project, pro
 }
 
 func (a *App) getProject(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "project.view")
 	if !ok {
 		return
@@ -279,8 +284,8 @@ func (a *App) getProject(w http.ResponseWriter, r *http.Request) {
 	g, _ := loadRelationGraph(r.Context(), a.collab.db)
 	p.VisibleWork, p.VisibleOpen, p.VisibleOverdue, _ = a.visibleWorkStats(r.Context(), z, ref, g, a.now())
 	p.Capabilities = projectCapabilities(z, ref)
-	p.OwnerName = a.displayName(p.OwnerID)
-	p.FallbackApproverName = a.displayName(p.FallbackApproverID)
+	p.OwnerName = a.collabDisplayName(r.Context(), p.OwnerID)
+	p.FallbackApproverName = a.collabDisplayName(r.Context(), p.FallbackApproverID)
 	resp := map[string]any{"project": p}
 	if approver, _ := a.resolveApprover(r.Context(), a.collab.db, p.ID, p.OwnerID); approver == "" {
 		resp["approvalWarning"] = "项目负责人的工作没有可用的独立审批人，请配置兜底审批人；在此之前负责人本人的改期与验收提交将被禁用"
@@ -295,6 +300,7 @@ func validDate(s string) bool {
 
 // createProject 在同一事务内创建项目及负责人、创建人成员关系，并校验双方都能访问新项目。
 func (a *App) createProject(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "project.create")
 	if !ok {
 		return
@@ -356,6 +362,9 @@ func (a *App) createProject(w http.ResponseWriter, r *http.Request) {
 	}
 	return
 valid:
+	if !a.checkProjectUsers(w, r, u, in.OwnerID, in.FallbackApproverID) {
+		return
+	}
 	if !a.userActive(r.Context(), in.OwnerID) {
 		fail(w, 400, "负责人不是有效账号")
 		return
@@ -379,7 +388,7 @@ valid:
 			return httpError(409, "项目编码已存在")
 		}
 		if _, e := tx.ExecContext(r.Context(), `INSERT INTO projects(id, code, name, description, owner_id, owner_name, fallback_approver_id, start_date, end_date, timezone, initial_bp, current_bp, status, acceptance_enabled, reminder_policy, created_at, updated_at, created_by, created_by_name)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, in.Code, in.Name, in.Description, in.OwnerID, a.displayName(in.OwnerID), nullString(in.FallbackApproverID), nullString(in.StartDate), in.EndDate, in.Timezone,
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, in.Code, in.Name, in.Description, in.OwnerID, a.collabDisplayName(r.Context(), in.OwnerID), nullString(in.FallbackApproverID), nullString(in.StartDate), in.EndDate, in.Timezone,
 			in.InitialBp, in.InitialBp, status, in.AcceptanceEnabled, string(policyJSON), ms(now), ms(now), u.ID, userDisplay(u)); e != nil {
 			return e
 		}
@@ -391,7 +400,7 @@ valid:
 			members = append(members, struct{ id, kind string }{in.FallbackApproverID, "observer"})
 		}
 		for _, m := range members {
-			if _, e := tx.ExecContext(r.Context(), `INSERT INTO project_members(project_id, user_id, member_kind, display_name, joined_at) VALUES(?,?,?,?,?)`, id, m.id, m.kind, a.displayName(m.id), ms(now)); e != nil {
+			if _, e := tx.ExecContext(r.Context(), `INSERT INTO project_members(project_id, user_id, member_kind, display_name, joined_at) VALUES(?,?,?,?,?)`, id, m.id, m.kind, a.collabDisplayName(r.Context(), m.id), ms(now)); e != nil {
 				return e
 			}
 		}
@@ -443,6 +452,7 @@ func ensureProjectWritable(p Project) error {
 
 // patchProject 白名单编辑；不接受直接修改当前进度、初始进度或编码。
 func (a *App) patchProject(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "project.edit")
 	if !ok {
 		return
@@ -503,6 +513,12 @@ func (a *App) patchProject(w http.ResponseWriter, r *http.Request) {
 		}
 		next.Status = *in.Status
 	}
+	if !a.checkProjectUsers(w, r, u, next.FallbackApproverID) {
+		return
+	}
+	if in.OwnerID != nil && !a.checkProjectUsers(w, r, u, *in.OwnerID) {
+		return
+	}
 	ownerChanged := in.OwnerID != nil && *in.OwnerID != p.OwnerID
 	if ownerChanged {
 		if !z.canProject("project.members.manage", ref) {
@@ -529,7 +545,7 @@ func (a *App) patchProject(w http.ResponseWriter, r *http.Request) {
 	affected := 0
 	err = a.collab.write(r.Context(), func(tx *sql.Tx) error {
 		res, e := tx.ExecContext(r.Context(), `UPDATE projects SET name = ?, description = ?, start_date = ?, end_date = ?, status = ?, acceptance_enabled = ?, fallback_approver_id = ?, owner_id = ?, owner_name = ?, reminder_policy = ?, updated_at = ?, version = version + 1
-			WHERE id = ? AND version = ?`, next.Name, next.Description, nullString(next.StartDate), next.EndDate, next.Status, next.AcceptanceEnabled, nullString(next.FallbackApproverID), next.OwnerID, a.displayName(next.OwnerID), string(policyJSON), ms(now), id, in.ExpectedVersion)
+			WHERE id = ? AND version = ?`, next.Name, next.Description, nullString(next.StartDate), next.EndDate, next.Status, next.AcceptanceEnabled, nullString(next.FallbackApproverID), next.OwnerID, a.collabDisplayName(r.Context(), next.OwnerID), string(policyJSON), ms(now), id, in.ExpectedVersion)
 		if e != nil {
 			return e
 		}
@@ -538,7 +554,7 @@ func (a *App) patchProject(w http.ResponseWriter, r *http.Request) {
 		}
 		if ownerChanged {
 			if _, e = tx.ExecContext(r.Context(), `INSERT INTO project_members(project_id, user_id, member_kind, display_name, joined_at) VALUES(?,?,?,?,?)
-				ON CONFLICT(project_id, user_id) DO UPDATE SET member_kind = 'owner', left_at = NULL`, id, next.OwnerID, "owner", a.displayName(next.OwnerID), ms(now)); e != nil {
+				ON CONFLICT(project_id, user_id) DO UPDATE SET member_kind = 'owner', left_at = NULL`, id, next.OwnerID, "owner", a.collabDisplayName(r.Context(), next.OwnerID), ms(now)); e != nil {
 				return e
 			}
 			if _, e = tx.ExecContext(r.Context(), `UPDATE project_members SET member_kind = 'developer' WHERE project_id = ? AND user_id = ? AND member_kind = 'owner'`, id, p.OwnerID); e != nil {
@@ -634,21 +650,22 @@ func (a *App) projectMembers(ctx context.Context, q queryer, projectID string, w
 	}
 	for i := range out {
 		m := &out[i]
-		if n := a.displayName(m.UserID); n != "已删除账号" {
+		if n := a.collabDisplayName(ctx, m.UserID); n != "已删除账号" {
 			m.Name = n
 		}
 		m.Active = a.userActive(ctx, m.UserID)
 		m.EffectiveManager = g.manager(projectID, m.UserID)
-		m.EffectiveName = a.displayName(m.EffectiveManager)
+		m.EffectiveName = a.collabDisplayName(ctx, m.EffectiveManager)
 		if withApprovers && m.LeftAt == nil {
 			m.Approver, _ = a.resolveApprover(ctx, q, projectID, m.UserID)
-			m.ApproverName = a.displayName(m.Approver)
+			m.ApproverName = a.collabDisplayName(ctx, m.Approver)
 		}
 	}
 	return out, nil
 }
 
 func (a *App) getProjectMembers(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "project.view")
 	if !ok {
 		return
@@ -668,6 +685,7 @@ func (a *App) getProjectMembers(w http.ResponseWriter, r *http.Request) {
 
 // saveProjectMembers 整体保存成员与项目内上级；退出成员前须先移交其未完成工作与待办审批。
 func (a *App) saveProjectMembers(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "project.members.manage")
 	if !ok {
 		return
@@ -691,6 +709,13 @@ func (a *App) saveProjectMembers(w http.ResponseWriter, r *http.Request) {
 	}
 	if p.ArchivedAt != nil {
 		fail(w, 409, "项目已归档，只读")
+		return
+	}
+	ids := []string{}
+	for _, m := range in.Members {
+		ids = append(ids, m.UserID, m.ManagerID)
+	}
+	if !a.checkProjectUsers(w, r, u, ids...) {
 		return
 	}
 	wanted := map[string]string{}
@@ -753,7 +778,7 @@ func (a *App) saveProjectMembers(w http.ResponseWriter, r *http.Request) {
 				(SELECT COUNT(*) FROM work_acceptances c JOIN work_items wi ON wi.id = c.work_id WHERE wi.project_id = ? AND c.approver_id = ? AND c.status = 'pending')`,
 				id, uid, uid, id, uid, id, uid).Scan(&n)
 			if n > 0 || uid == p.FallbackApproverID {
-				return httpError(409, "成员「"+a.displayName(uid)+"」仍有未完成工作、审批职责或为兜底审批人，请先移交")
+				return httpError(409, "成员「"+a.collabDisplayName(r.Context(), uid)+"」仍有未完成工作、审批职责或为兜底审批人，请先移交")
 			}
 			if _, e = tx.ExecContext(r.Context(), `UPDATE project_members SET left_at = ?, manager_id = NULL WHERE project_id = ? AND user_id = ?`, ms(now), id, uid); e != nil {
 				return e
@@ -769,7 +794,7 @@ func (a *App) saveProjectMembers(w http.ResponseWriter, r *http.Request) {
 			if _, e = tx.ExecContext(r.Context(), `INSERT INTO project_members(project_id, user_id, member_kind, manager_id, display_name, joined_at) VALUES(?,?,?,?,?,?)
 				ON CONFLICT(project_id, user_id) DO UPDATE SET member_kind = excluded.member_kind, manager_id = excluded.manager_id, display_name = excluded.display_name,
 				joined_at = CASE WHEN project_members.left_at IS NULL THEN project_members.joined_at ELSE excluded.joined_at END, left_at = NULL`,
-				id, uid, kind, nullString(managers[uid]), a.displayName(uid), ms(now)); e != nil {
+				id, uid, kind, nullString(managers[uid]), a.collabDisplayName(r.Context(), uid), ms(now)); e != nil {
 				return e
 			}
 		}
@@ -851,12 +876,13 @@ func (a *App) projectHandovers(ctx context.Context, q queryer, p Project) ([]Han
 			continue
 		}
 		suggested, _ := a.resolveApprover(ctx, q, p.ID, x.applicant)
-		out = append(out, HandoverItem{Kind: x.kind, ID: x.id, WorkID: x.workID, WorkNumber: workNumber(p.Code, x.number), Title: x.title, ApproverID: x.approver, ApproverName: a.displayName(x.approver), Reason: reason, Suggested: suggested, SuggestedName: a.displayName(suggested)})
+		out = append(out, HandoverItem{Kind: x.kind, ID: x.id, WorkID: x.workID, WorkNumber: workNumber(p.Code, x.number), Title: x.title, ApproverID: x.approver, ApproverName: a.collabDisplayName(ctx, x.approver), Reason: reason, Suggested: suggested, SuggestedName: a.collabDisplayName(ctx, suggested)})
 	}
 	return out, nil
 }
 
 func (a *App) getProjectHandovers(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "project.members.manage")
 	if !ok {
 		return
@@ -872,4 +898,47 @@ func (a *App) getProjectHandovers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, items)
+}
+
+// requestProjectUsers 云端普通账号只能选择当前请求工作区成员；超级管理员保留实例管理能力。
+func (a *App) requestProjectUsers(r *http.Request, u User) (map[string]bool, error) {
+	if !isCloudMode() {
+		return nil, nil
+	}
+	z, err := a.authzFor(r, u.ID)
+	if err != nil {
+		return nil, err
+	}
+	if z.Super {
+		return nil, nil
+	}
+	ws, _, err := a.resolveRequestWorkspace(r, u)
+	if err != nil {
+		return nil, err
+	}
+	allowed := map[string]bool{}
+	a.workspaces.mu.Lock()
+	defer a.workspaces.mu.Unlock()
+	for _, m := range a.workspaces.data.Members {
+		if m.WorkspaceID == ws.ID {
+			allowed[m.UserID] = true
+		}
+	}
+	return allowed, nil
+}
+
+// checkProjectUsers 在进入协作事务之前验证全部目标，错误不暴露目标账号是否存在。
+func (a *App) checkProjectUsers(w http.ResponseWriter, r *http.Request, u User, ids ...string) bool {
+	allowed, err := a.requestProjectUsers(r, u)
+	if err != nil {
+		failErr(w, err)
+		return false
+	}
+	for _, id := range ids {
+		if id != "" && allowed != nil && !allowed[id] {
+			fail(w, 403, "只能选择当前工作区成员")
+			return false
+		}
+	}
+	return true
 }

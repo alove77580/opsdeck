@@ -107,6 +107,7 @@ func pendingAcceptance(ctx context.Context, q queryer, workID string) (Acceptanc
 
 // requestDeadlineChange 当前负责人提交改期：新时间与原因必填，审批人由后端按快照确定。
 func (a *App) requestDeadlineChange(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "work.deadline.request")
 	if !ok {
 		return
@@ -165,7 +166,7 @@ func (a *App) requestDeadlineChange(w http.ResponseWriter, r *http.Request) {
 		exceeds := !end.IsZero() && target.After(end)
 		reqID := newID()
 		if _, e = tx.ExecContext(r.Context(), `INSERT INTO deadline_requests(id, work_id, kind, requester_id, requester_name, approver_id, approver_name, old_deadline_at, new_deadline_at, base_deadline_version, reason, impact, exceeds_project_end, status, created_at, updated_at)
-			VALUES(?,?, 'request', ?,?,?,?,?,?,?,?,?,?, 'pending', ?, ?)`, reqID, x.ID, u.ID, userDisplay(u), x.ApproverID, a.displayName(x.ApproverID), ms(x.DeadlineAt), ms(target), x.DeadlineVersion, reason, impact, exceeds, ms(now), ms(now)); e != nil {
+			VALUES(?,?, 'request', ?,?,?,?,?,?,?,?,?,?, 'pending', ?, ?)`, reqID, x.ID, u.ID, userDisplay(u), x.ApproverID, a.collabDisplayName(r.Context(), x.ApproverID), ms(x.DeadlineAt), ms(target), x.DeadlineVersion, reason, impact, exceeds, ms(now), ms(now)); e != nil {
 			if strings.Contains(e.Error(), "UNIQUE") {
 				return nil, httpError(409, "该工作项已有待审批的改期申请")
 			}
@@ -185,6 +186,7 @@ func (a *App) requestDeadlineChange(w http.ResponseWriter, r *http.Request) {
 
 // decideDeadline 审批改期：只能由指定审批人处理，重新校验权限、截止版本与目标时间；通过后事务内更新截止时间与提醒计划。
 func (a *App) decideDeadline(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "work.deadline.approve")
 	if !ok {
 		return
@@ -281,6 +283,7 @@ func (a *App) decideDeadline(w http.ResponseWriter, r *http.Request) {
 
 // withdrawDeadline 申请人在审批前撤回。
 func (a *App) withdrawDeadline(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "")
 	if !ok {
 		return
@@ -312,6 +315,7 @@ func (a *App) withdrawDeadline(w http.ResponseWriter, r *http.Request) {
 
 // transferApproval 显式移交改期或验收的审批人，记录原人、新人、原因并通知双方及申请人。
 func (a *App) transferApproval(w http.ResponseWriter, r *http.Request, kind string) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "")
 	if !ok {
 		return
@@ -354,14 +358,14 @@ func (a *App) transferApproval(w http.ResponseWriter, r *http.Request, kind stri
 		if in.ApproverID == oldApprover || !a.approverEligible(r.Context(), tx, p.ID, in.ApproverID, applicant, perm) {
 			return httpError(400, "新审批人无效：必须为有效账号、具备审批权限、可访问该工作项且不是申请人")
 		}
-		if _, e = tx.ExecContext(r.Context(), `UPDATE `+table+` SET approver_id = ?, approver_name = ?, updated_at = ?, version = version + 1 WHERE id = ?`, in.ApproverID, a.displayName(in.ApproverID), ms(now), id); e != nil {
+		if _, e = tx.ExecContext(r.Context(), `UPDATE `+table+` SET approver_id = ?, approver_name = ?, updated_at = ?, version = version + 1 WHERE id = ?`, in.ApproverID, a.collabDisplayName(r.Context(), in.ApproverID), ms(now), id); e != nil {
 			return e
 		}
 		if e = writeAudit(r.Context(), tx, now, auditEntry{ActorID: u.ID, ActorName: userDisplay(u), Action: kind + ".transfer", ResourceKind: table, ResourceID: id, ProjectID: p.ID, Before: oldApprover, After: in.ApproverID, Reason: reason, RequestID: requestID(r)}); e != nil {
 			return e
 		}
 		return a.emitEvent(r.Context(), tx, now, notifyEvent{Key: kind + ".transferred:" + id + ":" + in.ApproverID, Kind: "approval.transferred", ProjectID: p.ID, WorkID: x.ID,
-			Title: "审批已移交：" + x.Key, Summary: fmt.Sprintf("%s 的%s审批由 %s 移交给 %s，原因：%s", x.Title, map[string]string{"deadline": "改期", "acceptance": "验收"}[kind], a.displayName(oldApprover), a.displayName(in.ApproverID), reason),
+			Title: "审批已移交：" + x.Key, Summary: fmt.Sprintf("%s 的%s审批由 %s 移交给 %s，原因：%s", x.Title, map[string]string{"deadline": "改期", "acceptance": "验收"}[kind], a.collabDisplayName(r.Context(), oldApprover), a.collabDisplayName(r.Context(), in.ApproverID), reason),
 			Recipients: []string{oldApprover, in.ApproverID, applicant}})
 	})
 	if err != nil {
@@ -372,9 +376,11 @@ func (a *App) transferApproval(w http.ResponseWriter, r *http.Request, kind stri
 }
 
 func (a *App) transferDeadline(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	a.transferApproval(w, r, "deadline")
 }
 func (a *App) transferAcceptance(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	a.transferApproval(w, r, "acceptance")
 }
 
@@ -393,6 +399,7 @@ func (a *App) requireTransferRight(r *http.Request, tx *sql.Tx, u User, p Projec
 
 // transferWorkApprover 移交工作项审批人快照，用于审批人失效或汇报关系调整后的历史待办。
 func (a *App) transferWorkApprover(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "")
 	if !ok {
 		return
@@ -423,14 +430,14 @@ func (a *App) transferWorkApprover(w http.ResponseWriter, r *http.Request) {
 		if in.ApproverID == x.ApproverID || (!a.approverEligible(r.Context(), tx, p.ID, in.ApproverID, x.AssigneeID, "work.deadline.approve") && !a.approverEligible(r.Context(), tx, p.ID, in.ApproverID, x.AssigneeID, "work.accept")) {
 			return httpError(400, "新审批人无效：必须为有效账号、具备审批权限、可访问该工作项且不是负责人本人")
 		}
-		if e = bumpWork(r, tx, x.ID, x.Version, now, `approver_id = ?, approver_name = ?`, in.ApproverID, a.displayName(in.ApproverID)); e != nil {
+		if e = bumpWork(r, tx, x.ID, x.Version, now, `approver_id = ?, approver_name = ?`, in.ApproverID, a.collabDisplayName(r.Context(), in.ApproverID)); e != nil {
 			return e
 		}
 		if e = writeAudit(r.Context(), tx, now, auditEntry{ActorID: u.ID, ActorName: userDisplay(u), Action: "work.approver.transfer", ResourceKind: "work", ResourceID: x.ID, ProjectID: p.ID, Before: x.ApproverID, After: in.ApproverID, Reason: reason, RequestID: requestID(r)}); e != nil {
 			return e
 		}
 		return a.emitEvent(r.Context(), tx, now, notifyEvent{Key: fmt.Sprintf("work.approver:%s:%d", x.ID, x.Version), Kind: "approval.transferred", ProjectID: p.ID, WorkID: x.ID,
-			Title: "工作项审批人已移交：" + x.Key, Summary: fmt.Sprintf("%s 的审批人由 %s 改为 %s，原因：%s", x.Title, a.displayName(x.ApproverID), a.displayName(in.ApproverID), reason),
+			Title: "工作项审批人已移交：" + x.Key, Summary: fmt.Sprintf("%s 的审批人由 %s 改为 %s，原因：%s", x.Title, a.collabDisplayName(r.Context(), x.ApproverID), a.collabDisplayName(r.Context(), in.ApproverID), reason),
 			Recipients: []string{x.ApproverID, in.ApproverID, x.AssigneeID}})
 	})
 	if err != nil {
@@ -442,6 +449,7 @@ func (a *App) transferWorkApprover(w http.ResponseWriter, r *http.Request) {
 
 // overrideDeadline 管理员例外改期：原因必填并再次确认，使原待审批申请失效、重建提醒计划。
 func (a *App) overrideDeadline(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "work.deadline.override")
 	if !ok {
 		return
@@ -515,6 +523,7 @@ func (a *App) overrideDeadline(w http.ResponseWriter, r *http.Request) {
 
 // decideAcceptance 验收通过或退回：通过时重新检查权限、版本与进度额度才写正式贡献；额度不足保持待验收。
 func (a *App) decideAcceptance(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "work.accept")
 	if !ok {
 		return
@@ -605,6 +614,7 @@ func (a *App) decideAcceptance(w http.ResponseWriter, r *http.Request) {
 
 // withdrawAcceptance 提交人撤回验收，工作项回到进行中。
 func (a *App) withdrawAcceptance(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "work.complete")
 	if !ok {
 		return
@@ -647,6 +657,7 @@ func (a *App) withdrawAcceptance(w http.ResponseWriter, r *http.Request) {
 
 // listApprovals 审批中心：待我审批、我发起的、我已处理，按类型分类。
 func (a *App) listApprovals(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "work.view")
 	if !ok {
 		return
@@ -726,6 +737,7 @@ type TimelineEntry struct {
 
 // workTimeline 聚合授权范围内的操作、评论、审批与进度历史。
 func (a *App) workTimeline(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "work.view")
 	if !ok {
 		return
@@ -785,6 +797,7 @@ func (a *App) workTimeline(w http.ResponseWriter, r *http.Request) {
 
 // deadlineHistory 返回截止时间变更历史（申请、例外改期及结果）。
 func (a *App) deadlineHistory(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "work.view")
 	if !ok {
 		return

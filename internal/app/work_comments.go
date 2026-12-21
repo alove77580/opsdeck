@@ -31,6 +31,7 @@ type WorkComment struct {
 }
 
 func (a *App) listComments(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "work.view")
 	if !ok {
 		return
@@ -62,6 +63,7 @@ func (a *App) listComments(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) createComment(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "work.comment")
 	if !ok {
 		return
@@ -161,6 +163,7 @@ func sniffAttachment(ext string, head []byte, path string, size int64) (string, 
 
 // uploadAttachment 先以“待确认”写入记录与随机存储名，文件校验通过后再置为有效；失败不留下可访问文件。
 func (a *App) uploadAttachment(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "work.attachment")
 	if !ok {
 		return
@@ -284,6 +287,7 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 func (b *limitedBuffer) Bytes() []byte { return b.buf.Bytes() }
 
 func (a *App) listAttachments(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "work.view")
 	if !ok {
 		return
@@ -327,6 +331,7 @@ func (a *App) attachmentFor(r *http.Request, u User, perm string) (WorkAttachmen
 
 // downloadAttachment 鉴权下载，强制作为附件并禁止内容嗅探与脚本执行。
 func (a *App) downloadAttachment(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "work.view")
 	if !ok {
 		return
@@ -351,6 +356,7 @@ func (a *App) downloadAttachment(w http.ResponseWriter, r *http.Request) {
 
 // previewAttachment 复用附件可见范围，以 JSON 返回 Markdown 文本，避免浏览器直接执行文档中的 HTML。
 func (a *App) previewAttachment(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "work.view")
 	if !ok {
 		return
@@ -390,6 +396,7 @@ func (a *App) previewAttachment(w http.ResponseWriter, r *http.Request) {
 
 // removeAttachment 逻辑移除：上传者本人或具备附件权限者，保留审计。
 func (a *App) removeAttachment(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "work.attachment")
 	if !ok {
 		return

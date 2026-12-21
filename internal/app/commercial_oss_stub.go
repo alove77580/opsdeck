@@ -283,6 +283,8 @@ func (a *App) verifyCaptcha(r *http.Request, captchaID, captchaCode, turnstileTo
 
 func (a *App) attachPlanProjectGrant(ctx context.Context, q queryer, z *authz) {}
 
-func (a *App) planProjectVersionSuffix(ctx context.Context, userID string) string {
+func (a *App) planProjectsLocked(u User, now time.Time) bool { return false }
+
+func (a *App) planProjectVersionSuffix(z *authz) string {
 	return ""
 }

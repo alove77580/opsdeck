@@ -140,6 +140,7 @@ type ReportingRelation struct {
 }
 
 func (a *App) listReportingRelations(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	if _, ok := a.require(w, r, "system.relations.view"); !ok {
 		return
 	}
@@ -150,7 +151,7 @@ func (a *App) listReportingRelations(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []ReportingRelation{}
 	for u, m := range g.global {
-		out = append(out, ReportingRelation{UserID: u, UserName: a.displayName(u), ManagerID: m, ManagerName: a.displayName(m)})
+		out = append(out, ReportingRelation{UserID: u, UserName: a.collabDisplayName(r.Context(), u), ManagerID: m, ManagerName: a.collabDisplayName(r.Context(), m)})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].UserName < out[j].UserName })
 	writeJSON(w, 200, out)
@@ -158,6 +159,7 @@ func (a *App) listReportingRelations(w http.ResponseWriter, r *http.Request) {
 
 // saveReportingRelation 设置或清除用户的全局直属上级；调整只影响新工作项，并提示失去审批资格的候选。
 func (a *App) saveReportingRelation(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	actor, ok := a.require(w, r, "system.relations.manage")
 	if !ok {
 		return
@@ -234,6 +236,10 @@ func (a *App) saveReportingRelation(w http.ResponseWriter, r *http.Request) {
 
 // userActive 判断账号为有效状态且仍存在于旧用户存储。
 func (a *App) userActive(ctx context.Context, userID string) bool {
+	if s, ok := ctx.Value(collabAccountSnapshotKey{}).(collabAccountSnapshot); ok {
+		_, exists := s.Names[userID]
+		return exists && userID != "" && a.accountState(ctx, userID) == "active"
+	}
 	return userID != "" && a.accountState(ctx, userID) == "active" && a.userExists(userID)
 }
 

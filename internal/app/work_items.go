@@ -162,11 +162,11 @@ func (a *App) workFor(r *http.Request, u User, id, perm string) (WorkItem, workR
 func (a *App) enrichWork(ctx context.Context, q queryer, x *WorkItem, z *authz, ref workRef) {
 	collabs, _ := workCollaborators(ctx, q, x.ID)
 	for _, c := range collabs {
-		x.Collaborators = append(x.Collaborators, UserOption{ID: c, Name: a.displayName(c)})
+		x.Collaborators = append(x.Collaborators, UserOption{ID: c, Name: a.collabDisplayName(ctx, c)})
 	}
-	x.AssigneeName = a.displayName(x.AssigneeID)
+	x.AssigneeName = a.collabDisplayName(ctx, x.AssigneeID)
 	if x.ApproverID != "" {
-		x.ApproverName = a.displayName(x.ApproverID)
+		x.ApproverName = a.collabDisplayName(ctx, x.ApproverID)
 	}
 	if x.Status == "done" {
 		var bp int
@@ -230,6 +230,7 @@ func validReason(s string, required bool) (string, error) {
 
 // listWorkItems 分页查询项目工作项，按当前账号可见范围过滤后再计数。
 func (a *App) listWorkItems(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "work.view")
 	if !ok {
 		return
@@ -301,9 +302,9 @@ func (a *App) listWorkItems(w http.ResponseWriter, r *http.Request) {
 		if !z.canWork("work.view", ref) {
 			continue
 		}
-		x.AssigneeName = a.displayName(x.AssigneeID)
+		x.AssigneeName = a.collabDisplayName(r.Context(), x.AssigneeID)
 		for _, c := range collabs {
-			x.Collaborators = append(x.Collaborators, UserOption{ID: c, Name: a.displayName(c)})
+			x.Collaborators = append(x.Collaborators, UserOption{ID: c, Name: a.collabDisplayName(r.Context(), c)})
 		}
 		visible = append(visible, x)
 	}
@@ -323,6 +324,7 @@ func (a *App) listWorkItems(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) getWorkItem(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "work.view")
 	if !ok {
 		return
@@ -338,6 +340,7 @@ func (a *App) getWorkItem(w http.ResponseWriter, r *http.Request) {
 
 // createWorkItem 在项目事务内分配编号、解析审批人快照、生成提醒并通知负责人。
 func (a *App) createWorkItem(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "work.create")
 	if !ok {
 		return
@@ -435,7 +438,7 @@ func (a *App) createWorkItem(w http.ResponseWriter, r *http.Request) {
 		}
 		id := newID()
 		if _, e = tx.ExecContext(r.Context(), `INSERT INTO work_items(id, project_id, number, title, description, type_id, priority, assignee_id, assignee_name, approver_id, approver_name, deadline_at, deadline_version, status, acceptance_enabled, created_at, updated_at, created_by, created_by_name, work_project_name)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,1,'todo',?,?,?,?,?,?)`, id, p.ID, number, in.Title, in.Description, in.TypeID, in.Priority, in.AssigneeID, a.displayName(in.AssigneeID), nullString(approver), a.displayName(approver),
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,1,'todo',?,?,?,?,?,?)`, id, p.ID, number, in.Title, in.Description, in.TypeID, in.Priority, in.AssigneeID, a.collabDisplayName(r.Context(), in.AssigneeID), nullString(approver), a.collabDisplayName(r.Context(), approver),
 			ms(deadline), acceptance, ms(now), ms(now), u.ID, userDisplay(u), in.WorkProjectName); e != nil {
 			return e
 		}
@@ -544,6 +547,7 @@ func bumpWork(r *http.Request, tx *sql.Tx, id string, version int64, now time.Ti
 
 // patchWorkItem 普通编辑白名单：手填项目名称、标题、描述、类型、优先级。截止时间、所属项目、审批人、贡献等受控字段不在白名单内，提交即被拒绝。
 func (a *App) patchWorkItem(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "work.edit")
 	if !ok {
 		return
@@ -604,6 +608,7 @@ func (a *App) patchWorkItem(w http.ResponseWriter, r *http.Request) {
 
 // mutateWork 执行通用工作项写事务并返回最新详情。
 func (a *App) mutateWork(w http.ResponseWriter, r *http.Request, u User, perm string, expectedVersion int64, fn func(tx *sql.Tx, x WorkItem, p Project, now time.Time) error) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	id := r.PathValue("id")
 	now := a.now()
 	err := a.collab.write(r.Context(), func(tx *sql.Tx) error {
@@ -622,6 +627,7 @@ func (a *App) mutateWork(w http.ResponseWriter, r *http.Request, u User, perm st
 }
 
 func (a *App) respondWork(w http.ResponseWriter, r *http.Request, u User, id string) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	x, ref, z, err := a.workFor(r, u, id, "")
 	if err != nil {
 		// 操作后失去可见范围（例如转交给他人）时返回最小结果，不暴露详情。
@@ -634,6 +640,7 @@ func (a *App) respondWork(w http.ResponseWriter, r *http.Request, u User, id str
 
 // setCollaborators 维护协作人，协作人必须是项目有效成员。
 func (a *App) setCollaborators(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "work.edit")
 	if !ok {
 		return
@@ -672,6 +679,7 @@ func (a *App) setCollaborators(w http.ResponseWriter, r *http.Request) {
 
 // assignWork 转交负责人：失效待处理改期申请、重新解析审批人快照、通知新旧负责人。
 func (a *App) assignWork(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "work.assign")
 	if !ok {
 		return
@@ -724,7 +732,7 @@ func (a *App) assignWork(w http.ResponseWriter, r *http.Request) {
 		if _, e = tx.ExecContext(r.Context(), `DELETE FROM work_collaborators WHERE work_id = ? AND user_id = ?`, x.ID, in.AssigneeID); e != nil {
 			return e
 		}
-		if e = bumpWork(r, tx, x.ID, x.Version, now, `assignee_id = ?, assignee_name = ?, approver_id = ?, approver_name = ?`, in.AssigneeID, a.displayName(in.AssigneeID), nullString(approver), a.displayName(approver)); e != nil {
+		if e = bumpWork(r, tx, x.ID, x.Version, now, `assignee_id = ?, assignee_name = ?, approver_id = ?, approver_name = ?`, in.AssigneeID, a.collabDisplayName(r.Context(), in.AssigneeID), nullString(approver), a.collabDisplayName(r.Context(), approver)); e != nil {
 			return e
 		}
 		if e = writeAudit(r.Context(), tx, now, auditEntry{ActorID: u.ID, ActorName: userDisplay(u), Action: "work.assign", ResourceKind: "work", ResourceID: x.ID, ProjectID: x.ProjectID,
@@ -736,7 +744,7 @@ func (a *App) assignWork(w http.ResponseWriter, r *http.Request) {
 			return e
 		}
 		if x.AssigneeID != u.ID {
-			return a.emitEvent(r.Context(), tx, now, notifyEvent{Key: "work.transferred:" + x.ID + ":" + x.AssigneeID + ":" + fmt.Sprint(x.Version), Kind: "work.transferred", ProjectID: x.ProjectID, WorkID: x.ID, Title: "您的工作已转交他人：" + x.Key, Summary: x.Title + " 已转交给 " + a.displayName(in.AssigneeID), Recipients: []string{x.AssigneeID}})
+			return a.emitEvent(r.Context(), tx, now, notifyEvent{Key: "work.transferred:" + x.ID + ":" + x.AssigneeID + ":" + fmt.Sprint(x.Version), Kind: "work.transferred", ProjectID: x.ProjectID, WorkID: x.ID, Title: "您的工作已转交他人：" + x.Key, Summary: x.Title + " 已转交给 " + a.collabDisplayName(r.Context(), in.AssigneeID), Recipients: []string{x.AssigneeID}})
 		}
 		return nil
 	})
@@ -744,6 +752,7 @@ func (a *App) assignWork(w http.ResponseWriter, r *http.Request) {
 
 // transitionWork 普通流转：开始、阻塞、恢复。完成、取消、重开、改期均使用专用接口。
 func (a *App) transitionWork(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "work.transition")
 	if !ok {
 		return
@@ -786,6 +795,7 @@ func (a *App) transitionWork(w http.ResponseWriter, r *http.Request) {
 
 // completeWork 提交完成：贡献值必填且没有默认值；直接完成模式在同一事务写状态、流水、审计与通知，验收模式只保存拟贡献。
 func (a *App) completeWork(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "work.complete")
 	if !ok {
 		return
@@ -851,7 +861,7 @@ func (a *App) completeWork(w http.ResponseWriter, r *http.Request) {
 				return nil, httpError(409, "当前没有可用的独立验收人，请联系项目负责人移交审批人后再提交")
 			}
 			if _, e = tx.ExecContext(r.Context(), `INSERT INTO work_acceptances(id, work_id, cycle, submitter_id, submitter_name, approver_id, approver_name, proposed_bp, note, status, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,'pending',?,?)`,
-				newID(), x.ID, cycle, u.ID, userDisplay(u), x.ApproverID, a.displayName(x.ApproverID), bp, reason, ms(now), ms(now)); e != nil {
+				newID(), x.ID, cycle, u.ID, userDisplay(u), x.ApproverID, a.collabDisplayName(r.Context(), x.ApproverID), bp, reason, ms(now), ms(now)); e != nil {
 				if strings.Contains(e.Error(), "UNIQUE") {
 					return nil, httpError(409, "已有待验收的提交")
 				}
@@ -905,6 +915,7 @@ func (a *App) finishCompletionTx(r *http.Request, tx *sql.Tx, now time.Time, x W
 
 // reopenWork 重新打开已完成工作项：同一事务冲回该批次贡献并恢复进行中。
 func (a *App) reopenWork(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "work.reopen")
 	if !ok {
 		return
@@ -959,6 +970,7 @@ func (a *App) reopenWork(w http.ResponseWriter, r *http.Request) {
 
 // cancelWork 取消工作项：原因必填；已完成的先冲回贡献，待处理改期申请失效、提醒停止。
 func (a *App) cancelWork(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "work.cancel")
 	if !ok {
 		return
@@ -1022,6 +1034,7 @@ func (a *App) cancelWork(w http.ResponseWriter, r *http.Request) {
 
 // restoreWork 从已取消恢复为待开始，不恢复旧贡献。
 func (a *App) restoreWork(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "work.cancel")
 	if !ok {
 		return
@@ -1055,6 +1068,7 @@ func (a *App) restoreWork(w http.ResponseWriter, r *http.Request) {
 
 // copyWorkItem 复制工作项：生成新编号与待开始状态，不复制贡献、审批与历史。
 func (a *App) copyWorkItem(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "work.create")
 	if !ok {
 		return
@@ -1111,6 +1125,7 @@ type WorkType struct {
 }
 
 func (a *App) listWorkTypes(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	if _, ok := a.require(w, r, "work.view"); !ok {
 		return
 	}
@@ -1131,6 +1146,7 @@ func (a *App) listWorkTypes(w http.ResponseWriter, r *http.Request) {
 
 // saveWorkType 新增或维护类型；已有工作项保留类型历史，停用只影响新建选用。
 func (a *App) saveWorkType(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(a.withCollabAccountSnapshot(r.Context()))
 	u, ok := a.require(w, r, "work.types.manage")
 	if !ok {
 		return
