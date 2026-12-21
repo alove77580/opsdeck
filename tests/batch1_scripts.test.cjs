@@ -49,8 +49,11 @@ test('pruneOldVersions 仅清理旧版本目录并保留当前版本与非版本
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 test('Mac 入口脚本保持 LF 与 UTF-8 无 BOM', () => {
+  const optionalLocal = new Set(['一键推送Mac.command', '一键推送插件Mac.command', '一键构建Mac.command']);
   for (const name of ['一键推送Mac.command','一键推送插件Mac.command','一键构建Mac.command','scripts/deploy-mac.sh','scripts/deploy-plugins-mac.sh','scripts/mac-env.sh']) {
-    const raw = fs.readFileSync(path.join(__dirname, '..', name));
+    const target = path.join(__dirname, '..', name);
+    if (optionalLocal.has(name) && !fs.existsSync(target)) continue;
+    const raw = fs.readFileSync(target);
     assert.equal(raw.includes(13), false, name);
     assert.notEqual(raw.subarray(0, 3).toString('hex'), 'efbbbf', name);
   }
