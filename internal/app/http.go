@@ -294,6 +294,7 @@ func (a *App) newHandler() http.Handler {
 	m.HandleFunc("GET /api/admin/commercial/distribution", a.adminDistributionHTTP)
 	m.HandleFunc("POST /api/admin/commercial/distribution", a.adminDistributionHTTP)
 	m.HandleFunc("POST /api/admin/commercial/distribution/refresh", a.adminDistributionRefreshHTTP)
+	m.HandleFunc("GET /api/public/changelog", a.publicChangelogHTTP)
 	m.HandleFunc("GET /api/public/community", a.publicCommunityHTTP)
 	m.HandleFunc("GET /api/admin/commercial/community", a.adminCommunityGetHTTP)
 	m.HandleFunc("POST /api/admin/commercial/community", a.adminCommunitySaveHTTP)
