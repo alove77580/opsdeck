@@ -1332,10 +1332,12 @@ useSerialPoll(pollSession, () => document.hidden ? 15000 : tasks.value.some(task
 .notif-page-tabs{display:inline-flex;gap:4px;padding:4px;margin-bottom:14px;border-radius:var(--radius-lg);border:1px solid var(--border);background:var(--surface-2)}
 .notif-page-tabs button{padding:6px 14px;border-radius:var(--radius);font-size:13px;color:var(--text-2);font-weight:500}
 .notif-page-tabs button.active{background:var(--surface);color:var(--text-1);box-shadow:0 1px 4px rgb(15 23 42 / .08)}
-.cmdp-trigger-btn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 9px;border-radius:8px;border:1px solid var(--border);background:var(--surface-2);color:var(--text-2);font-size:12px;cursor:pointer;transition:border-color .16s ease,color .16s ease,background-color .16s ease}
+.cmdp-trigger-btn{display:inline-flex;align-items:center;gap:6px;flex-shrink:0;white-space:nowrap;height:28px;padding:0 9px;border-radius:8px;border:1px solid var(--border);background:var(--surface-2);color:var(--text-2);font-size:12px;line-height:1;cursor:pointer;transition:border-color .16s ease,color .16s ease,background-color .16s ease}
 .cmdp-trigger-btn:hover{border-color:var(--accent);color:var(--text-1);background:var(--surface)}
-.cmdp-trigger-btn kbd{font-family:inherit;font-size:10.5px;padding:1px 5px;border-radius:5px;border:1px solid var(--border);background:var(--surface);color:var(--text-3)}
-@media(max-width:900px){.cmdp-trigger-btn span,.cmdp-trigger-btn kbd{display:none}}
+.cmdp-trigger-btn span{white-space:nowrap}
+.cmdp-trigger-btn kbd{flex-shrink:0;white-space:nowrap;font-family:inherit;font-size:10.5px;padding:1px 5px;border-radius:5px;border:1px solid var(--border);background:var(--surface);color:var(--text-3)}
+@media(max-width:1620px){.cmdp-trigger-btn kbd{display:none}}
+@media(max-width:1460px){.cmdp-trigger-btn{padding:0 7px;width:28px;justify-content:center}.cmdp-trigger-btn span{display:none}}
 .ai-insight-button:hover{background:var(--surface-2);color:var(--accent)}
 .env-badge-group{display:inline-flex;gap:6px;margin-left:8px;vertical-align:middle;flex-wrap:wrap}
 .site-badges{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
