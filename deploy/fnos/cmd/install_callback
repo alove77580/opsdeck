@@ -1,0 +1,39 @@
+#!/bin/sh
+# 作者：赵孔斌；创建日期：2026-12-21。
+# 安装完成回调：写入向导监听端口与一次性管理员引导密码。
+set -eu
+
+PKG_VAR="${TRIM_PKGVAR:-}"
+LOG_OUT="${TRIM_TEMP_LOGFILE:-/dev/null}"
+DATA_DIR="${PKG_VAR}/data"
+PORT_FILE="${PKG_VAR}/port"
+BOOTSTRAP_PW_FILE="${DATA_DIR}/bootstrap-password"
+
+mkdir -p "$DATA_DIR"
+
+PORT="${wizard_port:-18092}"
+PORT="$(printf '%s' "$PORT" | tr -d '[:space:]')"
+case "$PORT" in
+    ''|*[!0-9]*)
+        echo "监听端口无效，请输入 1024-65535 之间的数字" >> "$LOG_OUT"
+        exit 1
+        ;;
+esac
+if [ "$PORT" -lt 1024 ] || [ "$PORT" -gt 65535 ]; then
+    echo "监听端口超出范围，请输入 1024-65535 之间的数字" >> "$LOG_OUT"
+    exit 1
+fi
+printf '%s\n' "$PORT" > "$PORT_FILE"
+
+# 仅在首次安装且向导填写了密码时写入一次性引导密码文件，启动成功后由程序自动删除。
+if [ -n "${wizard_admin_password:-}" ] && [ ! -f "${DATA_DIR}/autoship.db" ]; then
+    if [ "${#wizard_admin_password}" -lt 12 ]; then
+        echo "管理员初始密码长度至少为 12 位" >> "$LOG_OUT"
+        exit 1
+    fi
+    umask 077
+    printf '%s' "$wizard_admin_password" > "$BOOTSTRAP_PW_FILE"
+    chmod 600 "$BOOTSTRAP_PW_FILE" 2>/dev/null || true
+fi
+
+exit 0

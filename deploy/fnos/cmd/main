@@ -1,0 +1,179 @@
+#!/bin/sh
+# 作者：赵孔斌；创建日期：2026-12-21。
+# 飞牛 fnOS 应用生命周期主控脚本（start / stop / status）。
+set -eu
+
+PKG_VAR="${TRIM_PKGVAR:-}"
+APP_DEST="${TRIM_APPDEST:-}"
+LOG_OUT="${TRIM_TEMP_LOGFILE:-/dev/null}"
+
+if [ -z "$PKG_VAR" ] || [ -z "$APP_DEST" ]; then
+    echo "缺少 TRIM_PKGVAR 或 TRIM_APPDEST 环境变量" >> "$LOG_OUT"
+    exit 1
+fi
+
+BIN_PATH="${APP_DEST}/autoship"
+WEB_DIR="${APP_DEST}/web"
+DATA_DIR="${PKG_VAR}/data"
+PORT_FILE="${PKG_VAR}/port"
+PID_FILE="${PKG_VAR}/opsdeck.pid"
+APP_LOG="${PKG_VAR}/opsdeck.log"
+BOOTSTRAP_PW_FILE="${DATA_DIR}/bootstrap-password"
+DEFAULT_PORT="18092"
+
+log_err() {
+    printf '%s\n' "$1" >> "$LOG_OUT"
+    printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "$APP_LOG" 2>/dev/null || true
+}
+
+read_port() {
+    port="$DEFAULT_PORT"
+    if [ -f "$PORT_FILE" ]; then
+        raw="$(tr -d '[:space:]' < "$PORT_FILE" 2>/dev/null || true)"
+        case "$raw" in
+            ''|*[!0-9]*) ;;
+            *)
+                if [ "$raw" -ge 1024 ] && [ "$raw" -le 65535 ]; then
+                    port="$raw"
+                fi
+                ;;
+        esac
+    fi
+    printf '%s' "$port"
+}
+
+is_running() {
+    if [ ! -f "$PID_FILE" ]; then
+        return 1
+    fi
+    pid="$(tr -d '[:space:]' < "$PID_FILE" 2>/dev/null || true)"
+    case "$pid" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    if ! kill -0 "$pid" 2>/dev/null; then
+        return 1
+    fi
+    # 校验进程可执行文件或命令行，避免 PID 复用误判。
+    if [ -r "/proc/${pid}/cmdline" ]; then
+        if tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null | grep -Fq "autoship"; then
+            return 0
+        fi
+        return 1
+    fi
+    return 0
+}
+
+check_health() {
+    url="http://127.0.0.1:${1}/healthz"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsS --max-time 2 "$url" >/dev/null 2>&1
+        return $?
+    fi
+    if command -v wget >/dev/null 2>&1; then
+        wget -q -T 2 -O /dev/null "$url" >/dev/null 2>&1
+        return $?
+    fi
+    return 0
+}
+
+start_app() {
+    mkdir -p "$DATA_DIR" "$PKG_VAR"
+    if is_running; then
+        exit 0
+    fi
+    rm -f "$PID_FILE"
+
+    if [ ! -x "$BIN_PATH" ]; then
+        log_err "未找到可执行程序：${BIN_PATH}"
+        exit 1
+    fi
+    if [ ! -f "${WEB_DIR}/index.html" ]; then
+        log_err "前端页面目录不完整：${WEB_DIR}"
+        exit 1
+    fi
+
+    PORT="$(read_port)"
+    export TZ="${TZ:-Asia/Shanghai}"
+    export AUTOSHIP_DATA_DIR="$DATA_DIR"
+    export AUTOSHIP_WEB_DIR="$WEB_DIR"
+    export AUTOSHIP_LISTEN="0.0.0.0:${PORT}"
+
+    # 统一通过飞牛应用中心升级，显式禁用 Docker 自更新与桌面免密模式。
+    unset AUTOSHIP_UPDATE_MANAGED AUTOSHIP_UPDATE_ROOT AUTOSHIP_PRIVATE_UPDATES
+    unset AUTOSHIP_LOCAL_TOKEN AUTOSHIP_EXIT_ON_STDIN_EOF
+
+    if [ -f "$BOOTSTRAP_PW_FILE" ] && [ -s "$BOOTSTRAP_PW_FILE" ]; then
+        export AUTOSHIP_ADMIN_PASSWORD_FILE="$BOOTSTRAP_PW_FILE"
+    else
+        unset AUTOSHIP_ADMIN_PASSWORD_FILE
+    fi
+
+    nohup "$BIN_PATH" >> "$APP_LOG" 2>&1 < /dev/null &
+    pid=$!
+    printf '%s\n' "$pid" > "$PID_FILE"
+
+    # 最长等待 30 秒完成健康检查探测。
+    i=0
+    while [ "$i" -lt 30 ]; do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            rm -f "$PID_FILE"
+            log_err "OpsDeck 启动失败，请查看运行日志：${APP_LOG}"
+            exit 1
+        fi
+        if check_health "$PORT"; then
+            exit 0
+        fi
+        i=$((i + 1))
+        sleep 1
+    done
+
+    # 若进程仍存活但探活工具异常，避免误报失败；否则视为超时退出。
+    if kill -0 "$pid" 2>/dev/null; then
+        exit 0
+    fi
+    rm -f "$PID_FILE"
+    log_err "OpsDeck 健康检查超时，请检查端口 ${PORT} 是否被占用或查看日志：${APP_LOG}"
+    exit 1
+}
+
+stop_app() {
+    if ! is_running; then
+        rm -f "$PID_FILE"
+        exit 0
+    fi
+    pid="$(tr -d '[:space:]' < "$PID_FILE" 2>/dev/null || true)"
+    kill -TERM "$pid" 2>/dev/null || true
+
+    # 等待优雅停机以完整落盘 SQLite。
+    i=0
+    while [ "$i" -lt 25 ]; do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            rm -f "$PID_FILE"
+            exit 0
+        fi
+        i=$((i + 1))
+        sleep 1
+    done
+
+    kill -KILL "$pid" 2>/dev/null || true
+    rm -f "$PID_FILE"
+    exit 0
+}
+
+status_app() {
+    if is_running; then
+        exit 0
+    fi
+    # 飞牛规范：未运行必须返回 3。
+    exit 3
+}
+
+case "${1:-}" in
+    start) start_app ;;
+    stop) stop_app ;;
+    status) status_app ;;
+    *)
+        log_err "不支持的指令：${1:-}"
+        exit 1
+        ;;
+esac

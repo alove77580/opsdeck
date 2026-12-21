@@ -1,0 +1,13 @@
+{
+  ".url": {
+    "opsdeck.main": {
+      "title": "OpsDeck 云舵",
+      "icon": "images/icon_{0}.png",
+      "type": "url",
+      "protocol": "http",
+      "port": "${wizard_port}",
+      "url": "/",
+      "allUsers": false
+    }
+  }
+}

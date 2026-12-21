@@ -1,0 +1,6 @@
+#!/bin/sh
+# 作者：赵孔斌；创建日期：2026-12-21。
+# 升级回调：保留既有端口与业务数据，不覆盖。
+set -eu
+mkdir -p "${TRIM_PKGVAR}/data"
+exit 0
