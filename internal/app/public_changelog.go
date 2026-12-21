@@ -96,10 +96,16 @@ func mapChangelogCategory(raw string) string {
 	}
 }
 
-// parseReleaseBodyMarkdown 将 GitHub Release 的 Markdown 正文拆解为摘要段落和结构化变更条目。
-func parseReleaseBodyMarkdown(body string) ([]string, []publicChangelogItem) {
-	var summary []string
-	var items []publicChangelogItem
+func mapChangelogSectionHeading(heading string) (section string, category string) {
+	lower := strings.ToLower(strings.TrimSpace(heading))
+	if strings.Contains(lower, "飞牛") || strings.Contains(lower, "fnos") {
+		return "fnos", "feature"
+	}
+	return "server", mapChangelogCategory(heading)
+}
+
+func parseScopedReleaseBody(body string) (summary []string, serverItems []publicChangelogItem, fnosItems []publicChangelogItem) {
+	currentSection := "server"
 	currentCategory := "upgrade"
 	for _, rawLine := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
 		line := strings.TrimSpace(rawLine)
@@ -112,33 +118,44 @@ func parseReleaseBodyMarkdown(body string) ([]string, []publicChangelogItem) {
 			if changelogVersionLine.MatchString(heading) {
 				continue
 			}
-			currentCategory = mapChangelogCategory(heading)
+			currentSection, currentCategory = mapChangelogSectionHeading(heading)
 			continue
 		}
+		var item *publicChangelogItem
 		if m := changelogBulletBold.FindStringSubmatch(line); m != nil {
 			title := strings.TrimSpace(m[1])
 			desc := strings.TrimSpace(m[2])
-			items = append(items, publicChangelogItem{
-				Category:    currentCategory,
-				Title:       title,
-				Description: desc,
-			})
-			continue
-		}
-		if m := changelogBulletPlain.FindStringSubmatch(line); m != nil {
+			cat := currentCategory
+			if currentSection == "fnos" {
+				if parts := strings.SplitN(title, "·", 2); len(parts) == 2 {
+					cat = mapChangelogCategory(parts[0])
+					title = strings.TrimSpace(parts[1])
+				}
+			}
+			item = &publicChangelogItem{Category: cat, Title: title, Description: desc}
+		} else if m := changelogBulletPlain.FindStringSubmatch(line); m != nil {
 			text := strings.TrimSpace(m[1])
 			if text != "" {
-				items = append(items, publicChangelogItem{
-					Category:    currentCategory,
-					Title:       text,
-					Description: "",
-				})
+				item = &publicChangelogItem{Category: currentCategory, Title: text, Description: ""}
+			}
+		}
+		if item != nil {
+			if currentSection == "fnos" {
+				fnosItems = append(fnosItems, *item)
+			} else {
+				serverItems = append(serverItems, *item)
 			}
 			continue
 		}
 		summary = append(summary, line)
 	}
-	return summary, items
+	return summary, serverItems, fnosItems
+}
+
+// parseReleaseBodyMarkdown 将 GitHub Release 的 Markdown 正文拆解为摘要段落和结构化变更条目。
+func parseReleaseBodyMarkdown(body string) ([]string, []publicChangelogItem) {
+	summary, serverItems, fnosItems := parseScopedReleaseBody(body)
+	return summary, append(serverItems, fnosItems...)
 }
 
 func normalizePublicReleases(repo string, raw []githubPublicRelease) []publicChangelogRelease {
@@ -192,6 +209,7 @@ func normalizePublicReleases(repo string, raw []githubPublicRelease) []publicCha
 			})
 		case strings.HasPrefix(tag, "server-v"):
 			version := strings.TrimPrefix(tag, "server-v")
+			scopedSummary, serverItems, parsedFnosItems := parseScopedReleaseBody(rel.Body)
 			out = append(out, publicChangelogRelease{
 				ID:         "server-" + version,
 				Platform:   "server",
@@ -199,20 +217,27 @@ func normalizePublicReleases(repo string, raw []githubPublicRelease) []publicCha
 				Version:    version,
 				Date:       date,
 				Title:      rel.Name,
-				Summary:    summary,
-				Items:      items,
+				Summary:    scopedSummary,
+				Items:      serverItems,
 				ReleaseURL: releaseURL,
 				Assets:     allAssets,
 				Prerelease: rel.Prerelease,
 			})
-			// 当服务端发布同时附带飞牛原生 .fpk 安装包时，额外生成飞牛分类记录便于单独筛选。
-			if len(fpkAssets) > 0 {
-				fnosItems := []publicChangelogItem{
-					{
-						Category:    "feature",
-						Title:       fmt.Sprintf("提供飞牛 fnOS 原生 .fpk 安装包（%s）", strings.Join(fpkAssets, "、")),
-						Description: fmt.Sprintf("随服务端 v%s 同步发布，可在飞牛应用中心手动上传安装。", version),
-					},
+			// 当服务端发布同时附带飞牛原生 .fpk 安装包时，优先使用正文中的「飞牛 fnOS」真实分段；旧版无分段时再回退附件说明。
+			if len(fpkAssets) > 0 || len(parsedFnosItems) > 0 {
+				fnosItems := parsedFnosItems
+				if len(fnosItems) == 0 {
+					fnosItems = []publicChangelogItem{
+						{
+							Category:    "feature",
+							Title:       fmt.Sprintf("提供飞牛 fnOS 原生 .fpk 安装包（%s）", strings.Join(fpkAssets, "、")),
+							Description: fmt.Sprintf("随服务端 v%s 同步发布，可在飞牛应用中心手动上传安装。", version),
+						},
+					}
+				}
+				var fnosSummary []string
+				if len(parsedFnosItems) == 0 {
+					fnosSummary = scopedSummary
 				}
 				out = append(out, publicChangelogRelease{
 					ID:         "fnos-" + version,
@@ -221,7 +246,7 @@ func normalizePublicReleases(repo string, raw []githubPublicRelease) []publicCha
 					Version:    version,
 					Date:       date,
 					Title:      "飞牛 fnOS " + version,
-					Summary:    summary,
+					Summary:    fnosSummary,
 					Items:      fnosItems,
 					ReleaseURL: releaseURL,
 					Assets:     fpkAssets,

@@ -90,3 +90,36 @@ func TestNormalizePublicReleasesAllPlatforms(t *testing.T) {
 		t.Fatalf("relay entry invalid: %+v", r)
 	}
 }
+
+func TestNormalizeServerReleaseSplitsFnosSection(t *testing.T) {
+	raw := []githubPublicRelease{
+		{
+			Tag:         "server-v0.2.80",
+			Name:        "server-v0.2.80",
+			PublishedAt: "2026-12-22T01:00:00Z",
+			Body:        "## v0.2.80 · 2026-12-22\n\n对比 server-v0.2.79 的服务端真实改动汇总：\n\n### 新功能\n\n- **免登录更新日志**：提交 abc1234\n\n### 飞牛 fnOS (.fpk)\n\n- **修复 · 修复飞牛权限配置**：提交 def5678\n",
+			Assets: []distributionAsset{
+				{Name: "OpsDeck-server-0.2.80-linux-amd64.tar.gz", Size: 200},
+				{Name: "OpsDeck-fnos-0.2.80-x86.fpk", Size: 300},
+			},
+		},
+	}
+
+	got := normalizePublicReleases("alove77580/opsdeck", raw)
+	byID := map[string]publicChangelogRelease{}
+	for _, item := range got {
+		byID[item.ID] = item
+	}
+
+	s, ok := byID["server-0.2.80"]
+	if !ok || len(s.Items) != 1 || s.Items[0].Title != "免登录更新日志" {
+		t.Fatalf("server items should exclude fnos section: %+v", s)
+	}
+	f, ok := byID["fnos-0.2.80"]
+	if !ok || len(f.Items) != 1 || f.Items[0].Category != "fix" || f.Items[0].Title != "修复飞牛权限配置" {
+		t.Fatalf("fnos items should parse scoped section: %+v", f)
+	}
+	if len(f.Summary) != 0 {
+		t.Fatalf("fnos entry with dedicated section should not repeat server summary: %+v", f.Summary)
+	}
+}

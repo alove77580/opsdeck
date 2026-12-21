@@ -95,8 +95,10 @@ function prepareServer(input, output, channel = 'stable') {
       extraFiles.push(fpkName);
     }
   }
-  const payload = { schemaVersion: 1, edition: 'oss', version, channel, assets, releaseNotes: server.releaseNotes() };
-  const plan = { kind: 'server', tag, channel, repository: repo, version, ...(extraFiles.length ? { extraFiles } : {}) };
+  const { buildServerReleaseContent } = require('./component-release-notes.cjs');
+  const notes = buildServerReleaseContent({ root, version, channel, hasFnos: extraFiles.length > 0 });
+  const payload = { schemaVersion: 1, edition: 'oss', version, channel, assets, releaseNotes: notes.releaseNotes };
+  const plan = { kind: 'server', tag, channel, repository: repo, version, releaseBody: notes.releaseBody, ...(extraFiles.length ? { extraFiles } : {}) };
   server.verify(payload, target, plan);
   write(target, 'server-release.json', sign(payload, privateKey));
   write(target, 'release-plan.json', plan);
@@ -177,7 +179,12 @@ async function publish(directory) {
   // 禁止覆盖已存在的版本；失败草稿也需要管理员检查后处理。
   const existing = await fetch(`${api}/releases/tags/${encodeURIComponent(plan.tag)}`, { headers: { Authorization: `Bearer ${secret}`, Accept: 'application/vnd.github+json' } });
   if (existing.status !== 404) throw Error('此发布标签已存在或状态不可确认，禁止覆盖版本');
-  const release = await request(`${api}/releases`, 'POST', { tag_name: plan.tag, target_commitish: process.env.GITHUB_SHA || 'main', name: plan.tag, draft: true, prerelease: plan.channel === 'beta', body: plan.kind === 'server' ? (plan.extraFiles?.length ? '开源私有部署服务端发布包，包含 Linux amd64 / arm64 Docker 更新包及飞牛 fnOS 原生 .fpk 安装包（x86 / arm，当前为未签名手动安装包）。' : '开源私有部署 Docker 更新包，仅包含 Linux amd64 / arm64 后端与 Web 工作台。') : plan.kind === 'desktop' ? plan.releaseBody : '完整签名插件目录与独立开源插件包。' });
+  const body = (plan.kind === 'desktop' || plan.kind === 'server') && typeof plan.releaseBody === 'string' && plan.releaseBody.trim()
+    ? plan.releaseBody
+    : plan.kind === 'server'
+      ? (plan.extraFiles?.length ? '开源私有部署服务端发布包，包含 Linux amd64 / arm64 Docker 更新包及飞牛 fnOS 原生 .fpk 安装包（x86 / arm，当前为未签名手动安装包）。' : '开源私有部署 Docker 更新包，仅包含 Linux amd64 / arm64 后端与 Web 工作台。')
+      : '完整签名插件目录与独立开源插件包。';
+  const release = await request(`${api}/releases`, 'POST', { tag_name: plan.tag, target_commitish: process.env.GITHUB_SHA || 'main', name: plan.tag, draft: true, prerelease: plan.channel === 'beta', body });
   try {
     for (const name of fs.readdirSync(directory).filter(name => name !== 'release-plan.json')) {
       const bytes = fs.readFileSync(path.join(directory, name));

@@ -118,4 +118,4 @@ function fitPayload(payload) {
   return fitted;
 }
 
-module.exports = { PLATFORM_NOTE, classify, fromGit, plainNotes, markdown, loadReleaseContent, payloadBase64Length, fitPayload, validateRelease };
+module.exports = { PLATFORM_NOTE, gitReader, classify, fromGit, plainNotes, markdown, loadReleaseContent, payloadBase64Length, fitPayload, validateRelease };

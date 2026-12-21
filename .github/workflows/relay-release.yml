@@ -25,6 +25,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -41,6 +46,9 @@ jobs:
           (cd .local/relay-dist && sha256sum opsdeck-relay-linux-amd64 opsdeck-relay-linux-arm64 > opsdeck-relay-SHA256SUMS.txt)
           ls -lh .local/relay-dist
 
+      - name: 生成中继节点真实更新日志
+        run: node scripts/component-release-notes.cjs --kind=relay --out=.local/relay-dist/relay-notes.md
+
       - name: 发布到 relay-latest 滚动 Release（不覆盖桌面端 latest）
         env:
           GH_TOKEN: ${{ github.token }}
@@ -52,12 +60,13 @@ jobs:
               .local/relay-dist/opsdeck-relay-linux-arm64 \
               .local/relay-dist/opsdeck-relay-SHA256SUMS.txt \
               --clobber
+            gh release edit "$TAG" --notes-file .local/relay-dist/relay-notes.md
           else
             gh release create "$TAG" \
               .local/relay-dist/opsdeck-relay-linux-amd64 \
               .local/relay-dist/opsdeck-relay-linux-arm64 \
               .local/relay-dist/opsdeck-relay-SHA256SUMS.txt \
               --title "OpsDeck Relay (Linux amd64 / arm64)" \
-              --notes "云舵官方端到端 TLS 透传中继节点静态二进制，供 scripts/install-relay.sh 一键部署使用。" \
+              --notes-file .local/relay-dist/relay-notes.md \
               --latest=false
           fi
