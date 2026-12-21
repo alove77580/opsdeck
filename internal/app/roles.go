@@ -503,9 +503,9 @@ func (a *App) myAuthorization(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, out)
 }
 
-// permissionVersion 组合全局权限版本与账号权限版本，作为前端缓存失效标识。
+// permissionVersion 组合全局权限版本、账号权限版本与套餐项目权益位，作为前端缓存失效标识。
 func (a *App) permissionVersion(r *http.Request, userID string, z *authz) string {
 	var own int64
 	_ = a.collab.db.QueryRowContext(r.Context(), `SELECT permission_version FROM account_lifecycle WHERE user_id = ?`, userID).Scan(&own)
-	return strconv.FormatInt(z.Epoch, 10) + "." + strconv.FormatInt(own, 10)
+	return strconv.FormatInt(z.Epoch, 10) + "." + strconv.FormatInt(own, 10) + a.planProjectVersionSuffix(r.Context(), userID)
 }

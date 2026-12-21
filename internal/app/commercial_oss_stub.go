@@ -5,6 +5,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -278,4 +279,10 @@ func (a *App) consumeAIQuota(w http.ResponseWriter, u User) bool {
 
 func (a *App) verifyCaptcha(r *http.Request, captchaID, captchaCode, turnstileToken string) error {
 	return nil
+}
+
+func (a *App) attachPlanProjectGrant(ctx context.Context, q queryer, z *authz) {}
+
+func (a *App) planProjectVersionSuffix(ctx context.Context, userID string) string {
+	return ""
 }

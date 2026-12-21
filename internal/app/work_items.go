@@ -502,7 +502,7 @@ func (a *App) workMutation(r *http.Request, tx *sql.Tx, u User, id, perm string,
 	if err != nil {
 		return x, Project{}, nil, workRef{}, err
 	}
-	z, err := loadAuthzQ(r.Context(), tx, u.ID)
+	z, err := a.loadAuthzQT(r.Context(), tx, u.ID)
 	if err != nil {
 		return x, Project{}, nil, workRef{}, err
 	}
@@ -699,7 +699,7 @@ func (a *App) assignWork(w http.ResponseWriter, r *http.Request) {
 		if x.Status == "pending_acceptance" {
 			return httpError(409, "待验收期间不能转交，请先撤回或处理验收")
 		}
-		z, e := loadAuthzQ(r.Context(), tx, u.ID)
+		z, e := a.loadAuthzQT(r.Context(), tx, u.ID)
 		if e != nil {
 			return e
 		}

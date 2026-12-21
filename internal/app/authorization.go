@@ -195,7 +195,20 @@ func (z *authz) workScopeAll(perm string, p projectRef) bool {
 
 // loadAuthz 从数据库加载账号授权；账号非有效状态时返回空授权。
 func (a *App) loadAuthz(ctx context.Context, userID string) (*authz, error) {
-	return loadAuthzQ(ctx, a.collab.db, userID)
+	z, err := loadAuthzQ(ctx, a.collab.db, userID)
+	if err == nil {
+		a.attachPlanProjectGrant(ctx, a.collab.db, z)
+	}
+	return z, err
+}
+
+// loadAuthzQT 在指定事务或连接上加载授权并叠加套餐项目进度权益。
+func (a *App) loadAuthzQT(ctx context.Context, q queryer, userID string) (*authz, error) {
+	z, err := loadAuthzQ(ctx, q, userID)
+	if err == nil {
+		a.attachPlanProjectGrant(ctx, q, z)
+	}
+	return z, err
 }
 
 // loadAuthzQ 在指定事务或连接上加载授权，事务内可看到尚未提交的成员与角色变化。

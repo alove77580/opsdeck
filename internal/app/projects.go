@@ -126,7 +126,7 @@ func (a *App) approverEligible(ctx context.Context, q queryer, projectID, candid
 	if candidateID == "" || candidateID == applicantID || !a.userActive(ctx, candidateID) {
 		return false
 	}
-	z, err := loadAuthzQ(ctx, q, candidateID)
+	z, err := a.loadAuthzQT(ctx, q, candidateID)
 	if err != nil {
 		return false
 	}
@@ -396,7 +396,7 @@ valid:
 			}
 		}
 		// 创建人必须能访问新项目；指定的负责人必须具备项目管理能力，不能创建出负责人无权查看的项目。
-		creator, e := loadAuthzQ(r.Context(), tx, u.ID)
+		creator, e := a.loadAuthzQT(r.Context(), tx, u.ID)
 		if e != nil {
 			return e
 		}
@@ -404,7 +404,7 @@ valid:
 		if !creator.canProject("project.view", creatorRef) {
 			return httpError(403, "您的数据授权无法访问新建项目，请联系管理员调整授权后再创建")
 		}
-		owner, e := loadAuthzQ(r.Context(), tx, in.OwnerID)
+		owner, e := a.loadAuthzQT(r.Context(), tx, in.OwnerID)
 		if e != nil {
 			return e
 		}
@@ -544,7 +544,7 @@ func (a *App) patchProject(w http.ResponseWriter, r *http.Request) {
 			if _, e = tx.ExecContext(r.Context(), `UPDATE project_members SET member_kind = 'developer' WHERE project_id = ? AND user_id = ? AND member_kind = 'owner'`, id, p.OwnerID); e != nil {
 				return e
 			}
-			owner, e := loadAuthzQ(r.Context(), tx, next.OwnerID)
+			owner, e := a.loadAuthzQT(r.Context(), tx, next.OwnerID)
 			if e != nil {
 				return e
 			}

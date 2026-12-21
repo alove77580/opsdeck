@@ -244,7 +244,7 @@ func (a *App) decideDeadline(w http.ResponseWriter, r *http.Request) {
 				return nil, httpError(409, "目标时间已过去，不能通过，请申请人撤回后重新提交")
 			}
 			if d.ExceedsProjectEnd {
-				z, _ := loadAuthzQ(r.Context(), tx, u.ID)
+				z, _ := a.loadAuthzQT(r.Context(), tx, u.ID)
 				pref, _ := a.projectRefFor(r.Context(), tx, p.ID, u.ID)
 				if !z.canProject("project.edit", pref) {
 					return nil, httpError(403, "目标时间超过项目结束日期，通过需要项目管理权限")
@@ -380,7 +380,7 @@ func (a *App) transferAcceptance(w http.ResponseWriter, r *http.Request) {
 
 // requireTransferRight 移交需要项目成员管理权限或系统汇报关系维护（接管）权限。
 func (a *App) requireTransferRight(r *http.Request, tx *sql.Tx, u User, p Project) error {
-	z, e := loadAuthzQ(r.Context(), tx, u.ID)
+	z, e := a.loadAuthzQT(r.Context(), tx, u.ID)
 	if e != nil {
 		return e
 	}
