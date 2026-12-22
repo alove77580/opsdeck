@@ -1,7 +1,20 @@
 <script setup lang="ts">
 // 作者：Lethe；创建日期：2026-12-11。
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+// 2026-12-22：参考 WinShun 设置窗口重构为分页卡片布局 + 实时检索 + 浏览历史。
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import Icon from './Icon.vue'
+import SettingsSectionCard from './SettingsSectionCard.vue'
+import SettingsRow from './SettingsRow.vue'
+import SettingsToggle from './SettingsToggle.vue'
+import SettingsSegmented from './SettingsSegmented.vue'
+import SettingsThemePicker from './SettingsThemePicker.vue'
+import {
+  SETTINGS_SECTIONS,
+  SETTINGS_TABS,
+  matchSettingsCatalog,
+  type SettingsPageId,
+  type SettingsSearchMatch
+} from './settingsCatalog'
 import { desktopAction, openExternalUrl, PROJECT_GITHUB_URL, type DesktopPreferences } from './desktopClient'
 import { desktopConfirm } from './desktopDialogs'
 import { isBackgroundInactive, onBackgroundActivityChange } from './backgroundActivity'
@@ -28,37 +41,319 @@ const emit = defineEmits<{
   close: []
   save: []
   connect: []
+  'switch-service-profile': [profile: 'official' | 'self_hosted']
   action: [action: string]
   'show-update-notes': [payload?: { mode?: 'available' | 'history'; version?: string; publishedAt?: string; notes?: string; releaseUrl?: string; releases?: any[]; size?: number; ready?: boolean }]
 }>()
-const contentRef = ref<HTMLElement | null>(null)
-let scrollSyncLock = false
-let scrollSyncTimer: ReturnType<typeof setTimeout> | undefined
-let anchorTarget = ''
-let anchorObserver: ResizeObserver | undefined
-let anchorReleaseTimer: ReturnType<typeof setTimeout> | undefined
 
-const tabs = [
-  { id: 'general', label: '通用', icon: 'settings' },
-  { id: 'notifications', label: '通知', icon: 'bell' },
-  { id: 'connection', label: '连接', icon: 'globe' },
-  { id: 'performance', label: '性能', icon: 'activity' },
-  { id: 'storage', label: '存储', icon: 'folder' },
-  { id: 'updates', label: '更新', icon: 'refresh' },
-  { id: 'about', label: '关于', icon: 'compass' }
-]
+const scrollPaneRef = ref<HTMLElement | null>(null)
+const searchInputRef = ref<HTMLInputElement | null>(null)
+const scrolled = ref(false)
+
+const tabs = SETTINGS_TABS
+
+function normalizePageId(raw?: string): SettingsPageId {
+  return tabs.some(t => t.id === raw) ? (raw as SettingsPageId) : 'general'
+}
+
+const page = ref<SettingsPageId>(normalizePageId(props.initialPage))
+const historyStack = ref<Array<{ page: SettingsPageId; scrollTop: number }>>([{ page: page.value, scrollTop: 0 }])
+const historyIndex = ref(0)
+
+// 搜索与输入法组词态
+const searchText = ref('')
+const composingText = ref('')
+const searchFocused = ref(false)
+const activeSearchIndex = ref(0)
+const beforeSearchState = ref<{ page: SettingsPageId; scrollTop: number } | null>(null)
+const flashingId = ref('')
+let flashTimer: ReturnType<typeof setTimeout> | undefined
+
+const effectiveQuery = computed(() => `${searchText.value}${composingText.value.replace(/['\s]/g, '')}`.trim())
+const isSearching = computed(() => effectiveQuery.value.length > 0)
+
+const isMac = /mac/i.test(navigator.platform || navigator.userAgent)
+const searchShortcutLabel = isMac ? '⌘F' : 'Ctrl+F'
+
+function isItemEnabled(id: string): boolean {
+  if (id === 'quietEnabled') return Boolean(props.preferences.quietEnabled)
+  return true
+}
+
+const searchOutcome = computed(() =>
+  matchSettingsCatalog(effectiveQuery.value, props.config.service_profile, isItemEnabled)
+)
+
+const groupedSearchResults = computed(() => {
+  if (!isSearching.value) return []
+  const byPage = new Map<SettingsPageId, Map<string, SettingsSearchMatch[]>>()
+  for (const match of searchOutcome.value.matches) {
+    let secMap = byPage.get(match.item.page)
+    if (!secMap) {
+      secMap = new Map()
+      byPage.set(match.item.page, secMap)
+    }
+    const secId = match.item.section
+    const list = secMap.get(secId) || []
+    list.push(match)
+    secMap.set(secId, list)
+  }
+
+  let flatIndex = 0
+  return tabs
+    .filter(tab => byPage.has(tab.id))
+    .map(tab => {
+      const secMap = byPage.get(tab.id)!
+      const sections = [...secMap.entries()].map(([secId, items]) => ({
+        meta: SETTINGS_SECTIONS[secId] || { id: secId, page: tab.id, title: tab.label, icon: tab.icon },
+        items: items.map(entry => ({ ...entry, flatIndex: flatIndex++ }))
+      }))
+      return { tab, sections }
+    })
+})
+
+const flatSearchResults = computed(() =>
+  groupedSearchResults.value.flatMap(g => g.sections.flatMap(s => s.items))
+)
+
+watch(effectiveQuery, (next, prev) => {
+  if (!prev && next) {
+    beforeSearchState.value = {
+      page: page.value,
+      scrollTop: scrollPaneRef.value?.scrollTop || 0
+    }
+    activeSearchIndex.value = 0
+    nextTick(() => {
+      if (scrollPaneRef.value) scrollPaneRef.value.scrollTop = 0
+      scrolled.value = false
+    })
+  } else if (prev && !next && beforeSearchState.value) {
+    const restore = beforeSearchState.value
+    beforeSearchState.value = null
+    page.value = restore.page
+    nextTick(() => {
+      if (scrollPaneRef.value) {
+        scrollPaneRef.value.scrollTop = restore.scrollTop
+        scrolled.value = restore.scrollTop > 2
+      }
+    })
+  } else {
+    activeSearchIndex.value = 0
+  }
+})
+
+const canGoBack = computed(() => isSearching.value || historyIndex.value > 0)
+const canGoForward = computed(() => !isSearching.value && historyIndex.value < historyStack.value.length - 1)
+
+function getTabLabel(id: SettingsPageId) {
+  return tabs.find(t => t.id === id)?.label || ''
+}
+
+function getTabHitCount(id: SettingsPageId) {
+  return isSearching.value ? (searchOutcome.value.countsByPage[id] || 0) : -1
+}
+
+function clearSearch(restorePage = true) {
+  if (!restorePage) {
+    beforeSearchState.value = null
+  }
+  searchText.value = ''
+  composingText.value = ''
+  activeSearchIndex.value = 0
+}
+
+function triggerPageSideEffects(target: SettingsPageId, autoCheck = false) {
+  if (target === 'performance') syncMetricsPolling()
+  else stopMetricsPolling()
+  if (target === 'storage') void inspect('storage', true)
+  if (target === 'connection') {
+    if (props.config.service_profile === 'official') void loadRelayStatus(false)
+    else void inspect('diagnose', true)
+  }
+  if (target === 'updates' && autoCheck && props.native) void inspect('update-status', false)
+}
+
+function navigateTo(
+  target: SettingsPageId,
+  options: { pushHistory?: boolean; autoCheck?: boolean; scrollTop?: number; focusSettingId?: string } = {}
+) {
+  const { pushHistory = true, autoCheck = false, scrollTop = 0, focusSettingId } = options
+  if (isSearching.value) {
+    clearSearch(false)
+  }
+  if (pushHistory && historyStack.value[historyIndex.value]?.page !== target) {
+    const cur = historyStack.value[historyIndex.value]
+    if (cur) cur.scrollTop = scrollPaneRef.value?.scrollTop || 0
+    historyStack.value = historyStack.value.slice(0, historyIndex.value + 1)
+    historyStack.value.push({ page: target, scrollTop: 0 })
+    historyIndex.value = historyStack.value.length - 1
+  }
+  page.value = target
+  feedback.value = ''
+  triggerPageSideEffects(target, autoCheck)
+
+  nextTick(() => {
+    const pane = scrollPaneRef.value
+    if (!pane) return
+    if (focusSettingId) {
+      // 等待分页淡入完成后定位并闪烁高亮
+      setTimeout(() => {
+        const el = pane.querySelector<HTMLElement>(`[data-setting-id="${focusSettingId}"]`)
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+          triggerFlash(focusSettingId)
+        }
+      }, 110)
+    } else {
+      pane.scrollTop = scrollTop
+      scrolled.value = scrollTop > 2
+    }
+  })
+}
+
+function goBack() {
+  if (isSearching.value) {
+    clearSearch(true)
+    return
+  }
+  if (historyIndex.value <= 0) return
+  const cur = historyStack.value[historyIndex.value]
+  if (cur) cur.scrollTop = scrollPaneRef.value?.scrollTop || 0
+  historyIndex.value--
+  const entry = historyStack.value[historyIndex.value]
+  navigateTo(entry.page, { pushHistory: false, scrollTop: entry.scrollTop })
+}
+
+function goForward() {
+  if (isSearching.value || historyIndex.value >= historyStack.value.length - 1) return
+  const cur = historyStack.value[historyIndex.value]
+  if (cur) cur.scrollTop = scrollPaneRef.value?.scrollTop || 0
+  historyIndex.value++
+  const entry = historyStack.value[historyIndex.value]
+  navigateTo(entry.page, { pushHistory: false, scrollTop: entry.scrollTop })
+}
+
+function triggerFlash(id: string) {
+  clearTimeout(flashTimer)
+  flashingId.value = ''
+  nextTick(() => {
+    flashingId.value = id
+    flashTimer = setTimeout(() => {
+      if (flashingId.value === id) flashingId.value = ''
+    }, 1500)
+  })
+}
+
+const JUMP_ONLY_IDS = new Set(['memoryOverview', 'storageOverview', 'storageFolders', 'officialRelayPool', 'aboutProduct'])
+
+function isJumpOnlySetting(id: string): boolean {
+  return JUMP_ONLY_IDS.has(id)
+}
+
+function openSearchResult(match: SettingsSearchMatch) {
+  navigateTo(match.item.page, {
+    pushHistory: true,
+    focusSettingId: match.item.id
+  })
+}
+
+function onCompositionUpdate(event: CompositionEvent) {
+  composingText.value = event.data || ''
+}
+
+function onCompositionEnd() {
+  composingText.value = ''
+}
+
+function onGlobalKeydown(event: KeyboardEvent) {
+  const accel = isMac ? event.metaKey : event.ctrlKey
+  if (accel && event.key.toLowerCase() === 'f') {
+    event.preventDefault()
+    event.stopPropagation()
+    searchInputRef.value?.focus()
+    searchInputRef.value?.select()
+    return
+  }
+  if (event.key === 'Escape') {
+    if (isSearching.value) {
+      event.preventDefault()
+      event.stopPropagation()
+      clearSearch(true)
+      searchInputRef.value?.focus()
+    } else if (!props.pending) {
+      event.preventDefault()
+      emit('close')
+    }
+  }
+}
+
+function onSearchKeydown(event: KeyboardEvent) {
+  if (event.key === 'ArrowDown') {
+    if (!flatSearchResults.value.length) return
+    event.preventDefault()
+    activeSearchIndex.value = (activeSearchIndex.value + 1) % flatSearchResults.value.length
+  } else if (event.key === 'ArrowUp') {
+    if (!flatSearchResults.value.length) return
+    event.preventDefault()
+    activeSearchIndex.value = (activeSearchIndex.value - 1 + flatSearchResults.value.length) % flatSearchResults.value.length
+  } else if (event.key === 'Enter') {
+    const picked = flatSearchResults.value[activeSearchIndex.value]
+    if (picked) {
+      event.preventDefault()
+      openSearchResult(picked)
+    }
+  }
+}
+
+function onPaneScroll() {
+  scrolled.value = (scrollPaneRef.value?.scrollTop || 0) > 2
+}
 
 const sounds = [
   { id: 'system', label: '系统默认' },
-  { id: 'chime', label: '清脆 · 双音提示' },
-  { id: 'dingdong', label: '叮咚 · 门铃' },
-  { id: 'droplet', label: '水滴 · 轻快' },
-  { id: 'windbell', label: '风铃 · 空灵' },
-  { id: 'marimba', label: '木琴 · 上行三音' },
-  { id: 'pulse', label: '电子 · 短促双响' },
-  { id: 'soft', label: '柔和 · 和弦' },
-  { id: 'starlight', label: '星光 · 琶音' }
+  { id: 'chime', label: '双音' },
+  { id: 'dingdong', label: '叮咚' },
+  { id: 'droplet', label: '水滴' },
+  { id: 'windbell', label: '风铃' },
+  { id: 'marimba', label: '木琴' },
+  { id: 'pulse', label: '电子' },
+  { id: 'soft', label: '柔和' },
+  { id: 'starlight', label: '星光' }
 ]
+
+const soundOptions = sounds.map(s => ({ value: s.id, label: s.label }))
+const closeActionOptions = [
+  { value: 'tray', label: '收起到托盘' },
+  { value: 'quit', label: '退出应用' }
+]
+const serviceProfileOptions = [
+  { value: 'official', label: '官方云端' },
+  { value: 'self_hosted', label: '私有部署' }
+]
+const connectionModeOptions = [
+  { value: 'auto', label: '自动' },
+  { value: 'lan', label: '仅内网' },
+  { value: 'wan', label: '仅外网' }
+]
+const memoryPolicyOptions = [
+  { value: 'immediate', label: '立即释放' },
+  { value: 'idle', label: '闲置释放' },
+  { value: 'off', label: '关闭' }
+]
+const updateChannelOptions = [
+  { value: 'stable', label: '稳定版' },
+  { value: 'beta', label: '抢先版' }
+]
+const themeSegOptions = [
+  { value: 'system', label: '跟随系统' },
+  { value: 'light', label: '浅色' },
+  { value: 'dark', label: '深色' }
+]
+
+function onPickServiceProfile(val: string) {
+  const next = val === 'self_hosted' ? 'self_hosted' : 'official'
+  emit('switch-service-profile', next)
+}
 
 const notificationFields = [
   { key: 'notifications', label: '系统通知', hint: '在后台收到发布、AI 与项目消息时显示系统通知。' },
@@ -68,9 +363,22 @@ const notificationFields = [
   { key: 'showUnreadCount', label: '显示未读消息数量', hint: '在托盘图标提示中显示当前未读数。' }
 ] as const
 
-const page = ref(props.initialPage || 'general')
 const busy = ref(false)
 const feedback = ref('')
+let feedbackTimer: ReturnType<typeof setTimeout> | undefined
+function showFeedback(text: string, autoClearMs = 2800) {
+  clearTimeout(feedbackTimer)
+  feedback.value = text
+  if (text && autoClearMs > 0) {
+    feedbackTimer = setTimeout(() => {
+      if (feedback.value === text) feedback.value = ''
+    }, autoClearMs)
+  }
+}
+function dismissFeedback() {
+  clearTimeout(feedbackTimer)
+  feedback.value = ''
+}
 const diagnostics = ref<any[]>([])
 
 // 官方中继加速与故障切换状态（官网域名仅用于发现节点列表，不在界面暴露节点 IP/端口）
@@ -168,6 +476,7 @@ async function commitRelayConfig(patch: Partial<Pick<RelaySnapshotState, 'strate
     relayBusy.value = false
   }
 }
+
 const updateInfo = ref<{
   current?: string
   hasUpdate?: boolean
@@ -236,14 +545,7 @@ const runtimeSegments = computed(() => {
     const mb = Math.max(0, Number(group.workingSetSize) || 0)
     const width = sum > 0 ? (mb / sum) * 1000 : 0
     const percent = sum > 0 ? (mb / sum) * 100 : 0
-    const seg = {
-      ...group,
-      mb,
-      percent,
-      x: offset,
-      width,
-      tone: index % 8
-    }
+    const seg = { ...group, mb, percent, x: offset, width, tone: index % 8 }
     offset += width
     return seg
   })
@@ -274,6 +576,11 @@ const backgroundMemoryPolicy = computed({
     props.preferences.suspendInBackground = val === 'immediate'
     props.preferences.unloadWhenIdle = val === 'idle'
   }
+})
+
+const performanceMode = computed({
+  get: () => props.config.glass === 'reduced',
+  set: (val: boolean) => { props.config.glass = val ? 'reduced' : 'full' }
 })
 
 const isQuietActive = computed(() => {
@@ -314,7 +621,6 @@ function normalizeMetrics(result: any) {
       message: result.message || ''
     }
   }
-  // 兼容旧数组格式
   const rows = Array.isArray(result) ? result : result?.Id ? [result] : []
   const processes: RuntimeProcess[] = rows.map((r: any) => ({
     pid: Number(r.Id) || 0,
@@ -345,13 +651,7 @@ function normalizeStorage(result: any) {
         { id: 'other', name: '应用数据与缓存', bytes: folders.find(f => f.name === 'data')?.bytes || 0 }
       ]
   const total = Number(result?.total) || categories.reduce((s, c) => s + (Number(c.bytes) || 0), 0)
-  return {
-    total,
-    categories,
-    incomplete: Boolean(result?.incomplete),
-    at: Number(result?.at) || Date.now(),
-    folders
-  }
+  return { total, categories, incomplete: Boolean(result?.incomplete), at: Number(result?.at) || Date.now(), folders }
 }
 
 function loadPreviewFallback(kind: 'metrics' | 'storage') {
@@ -401,23 +701,32 @@ function loadPreviewFallback(kind: 'metrics' | 'storage') {
 
 async function startStandaloneUpdate() {
   if (busy.value || props.pending || !props.native) return
+  const isReady = Boolean(updateInfo.value?.ready && updateInfo.value?.installMode !== 'manual')
   if (
     (document.documentElement.dataset.opsdeckUnsaved === 'true' ||
       document.documentElement.dataset.opsdeckBusy === 'true') &&
-    !(await desktopConfirm('更新将关闭主窗口并切换为独立更新窗口，当前存在未保存内容或进行中的操作，确定继续？'))
+    !(await desktopConfirm(
+      isReady
+        ? '更新将重启客户端并自动应用新版，当前存在未保存内容或进行中的操作，确定继续？'
+        : '更新将关闭主窗口并切换为独立更新窗口，当前存在未保存内容或进行中的操作，确定继续？'
+    ))
   ) {
     return
   }
   busy.value = true
   feedback.value = ''
   try {
+    if (isReady) {
+      await desktopAction('update-install', { channel: props.preferences.updateChannel })
+      return
+    }
     await desktopAction('update-start', {
       channel: props.preferences.updateChannel,
       version: updateInfo.value?.version,
       size: updateInfo.value?.size,
     })
   } catch (error) {
-    feedback.value = (error as Error).message || '无法启动独立更新窗口，请重试'
+    feedback.value = (error as Error).message || (isReady ? '无法启动重启更新，请重试' : '无法启动独立更新窗口，请重试')
     busy.value = false
   }
 }
@@ -461,9 +770,11 @@ async function inspect(action: string, silent = false) {
       if (result.relay) relayState.value = result.relay
     } else if (action === 'update-status' || action === 'update-download' || action === 'update-install') {
       updateInfo.value = { ...(updateInfo.value || {}), ...result }
-      feedback.value = result.message || '已完成'
-    } else {
-      feedback.value = result.message || '已完成'
+      showFeedback(result.message || '已检查更新')
+    } else if (action === 'sound') {
+      // 试听提示音时声音本身即反馈，不弹“已完成”横条
+    } else if (result?.message) {
+      showFeedback(result.message)
     }
   } catch (error) {
     if (isUpdate && revision !== updateRevision) return
@@ -565,91 +876,6 @@ async function cleanOldUpdatesNow() {
   }
 }
 
-function releaseAnchorLock() {
-  anchorTarget = ''
-  clearTimeout(anchorReleaseTimer)
-  anchorReleaseTimer = undefined
-  anchorObserver?.disconnect()
-  anchorObserver = undefined
-}
-
-function alignToSection(id: string, behavior: ScrollBehavior) {
-  const container = contentRef.value
-  const section = container?.querySelector<HTMLElement>(`[data-settings-section="${id}"]`)
-  if (!container || !section) return false
-  const containerRect = container.getBoundingClientRect()
-  const sectionRect = section.getBoundingClientRect()
-  const targetTop = Math.max(0, container.scrollTop + (sectionRect.top - containerRect.top) - 6)
-  container.scrollTo({ top: targetTop, behavior })
-  return true
-}
-
-function jumpToSection(id: string, options: { smooth?: boolean; autoCheck?: boolean } = {}) {
-  const target = tabs.some(tab => tab.id === id) ? id : 'general'
-  page.value = target
-  feedback.value = ''
-  releaseAnchorLock()
-  clearTimeout(scrollSyncTimer)
-  scrollSyncLock = true
-  anchorTarget = target
-  alignToSection(target, options.smooth ? 'smooth' : 'auto')
-  const container = contentRef.value
-  if (container && typeof ResizeObserver !== 'undefined') {
-    anchorObserver = new ResizeObserver(() => {
-      if (!anchorTarget) return
-      alignToSection(anchorTarget, 'auto')
-    })
-    container.querySelectorAll<HTMLElement>('[data-settings-section]').forEach(el => anchorObserver?.observe(el))
-  }
-  const lockDuration = options.smooth ? 520 : 1200
-  scrollSyncTimer = setTimeout(() => { scrollSyncLock = false }, lockDuration)
-  anchorReleaseTimer = setTimeout(() => { releaseAnchorLock() }, 1200)
-  if (target === 'performance') syncMetricsPolling()
-  else stopMetricsPolling()
-  if (target === 'storage') void inspect('storage', true)
-  if (target === 'connection') {
-    if (props.config.service_profile === 'official') void loadRelayStatus(false)
-    else void inspect('diagnose', true)
-  }
-  if (target === 'updates' && options.autoCheck && props.native) void inspect('update-status', false)
-}
-
-function choosePage(id: string) {
-  jumpToSection(id, { smooth: true })
-}
-
-function handleUserScrollIntent() {
-  if (anchorTarget) {
-    releaseAnchorLock()
-    scrollSyncLock = false
-  }
-}
-
-function handleContentScroll() {
-  if (scrollSyncLock || anchorTarget) return
-  const container = contentRef.value
-  if (!container) return
-  const sections = [...container.querySelectorAll<HTMLElement>('[data-settings-section]')]
-  if (!sections.length) return
-  const containerTop = container.getBoundingClientRect().top
-  let active = sections[0].dataset.settingsSection || 'general'
-  for (const el of sections) {
-    if (el.getBoundingClientRect().top - containerTop <= 48) {
-      active = el.dataset.settingsSection || active
-    }
-  }
-  if (container.scrollTop + container.clientHeight >= container.scrollHeight - 24) {
-    active = sections[sections.length - 1].dataset.settingsSection || active
-  }
-  if (page.value !== active) {
-    page.value = active
-    if (active === 'performance') syncMetricsPolling()
-    else stopMetricsPolling()
-  }
-}
-
-const isMac = /mac/i.test(navigator.platform || navigator.userAgent)
-
 function formatShortcutDisplay(raw: string) {
   if (!raw) return ''
   const parts = raw.split('+').map(part => part.trim()).filter(Boolean)
@@ -670,12 +896,6 @@ const shortcutHintText = computed(() =>
   isMac
     ? '点击输入框后按下组合键，例如 ⌘ ⌥ O；按 Delete 清空。'
     : '点击输入框后按下组合键，例如 Ctrl + Alt + O；按 Backspace 清空。'
-)
-
-const zoomHintText = computed(() =>
-  isMac
-    ? '也可使用 ⌘ 搭配 +、−、0 调整或重置。'
-    : '也可使用 Ctrl 搭配 +、−、0 调整或重置。'
 )
 
 function shortcut(event: KeyboardEvent) {
@@ -718,255 +938,598 @@ watch(() => props.preferences.logDirectory, value => { logDirDraft.value = value
 watch(
   () => [props.initialPage, props.focusNonce] as const,
   ([nextPage]) => {
-    const target = nextPage || 'general'
-    requestAnimationFrame(() => jumpToSection(target, { smooth: true, autoCheck: target === 'updates' }))
+    const target = normalizePageId(nextPage)
+    navigateTo(target, { pushHistory: true, autoCheck: target === 'updates' })
   }
 )
 
 onMounted(() => {
+  window.addEventListener('keydown', onGlobalKeydown, true)
   offMetricsActivity = onBackgroundActivityChange(syncMetricsPolling)
   void inspect('storage', true)
   if (props.config.service_profile === 'official') void loadRelayStatus(false)
   else void inspect('diagnose', true)
   void inspect('metrics', true)
-  if (page.value !== 'general') {
-    requestAnimationFrame(() => jumpToSection(page.value, { smooth: false, autoCheck: page.value === 'updates' }))
-  }
+  triggerPageSideEffects(page.value, page.value === 'updates')
 })
 
 onUnmounted(() => {
-  clearTimeout(scrollSyncTimer)
-  releaseAnchorLock()
+  window.removeEventListener('keydown', onGlobalKeydown, true)
+  clearTimeout(flashTimer)
+  clearTimeout(feedbackTimer)
   stopMetricsPolling()
   offMetricsActivity?.()
 })
 </script>
 
 <template>
-  <div class="desktop-overlay" @click.self="emit('close')">
-    <section class="desktop-settings desktop-settings-full" role="dialog" aria-modal="true" aria-labelledby="settings-title">
-      <header>
-        <div>
-          <span class="edition-label">云舵 · 桌面客户端</span>
-          <h2 id="settings-title">桌面设置</h2>
+  <div class="desktop-overlay ws-overlay" @click.self="emit('close')">
+    <section class="ws-settings-shell" role="dialog" aria-modal="true" aria-labelledby="ws-settings-title">
+      <!-- 左侧一体化导航栏 -->
+      <aside class="ws-sidebar">
+        <div class="ws-sidebar-top">
+          <div class="ws-brand">
+            <span class="ws-brand-icon"><Icon name="settings" :size="15" /></span>
+            <span>桌面设置</span>
+          </div>
+          <div class="ws-history-nav" aria-label="浏览历史">
+            <button
+              type="button"
+              class="ws-icon-btn"
+              :disabled="!canGoBack"
+              :title="isSearching ? '返回原页面' : '后退'"
+              aria-label="后退"
+              @click="goBack"
+            >
+              <Icon name="arrow-left" :size="14" />
+            </button>
+            <button
+              type="button"
+              class="ws-icon-btn"
+              :disabled="!canGoForward"
+              title="前进"
+              aria-label="前进"
+              @click="goForward"
+            >
+              <Icon name="arrow-right" :size="14" />
+            </button>
+          </div>
         </div>
-        <button class="title-icon" aria-label="关闭设置" :disabled="pending" @click="emit('close')">×</button>
-      </header>
 
-      <div class="desktop-settings-layout">
-        <nav aria-label="设置分类">
-          <button v-for="tab in tabs" :key="tab.id" :aria-current="page === tab.id ? 'page' : undefined" @click="choosePage(tab.id)">
-            <Icon :name="tab.icon" :size="16" />
-            <span>{{ tab.label }}</span>
+        <div class="ws-search-box" :class="{ focused: searchFocused, filled: !!effectiveQuery }">
+          <Icon name="search" :size="14" class="ws-search-icon" />
+          <input
+            ref="searchInputRef"
+            v-model="searchText"
+            type="text"
+            class="ws-search-input"
+            placeholder="查找设置"
+            aria-label="查找设置"
+            @focus="searchFocused = true"
+            @blur="searchFocused = false"
+            @compositionupdate="onCompositionUpdate"
+            @compositionend="onCompositionEnd"
+            @keydown="onSearchKeydown"
+          >
+          <button
+            v-if="effectiveQuery"
+            type="button"
+            class="ws-search-clear"
+            aria-label="清空搜索"
+            @mousedown.prevent
+            @click="clearSearch(true); searchInputRef?.focus()"
+          >
+            <Icon name="close" :size="12" />
+          </button>
+          <kbd v-else-if="!searchFocused" class="ws-search-kbd" aria-hidden="true">{{ searchShortcutLabel }}</kbd>
+        </div>
+
+        <nav class="ws-nav-list" aria-label="设置分类">
+          <button
+            v-for="tab in tabs"
+            :key="tab.id"
+            type="button"
+            class="ws-nav-item"
+            :class="{
+              active: !isSearching && page === tab.id,
+              dimmed: isSearching && getTabHitCount(tab.id) === 0
+            }"
+            :aria-current="!isSearching && page === tab.id ? 'page' : undefined"
+            @click="navigateTo(tab.id, { pushHistory: true })"
+          >
+            <Icon :name="tab.icon" :size="15" class="ws-nav-icon" />
+            <span class="ws-nav-label">{{ tab.label }}</span>
+            <span v-if="isSearching && getTabHitCount(tab.id) > 0" class="ws-nav-count">
+              {{ getTabHitCount(tab.id) }}
+            </span>
           </button>
         </nav>
 
-        <main
-          ref="contentRef"
-          class="desktop-settings-content desktop-settings-continuous"
-          @scroll.passive="handleContentScroll"
-          @wheel.passive="handleUserScrollIntent"
-          @pointerdown.passive="handleUserScrollIntent"
-          @touchstart.passive="handleUserScrollIntent"
-        >
-          <!-- 通用 -->
-          <section class="settings-continuous-section" data-settings-section="general">
-            <h3>启动与窗口</h3>
-            <label class="settings-row">
-              <span><strong>外观主题</strong><small>同步工作区、弹窗和托盘菜单的配色与材质。</small></span>
-              <select v-model="config.theme">
-                <option value="system">跟随系统</option>
-                <option value="light">浅色液态玻璃</option>
-                <option value="dark">深色液态玻璃</option>
-              </select>
-            </label>
-            <label class="settings-row">
-              <span><strong>唤起全局快捷键</strong><small>{{ shortcutHintText }}</small></span>
-              <input :value="formatShortcutDisplay(preferences.globalShortcut)" readonly placeholder="未设置" aria-label="唤起快捷键" @keydown="shortcut">
-            </label>
-            <label class="settings-row">
-              <span><strong>开机自启动</strong><small>登录电脑后自动运行云舵。</small></span>
-              <input v-model="preferences.openAtLogin" type="checkbox">
-            </label>
-            <label class="settings-row">
-              <span><strong>启动时收起到托盘</strong><small>在后台自动连接服务并接收消息提醒。</small></span>
-              <input v-model="preferences.startHidden" type="checkbox">
-            </label>
-            <label class="settings-row">
-              <span><strong>关闭主窗口时</strong><small>收起后继续接收后台消息，退出则停止接收。</small></span>
-              <select v-model="preferences.closeAction">
-                <option value="tray">收起到托盘</option>
-                <option value="quit">退出应用</option>
-              </select>
-            </label>
-            <label class="settings-row">
-              <span><strong>炫彩流光效果</strong><small>为窗口边缘、标题栏与液态玻璃底景增加柔和流动的极光炫彩高光，性能模式下自动暂停。</small></span>
-              <input v-model="preferences.auroraGlow" type="checkbox">
-            </label>
-            <label class="settings-row">
-              <span><strong>显示小柚助手</strong><small>在工作区中显示悬浮助手入口。</small></span>
-              <input v-model="preferences.desktopPet" type="checkbox">
-            </label>
-          </section>
+        <div class="ws-sidebar-foot">
+          <span class="ws-foot-ver">云舵 v{{ version || updateInfo?.current || '0.2.38' }}</span>
+        </div>
+      </aside>
 
-          <!-- 通知 -->
-          <section class="settings-continuous-section" data-settings-section="notifications">
-            <div class="settings-section-heading first">
-              <h3>消息提醒</h3>
-              <button type="button" class="desktop-secondary" :disabled="busy || !native" @click="inspect('test-notification')">测试系统通知</button>
-            </div>
-            <label v-for="field in notificationFields" :key="field.key" class="settings-row">
-              <span><strong>{{ field.label }}</strong><small>{{ field.hint }}</small></span>
-              <input v-model="preferences[field.key]" type="checkbox">
-            </label>
-            <div class="settings-row">
-              <span><strong>通知提示音</strong><small>可选系统默认或云舵自带音色，点击右侧试听。</small></span>
-              <div class="sound-inline-control">
-                <select v-model="preferences.soundName" aria-label="通知提示音">
-                  <option v-for="sound in sounds" :key="sound.id" :value="sound.id">{{ sound.label }}</option>
-                </select>
-                <button type="button" class="desktop-secondary sound-preview-btn" @click="inspect('sound')">试听</button>
-              </div>
-            </div>
-            <label class="settings-row">
-              <span>
-                <strong>定时免打扰</strong>
-                <small>按本机时间暂停系统通知、声音与托盘闪动，未读消息保留。</small>
-              </span>
-              <input v-model="preferences.quietEnabled" type="checkbox">
-            </label>
-            <div class="quiet-card">
-              <div class="settings-time-range">
-                <label>开始<input v-model="preferences.quietStart" type="time"></label>
-                <span>至</span>
-                <label>结束<input v-model="preferences.quietEnd" type="time"></label>
-                <span class="quiet-badge" :class="{ active: isQuietActive }">
-                  {{ preferences.quietEnabled ? (isQuietActive ? '免打扰生效中' : '当前非免打扰时段') : '未开启' }}
-                </span>
-              </div>
-              <p class="settings-origin">支持跨午夜时段；开始与结束相同表示全天免打扰。</p>
-            </div>
-          </section>
+      <!-- 右侧内容区 -->
+      <div class="ws-main">
+        <header class="ws-page-header" :class="{ scrolled }">
+          <div class="ws-page-title-row">
+            <h2 id="ws-settings-title">{{ isSearching ? '搜索结果' : getTabLabel(page) }}</h2>
+            <span v-if="isSearching" class="ws-result-count">{{ searchOutcome.total }} 项</span>
+          </div>
+          <button type="button" class="ws-icon-btn ws-close-btn" aria-label="关闭设置" :disabled="pending" @click="emit('close')">
+            <Icon name="close" :size="15" />
+          </button>
+        </header>
 
-          <!-- 连接 -->
-          <section class="settings-continuous-section" data-settings-section="connection">
-            <div class="settings-section-heading first">
-              <h3>服务模式与连接</h3>
-              <button class="desktop-secondary" :disabled="busy" @click="inspect('diagnose')">诊断远程通道</button>
-            </div>
-            <label class="settings-row">
-              <span>
-                <strong>服务模式</strong>
-                <small>随时在官方云端服务与私有自托管部署间切换，应用后自动重连。</small>
-              </span>
-              <select v-model="config.service_profile" :disabled="pending">
-                <option value="official">官方云端服务（推荐）</option>
-                <option value="self_hosted">私有 / 自托管部署</option>
-              </select>
-            </label>
-            <p v-if="config.service_profile === 'official'" class="settings-origin">
-              发现服务：{{ officialEndpoint || '官方发现服务' }}（仅用于拉取在线中继池，不作为业务直连通道）· 已自动启用本机直连加速。
-            </p>
-            <p v-else class="settings-origin">
-              远程工作台始终作为主连接，与团队共享文档、项目协作、审批、通知、AI 对话记忆与统一发布历史；开启本机直连加速不会丢失任何远程数据。
-            </p>
-            <p class="settings-origin">
-              {{ connected
-                ? (config.service_profile === 'official'
-                    ? (relayState.activeRelay ? `当前状态 · 已通过「${relayState.activeRelay.name}」连接（${relayState.activeRelay.latencyMs} ms）` : '当前状态 · 官方云端 + 本机加速已连接')
-                    : (localAccelerate ? '当前状态 · 远程工作台已连接（本机直连加速已开启）' : '当前状态 · 远程工作台已连接'))
-                : '当前状态 · 等待连接远程工作台' }}
-            </p>
-            <template v-if="config.service_profile !== 'official'">
-              <label class="settings-row">
-                <span><strong>内网地址</strong><small>局域网或 VPN 直连地址。</small></span>
-                <input v-model="config.lan" type="url" placeholder="http://192.168.1.10:8088" :disabled="pending">
-              </label>
-              <label class="settings-row">
-                <span><strong>外网地址</strong><small>公网域名或端口映射地址。</small></span>
-                <input v-model="config.wan" type="url" placeholder="https://ops.example.com" :disabled="pending">
-              </label>
-              <label class="settings-row">
-                <span><strong>连接方式</strong><small>默认自动优先内网通道，内网不可达时自动切换外网；切换远程地址会刷新工作区。</small></span>
-                <select v-model="config.mode" :disabled="pending">
-                  <option value="auto">自动（内网优先）</option>
-                  <option value="lan">仅内网</option>
-                  <option value="wan">仅外网</option>
-                </select>
-              </label>
-              <label class="settings-row">
-                <span>
-                  <strong>本机直连加速</strong>
-                  <small>文档、协作、历史记录保留在远程工作台，仅将大文件直读发布、SSH、日志与环境探测切换为本机直连。</small>
-                </span>
-                <input v-model="config.local_accelerate" type="checkbox" :disabled="pending">
-              </label>
-              <div class="settings-diagnostics">
-                <article v-for="item in diagnostics" :key="item.name" :class="{ online: item.online }">
-                  <div class="diag-head">
-                    <strong>{{ item.name }}</strong>
-                    <span class="diag-pill" :class="{ online: item.online }"><i></i>{{ item.online ? '连接正常' : '暂不可用' }}</span>
+        <main ref="scrollPaneRef" class="ws-scroll-pane" @scroll.passive="onPaneScroll">
+          <!-- 搜索结果聚合视图 -->
+          <div v-if="isSearching" class="ws-search-results">
+            <template v-if="groupedSearchResults.length">
+              <div v-for="group in groupedSearchResults" :key="group.tab.id" class="ws-search-group">
+                <div class="ws-search-group-lead">
+                  <div class="ws-search-group-title">
+                    <Icon :name="group.tab.icon" :size="15" />
+                    <span>{{ group.tab.label }}</span>
                   </div>
-                  <small>响应延迟 {{ item.milliseconds }} ms</small>
-                </article>
-              </div>
-            </template>
-            <template v-else>
-              <label class="settings-row">
-                <span>
-                  <strong>本机直连加速（官方云端强制开启）</strong>
-                  <small>官方云端模式始终启用本机直连，确保大文件与 SSH 凭据 100% 留在本机直连目标服务器。</small>
-                </span>
-                <input type="checkbox" checked disabled>
-              </label>
-
-              <!-- 官方中继加速与故障切换卡片 -->
-              <div class="relay-panel">
-                <div class="relay-panel-head">
-                  <div>
-                    <h4>官方中继加速与故障切换</h4>
-                    <p>自动同步官方在线中继节点，按延迟择优连接并在节点异常时自动故障切换。</p>
-                  </div>
-                  <button type="button" class="desktop-secondary relay-probe-btn" :disabled="relayBusy" @click="loadRelayStatus(true)">
-                    {{ relayBusy ? '测速中…' : '↻ 重新测速' }}
+                  <button
+                    type="button"
+                    class="ws-search-jump"
+                    @click="navigateTo(group.tab.id, { pushHistory: true })"
+                  >
+                    在“{{ group.tab.label }}”中查看 ›
                   </button>
                 </div>
 
-                <!-- 官方中继池卡片 -->
-                <div class="relay-group-card" :class="{ active: officialPoolSummary.connected, disabled: !officialPoolSummary.enabled }">
-                  <div class="relay-group-row">
-                    <div class="relay-group-main">
-                      <div class="relay-group-title">
-                        <strong>官方中继池</strong>
-                        <span class="relay-type-pill">官方线路</span>
-                        <span class="relay-status-inline" :class="{ connected: officialPoolSummary.connected, online: officialPoolSummary.online }">
-                          <i></i>
-                          <template v-if="officialPoolSummary.connected">已连接 · {{ officialPoolSummary.onlineCount }} 个可用 · {{ officialPoolSummary.latencyMs }} ms</template>
-                          <template v-else-if="officialPoolSummary.online">待命 · {{ officialPoolSummary.onlineCount }} 个可用<template v-if="officialPoolSummary.latencyMs !== null"> · {{ officialPoolSummary.latencyMs }} ms</template></template>
-                          <template v-else>{{ officialPoolSummary.nodeCount === 0 ? '暂未发现节点' : '暂不可用' }}</template>
-                        </span>
-                      </div>
-                      <small class="relay-group-sub">端到端 TLS 密文透传、不解密不落盘，实时优选最低延迟线路。</small>
-                    </div>
-                    <div class="relay-group-actions">
-                      <button type="button" class="relay-expand-btn" @click="relayPoolExpanded = !relayPoolExpanded">
-                        {{ officialPoolSummary.nodeCount }} 个节点 {{ relayPoolExpanded ? '⌃' : '⌄' }}
-                      </button>
-                      <input type="checkbox" :checked="officialPoolSummary.enabled" :disabled="relayBusy" aria-label="启用官方中继池" @change="commitRelayConfig({ officialPoolEnabled: ($event.target as HTMLInputElement).checked })">
-                    </div>
-                  </div>
+                <SettingsSectionCard
+                  v-for="sec in group.sections"
+                  :key="sec.meta.id"
+                  :title="sec.meta.title"
+                  :icon="sec.meta.icon"
+                >
+                  <SettingsRow
+                    v-for="entry in sec.items"
+                    :key="entry.item.id"
+                    :title="entry.item.title"
+                    :title-parts="entry.titleParts"
+                    :description="entry.item.description"
+                    :desc-parts="entry.descParts"
+                    :unlocked-titles="entry.unlockedTitles"
+                    :active="entry.flatIndex === activeSearchIndex"
+                    :clickable="isJumpOnlySetting(entry.item.id)"
+                    @mouseenter="activeSearchIndex = entry.flatIndex"
+                    @click="isJumpOnlySetting(entry.item.id) ? openSearchResult(entry) : undefined"
+                  >
+                    <!-- 直接在搜索结果内提供真实可操作控件（全部采用 Win顺 分段切换风格） -->
+                    <SettingsSegmented
+                      v-if="entry.item.id === 'theme'"
+                      v-model="config.theme"
+                      :options="themeSegOptions"
+                      size="sm"
+                      aria-label="外观主题"
+                    />
+                    <input
+                      v-else-if="entry.item.id === 'globalShortcut'"
+                      :value="formatShortcutDisplay(preferences.globalShortcut)"
+                      readonly
+                      placeholder="未设置"
+                      aria-label="唤起快捷键"
+                      @click.stop
+                      @keydown="shortcut"
+                    >
+                    <SettingsToggle v-else-if="entry.item.id === 'openAtLogin'" v-model="preferences.openAtLogin" aria-label="开机自启动" />
+                    <SettingsToggle v-else-if="entry.item.id === 'startHidden'" v-model="preferences.startHidden" aria-label="启动时收起到托盘" />
+                    <SettingsSegmented
+                      v-else-if="entry.item.id === 'closeAction'"
+                      v-model="preferences.closeAction"
+                      :options="closeActionOptions"
+                      size="sm"
+                      aria-label="关闭主窗口时"
+                    />
+                    <SettingsToggle v-else-if="entry.item.id === 'auroraGlow'" v-model="preferences.auroraGlow" aria-label="炫彩流光效果" />
+                    <SettingsToggle v-else-if="entry.item.id === 'desktopPet'" v-model="preferences.desktopPet" aria-label="显示小柚助手" />
 
-                  <!-- 可展开的官方中继区域节点明细（仅展示区域名称与延迟，不暴露节点 IP/端口） -->
-                  <div v-if="relayPoolExpanded" class="relay-nodes-drawer">
-                    <div class="relay-nodes-drawer-head">
-                      <span>官方可用线路</span>
-                      <button type="button" class="relay-mini-probe" :disabled="relayBusy" @click="loadRelayStatus(true)">{{ relayBusy ? '测速中…' : '↻ 测速' }}</button>
+                    <!-- 通知 -->
+                    <SettingsToggle v-else-if="entry.item.id === 'notifications'" v-model="preferences.notifications" aria-label="系统通知" />
+                    <SettingsToggle v-else-if="entry.item.id === 'sound'" v-model="preferences.sound" aria-label="通知声音" />
+                    <SettingsToggle v-else-if="entry.item.id === 'trayBlink'" v-model="preferences.trayBlink" aria-label="新消息时闪动托盘" />
+                    <SettingsToggle v-else-if="entry.item.id === 'taskbarFlash'" v-model="preferences.taskbarFlash" aria-label="任务栏提醒" />
+                    <SettingsToggle v-else-if="entry.item.id === 'showUnreadCount'" v-model="preferences.showUnreadCount" aria-label="显示未读消息数量" />
+                    <button v-else-if="entry.item.id === 'soundName'" type="button" class="desktop-secondary ws-head-btn" @click.stop="inspect('sound')">
+                      试听当前
+                    </button>
+                    <SettingsToggle v-else-if="entry.item.id === 'quietEnabled'" v-model="preferences.quietEnabled" aria-label="定时免打扰" />
+                    <div v-else-if="entry.item.id === 'quietRange'" class="ws-time-range" @click.stop>
+                      <label>开始<input v-model="preferences.quietStart" type="time"></label>
+                      <span class="ws-time-sep">至</span>
+                      <label>结束<input v-model="preferences.quietEnd" type="time"></label>
+                      <span class="quiet-badge" :class="{ active: isQuietActive }">
+                        {{ preferences.quietEnabled ? (isQuietActive ? '生效中' : '非时段') : '未开启' }}
+                      </span>
                     </div>
-                    <div v-if="relayState.officialNodes.length" class="relay-nodes-rows">
-                      <div v-for="node in relayState.officialNodes" :key="node.id" class="relay-node-row" :class="{ selected: node.selected }">
-                        <div class="relay-node-left">
-                          <strong>{{ node.name }}</strong>
-                        </div>
+
+                    <!-- 连接 -->
+                    <SettingsSegmented
+                      v-else-if="entry.item.id === 'serviceProfile'"
+                      :model-value="config.service_profile"
+                      :options="serviceProfileOptions"
+                      :disabled="pending"
+                      size="sm"
+                      aria-label="服务模式"
+                      @change="onPickServiceProfile"
+                    />
+                    <input v-else-if="entry.item.id === 'lanUrl'" v-model="config.lan" type="url" placeholder="http://192.168.1.10:8088" :disabled="pending" @click.stop>
+                    <input v-else-if="entry.item.id === 'wanUrl'" v-model="config.wan" type="url" placeholder="https://ops.example.com" :disabled="pending" @click.stop>
+                    <SettingsSegmented
+                      v-else-if="entry.item.id === 'connectionMode'"
+                      v-model="config.mode"
+                      :options="connectionModeOptions"
+                      :disabled="pending"
+                      size="sm"
+                      aria-label="连接方式"
+                    />
+                    <SettingsToggle
+                      v-else-if="entry.item.id === 'localAccelerate'"
+                      :model-value="config.service_profile === 'official' ? true : config.local_accelerate"
+                      :disabled="pending || config.service_profile === 'official'"
+                      aria-label="本机直连加速"
+                      @update:model-value="(val: boolean) => { if (config.service_profile !== 'official') config.local_accelerate = val }"
+                    />
+
+                    <!-- 性能 -->
+                    <SettingsSegmented
+                      v-else-if="entry.item.id === 'backgroundMemoryPolicy'"
+                      v-model="backgroundMemoryPolicy"
+                      :options="memoryPolicyOptions"
+                      size="sm"
+                      aria-label="后台内存回收策略"
+                    />
+                    <input
+                      v-else-if="entry.item.id === 'unloadAfterMinutes'"
+                      v-model.number="preferences.unloadAfterMinutes"
+                      type="number"
+                      min="5"
+                      max="120"
+                      aria-label="闲置时长"
+                      @click.stop
+                    >
+                    <SettingsToggle v-else-if="entry.item.id === 'performanceMode'" v-model="performanceMode" aria-label="性能模式" />
+
+                    <!-- 存储 -->
+                    <SettingsToggle v-else-if="entry.item.id === 'migrateLogs'" v-model="migrateLogsChecked" aria-label="迁移日志时自动转移旧文件" />
+                    <SettingsToggle v-else-if="entry.item.id === 'autoCleanUpdates'" v-model="preferences.autoCleanUpdates" aria-label="更新安装包自动清理" />
+                    <button v-else-if="entry.item.id === 'resetCache'" type="button" class="desktop-secondary ws-head-btn" @click.stop="emit('action', 'reset')">
+                      重建页面缓存
+                    </button>
+
+                    <!-- 更新 -->
+                    <SettingsSegmented
+                      v-else-if="entry.item.id === 'updateChannel'"
+                      v-model="preferences.updateChannel"
+                      :options="updateChannelOptions"
+                      :disabled="busy || pending"
+                      size="sm"
+                      aria-label="更新通道"
+                      @change="emit('save')"
+                    />
+                    <SettingsToggle v-else-if="entry.item.id === 'autoCheckUpdates'" v-model="preferences.autoCheckUpdates" aria-label="自动检查更新" />
+                    <SettingsToggle v-else-if="entry.item.id === 'autoDownloadUpdates'" v-model="preferences.autoDownloadUpdates" aria-label="自动下载更新" />
+
+                    <!-- 综合卡片类（内存/存储概览、中继池、关于）跳转到对应页面查看详情 -->
+                    <button v-else type="button" class="ws-search-go-btn" @click.stop="openSearchResult(entry)">
+                      前往 ›
+                    </button>
+                    <template v-if="entry.item.id === 'soundName'" #body>
+                      <SettingsSegmented
+                        v-model="preferences.soundName"
+                        :options="soundOptions"
+                        size="sm"
+                        wrap
+                        aria-label="通知提示音"
+                      />
+                    </template>
+                  </SettingsRow>
+                </SettingsSectionCard>
+              </div>
+            </template>
+
+            <div v-else class="ws-search-empty">
+              <Icon name="search" :size="24" />
+              <strong>未找到与“{{ effectiveQuery }}”相关的设置</strong>
+              <p>可以尝试搜索“主题”“快捷键”“托盘”“免打扰”“中继”或“D盘”。</p>
+              <button type="button" class="desktop-secondary" @click="clearSearch(true); searchInputRef?.focus()">清空搜索</button>
+            </div>
+          </div>
+
+          <!-- 分页内容视图 -->
+          <Transition v-else name="ws-page" mode="out-in">
+            <!-- 通用 -->
+            <div v-if="page === 'general'" key="general" class="ws-page-stack">
+              <SettingsSectionCard title="启动与窗口" icon="sliders">
+                <SettingsRow
+                  item-id="globalShortcut"
+                  title="唤起全局快捷键"
+                  :description="shortcutHintText"
+                  :flashing="flashingId === 'globalShortcut'"
+                >
+                  <input
+                    :value="formatShortcutDisplay(preferences.globalShortcut)"
+                    readonly
+                    placeholder="未设置"
+                    aria-label="唤起快捷键"
+                    @keydown="shortcut"
+                  >
+                </SettingsRow>
+                <SettingsRow
+                  item-id="openAtLogin"
+                  title="开机自启动"
+                  description="登录电脑后自动运行云舵。"
+                  :flashing="flashingId === 'openAtLogin'"
+                >
+                  <SettingsToggle v-model="preferences.openAtLogin" aria-label="开机自启动" />
+                </SettingsRow>
+                <SettingsRow
+                  item-id="startHidden"
+                  title="启动时收起到托盘"
+                  description="在后台自动连接服务并接收消息提醒。"
+                  :flashing="flashingId === 'startHidden'"
+                >
+                  <SettingsToggle v-model="preferences.startHidden" aria-label="启动时收起到托盘" />
+                </SettingsRow>
+                <SettingsRow
+                  item-id="closeAction"
+                  title="关闭主窗口时"
+                  description="收起后继续接收后台消息，退出则停止接收。"
+                  :flashing="flashingId === 'closeAction'"
+                >
+                  <SettingsSegmented v-model="preferences.closeAction" :options="closeActionOptions" aria-label="关闭主窗口时" />
+                </SettingsRow>
+              </SettingsSectionCard>
+            </div>
+
+            <!-- 外观（独立分类，参考 Win顺 外观设置） -->
+            <div v-else-if="page === 'appearance'" key="appearance" class="ws-page-stack">
+              <SettingsSectionCard title="主题与窗口质感" icon="palette">
+                <SettingsRow
+                  item-id="theme"
+                  title="主题"
+                  description="“跟随系统”时随 Windows 的浅色、深色模式自动切换。"
+                  :flashing="flashingId === 'theme'"
+                >
+                  <template #body>
+                    <SettingsThemePicker v-model="config.theme" />
+                  </template>
+                </SettingsRow>
+              </SettingsSectionCard>
+
+              <SettingsSectionCard title="视觉与显示" icon="sparkles">
+                <SettingsRow
+                  item-id="auroraGlow"
+                  title="炫彩流光效果"
+                  description="为窗口边缘、标题栏与液态玻璃底景增加柔和流动的极光炫彩高光，性能模式下自动暂停。"
+                  :flashing="flashingId === 'auroraGlow'"
+                >
+                  <SettingsToggle v-model="preferences.auroraGlow" aria-label="炫彩流光效果" />
+                </SettingsRow>
+                <SettingsRow
+                  item-id="desktopPet"
+                  title="显示小柚助手"
+                  description="在工作区中显示悬浮助手入口。"
+                  :flashing="flashingId === 'desktopPet'"
+                >
+                  <SettingsToggle v-model="preferences.desktopPet" aria-label="显示小柚助手" />
+                </SettingsRow>
+                <SettingsRow
+                  item-id="performanceMode"
+                  title="性能模式"
+                  description="降低透明度，关闭业务页动画、毛玻璃与 3D 特效。"
+                  :flashing="flashingId === 'performanceMode'"
+                >
+                  <SettingsToggle v-model="performanceMode" aria-label="性能模式" />
+                </SettingsRow>
+              </SettingsSectionCard>
+            </div>
+
+            <!-- 通知 -->
+            <div v-else-if="page === 'notifications'" key="notifications" class="ws-page-stack">
+              <SettingsSectionCard title="消息提醒" icon="bell">
+                <template #action>
+                  <button type="button" class="desktop-secondary ws-head-btn" :disabled="busy || !native" @click="inspect('test-notification')">
+                    测试系统通知
+                  </button>
+                </template>
+                <SettingsRow
+                  v-for="field in notificationFields"
+                  :key="field.key"
+                  :item-id="field.key"
+                  :title="field.label"
+                  :description="field.hint"
+                  :flashing="flashingId === field.key"
+                >
+                  <SettingsToggle v-model="preferences[field.key]" :aria-label="field.label" />
+                </SettingsRow>
+                <SettingsRow
+                  item-id="soundName"
+                  title="通知提示音"
+                  description="可选系统默认或云舵自带音色，点击右侧试听。"
+                  :flashing="flashingId === 'soundName'"
+                >
+                  <button type="button" class="desktop-secondary ws-head-btn" @click="inspect('sound')">试听</button>
+                  <template #body>
+                    <SettingsSegmented v-model="preferences.soundName" :options="soundOptions" size="sm" wrap aria-label="通知提示音" />
+                  </template>
+                </SettingsRow>
+              </SettingsSectionCard>
+
+              <SettingsSectionCard title="免打扰时段" icon="moon">
+                <SettingsRow
+                  item-id="quietEnabled"
+                  title="定时免打扰"
+                  description="按本机时间暂停系统通知、声音与托盘闪动，未读消息保留。"
+                  :flashing="flashingId === 'quietEnabled'"
+                >
+                  <SettingsToggle v-model="preferences.quietEnabled" aria-label="定时免打扰" />
+                </SettingsRow>
+                <SettingsRow
+                  item-id="quietRange"
+                  title="免打扰时间范围"
+                  description="支持跨午夜时段；开始与结束相同表示全天免打扰。"
+                  sub
+                  :flashing="flashingId === 'quietRange'"
+                >
+                  <div class="ws-time-range">
+                    <label>开始<input v-model="preferences.quietStart" type="time"></label>
+                    <span class="ws-time-sep">至</span>
+                    <label>结束<input v-model="preferences.quietEnd" type="time"></label>
+                    <span class="quiet-badge" :class="{ active: isQuietActive }">
+                      {{ preferences.quietEnabled ? (isQuietActive ? '生效中' : '非时段') : '未开启' }}
+                    </span>
+                  </div>
+                </SettingsRow>
+              </SettingsSectionCard>
+            </div>
+
+            <!-- 连接 -->
+            <div v-else-if="page === 'connection'" key="connection" class="ws-page-stack">
+              <SettingsSectionCard title="服务模式与连接" icon="globe">
+                <template #action>
+                  <button type="button" class="desktop-secondary ws-head-btn" :disabled="busy" @click="inspect('diagnose')">
+                    诊断远程通道
+                  </button>
+                </template>
+                <SettingsRow
+                  item-id="serviceProfile"
+                  title="服务模式"
+                  description="随时在官方云端与私有部署间切换，切换后自动关闭设置页并重连。"
+                  :flashing="flashingId === 'serviceProfile'"
+                >
+                  <SettingsSegmented
+                    :model-value="config.service_profile"
+                    :options="serviceProfileOptions"
+                    :disabled="pending"
+                    aria-label="服务模式"
+                    @change="onPickServiceProfile"
+                  />
+                </SettingsRow>
+
+                <SettingsRow
+                  title="当前连接状态"
+                  :description="connected
+                    ? (config.service_profile === 'official'
+                        ? (relayState.activeRelay ? `已通过「${relayState.activeRelay.name}」连接（${relayState.activeRelay.latencyMs} ms）` : '官方云端 + 本机加速已连接')
+                        : (localAccelerate ? '远程工作台已连接（本机直连加速已开启）' : '远程工作台已连接'))
+                    : '等待连接远程工作台'"
+                  sub
+                >
+                  <span class="ws-status-pill" :class="{ online: connected }">
+                    <i></i>{{ connected ? '已连接' : '等待连接' }}
+                  </span>
+                </SettingsRow>
+
+                <template v-if="config.service_profile !== 'official'">
+                  <SettingsRow
+                    item-id="lanUrl"
+                    title="内网地址"
+                    description="局域网或 VPN 直连地址。"
+                    :flashing="flashingId === 'lanUrl'"
+                  >
+                    <input v-model="config.lan" type="url" placeholder="http://192.168.1.10:8088" :disabled="pending">
+                  </SettingsRow>
+                  <SettingsRow
+                    item-id="wanUrl"
+                    title="外网地址"
+                    description="公网域名或端口映射地址。"
+                    :flashing="flashingId === 'wanUrl'"
+                  >
+                    <input v-model="config.wan" type="url" placeholder="https://ops.example.com" :disabled="pending">
+                  </SettingsRow>
+                  <SettingsRow
+                    item-id="connectionMode"
+                    title="连接方式"
+                    description="默认自动优先内网通道，内网不可达时自动切换外网。"
+                    :flashing="flashingId === 'connectionMode'"
+                  >
+                    <SettingsSegmented v-model="config.mode" :options="connectionModeOptions" :disabled="pending" aria-label="连接方式" />
+                  </SettingsRow>
+                  <SettingsRow
+                    item-id="localAccelerate"
+                    title="本机直连加速"
+                    description="文档与协作保留在远程工作台，仅将大文件直读发布、SSH 与日志切换为本机直连。"
+                    :flashing="flashingId === 'localAccelerate'"
+                  >
+                    <SettingsToggle v-model="config.local_accelerate" :disabled="pending" aria-label="本机直连加速" />
+                  </SettingsRow>
+                  <SettingsRow v-if="diagnostics.length" title="通道诊断结果" sub>
+                    <template #body>
+                      <div class="settings-diagnostics ws-diag-grid">
+                        <article v-for="item in diagnostics" :key="item.name" :class="{ online: item.online }">
+                          <div class="diag-head">
+                            <strong>{{ item.name }}</strong>
+                            <span class="diag-pill" :class="{ online: item.online }"><i></i>{{ item.online ? '正常' : '不可用' }}</span>
+                          </div>
+                          <small>响应延迟 {{ item.milliseconds }} ms</small>
+                        </article>
+                      </div>
+                    </template>
+                  </SettingsRow>
+                </template>
+                <template v-else>
+                  <SettingsRow
+                    item-id="localAccelerate"
+                    title="本机直连加速（官方云端强制开启）"
+                    :description="`发现服务：${officialEndpoint || '官方发现服务'}（仅拉取在线中继池，大文件与 SSH 凭据 100% 留在本机）。`"
+                    :flashing="flashingId === 'localAccelerate'"
+                  >
+                    <SettingsToggle :model-value="true" disabled aria-label="本机直连加速" />
+                  </SettingsRow>
+                </template>
+
+                <SettingsRow title="应用连接变更" description="修改服务模式或地址后，点击右侧按钮立即应用并重连。">
+                  <button type="button" class="desktop-primary ws-apply-btn" :disabled="pending" @click="emit('connect')">
+                    {{ pending ? '正在应用…' : '应用连接设置' }}
+                  </button>
+                </SettingsRow>
+              </SettingsSectionCard>
+
+              <SettingsSectionCard
+                v-if="config.service_profile === 'official'"
+                title="官方中继与故障切换"
+                icon="zap"
+                note="端到端 TLS 密文透传、不解密不落盘，实时优选最低延迟线路。"
+              >
+                <template #action>
+                  <button type="button" class="desktop-secondary ws-head-btn" :disabled="relayBusy" @click="loadRelayStatus(true)">
+                    {{ relayBusy ? '测速中…' : '↻ 重新测速' }}
+                  </button>
+                </template>
+
+                <SettingsRow
+                  item-id="officialRelayPool"
+                  title="官方中继池"
+                  :description="officialPoolSummary.connected
+                    ? `已连接 · ${officialPoolSummary.onlineCount} 个可用 · ${officialPoolSummary.latencyMs} ms`
+                    : officialPoolSummary.online
+                      ? `待命 · ${officialPoolSummary.onlineCount} 个可用${officialPoolSummary.latencyMs !== null ? ` · ${officialPoolSummary.latencyMs} ms` : ''}`
+                      : (officialPoolSummary.nodeCount === 0 ? '暂未发现节点' : '暂不可用')"
+                  :flashing="flashingId === 'officialRelayPool'"
+                >
+                  <button type="button" class="relay-expand-btn" @click="relayPoolExpanded = !relayPoolExpanded">
+                    {{ officialPoolSummary.nodeCount }} 个节点 {{ relayPoolExpanded ? '⌃' : '⌄' }}
+                  </button>
+                  <SettingsToggle
+                    :model-value="officialPoolSummary.enabled"
+                    :disabled="relayBusy"
+                    aria-label="启用官方中继池"
+                    @change="(val: boolean) => commitRelayConfig({ officialPoolEnabled: val })"
+                  />
+                </SettingsRow>
+
+                <SettingsRow v-if="relayPoolExpanded" title="官方可用线路" sub>
+                  <template #action></template>
+                  <template #body>
+                    <div v-if="relayState.officialNodes.length" class="ws-relay-nodes">
+                      <div v-for="node in relayState.officialNodes" :key="node.id" class="ws-relay-node" :class="{ selected: node.selected }">
+                        <strong>{{ node.name }}</strong>
                         <span class="relay-node-metric" :class="{ selected: node.selected, online: node.online }">
                           <template v-if="node.selected">● 已连接 · {{ node.milliseconds }} ms</template>
                           <template v-else-if="node.online">待命 · {{ node.milliseconds }} ms</template>
@@ -974,487 +1537,1084 @@ onUnmounted(() => {
                         </span>
                       </div>
                     </div>
-                    <p v-else class="relay-nodes-empty">暂未发现可用官方中继，请点击右上角「重新测速」刷新。</p>
+                    <p v-else class="ws-muted-line">暂未发现可用官方中继，请点击右上角「重新测速」刷新。</p>
+                  </template>
+                </SettingsRow>
+              </SettingsSectionCard>
+            </div>
+
+            <!-- 性能 -->
+            <div v-else-if="page === 'performance'" key="performance" class="ws-page-stack">
+              <SettingsSectionCard title="运行状况" icon="activity" note="统计当前桌面端进程的工作集，不包含远程服务器。">
+                <template #action>
+                  <button type="button" class="desktop-secondary ws-head-btn" :disabled="busy" @click="inspect('metrics')">立即刷新</button>
+                </template>
+                <div class="ws-card-pad" data-setting-id="memoryOverview" :class="{ flashing: flashingId === 'memoryOverview' }">
+                  <div class="metric-card-head">
+                    <div>
+                      <span class="metric-caption">云舵当前内存占用</span>
+                      <p class="settings-memory-total">{{ metricsData ? formatMb(metricsData.total) : '正在读取…' }}</p>
+                    </div>
+                    <div class="metric-cpu-pill">
+                      <span v-if="metricsData?.sampled">CPU {{ formatCpu(metricsData.cpu) }} · {{ metricsData.processes.length }} 个进程</span>
+                      <span v-else>{{ metricsData ? `采样基线建立中 · ${metricsData.processes.length} 个进程` : '读取中…' }}</span>
+                    </div>
                   </div>
+                  <svg class="segmented-bar" viewBox="0 0 1000 12" preserveAspectRatio="none" role="img" aria-label="各进程分组内存占比">
+                    <rect
+                      v-for="seg in runtimeSegments"
+                      :key="seg.name"
+                      :x="seg.x"
+                      y="0"
+                      :width="Math.max(seg.width, 0)"
+                      height="12"
+                      :class="`bar-tone-${seg.tone}`"
+                    >
+                      <title>{{ seg.name }}：{{ formatMb(seg.mb) }}（{{ seg.percent.toFixed(1) }}%）</title>
+                    </rect>
+                  </svg>
+                  <div class="metric-legend">
+                    <div v-for="seg in runtimeSegments" :key="seg.name" class="metric-legend-row">
+                      <div class="metric-legend-left">
+                        <i :class="`bar-tone-${seg.tone}`"></i>
+                        <strong>{{ seg.name }}</strong>
+                        <span class="metric-desc">{{ seg.description || groupDescriptions[seg.name] || '桌面端运行进程' }}</span>
+                      </div>
+                      <div class="metric-legend-right">
+                        <span class="metric-pct">{{ seg.percent.toFixed(0) }}%</span>
+                        <strong>{{ formatMb(seg.mb) }}</strong>
+                      </div>
+                    </div>
+                  </div>
+                  <p v-if="metricsStatus" class="metric-footnote">{{ metricsStatus }}</p>
                 </div>
-              </div>
-            </template>
-            <div class="settings-button-row">
-              <button class="desktop-primary" :disabled="pending" @click="emit('connect')">{{ pending ? '正在应用…' : '应用连接设置' }}</button>
-            </div>
-          </section>
+              </SettingsSectionCard>
 
-          <!-- 性能 -->
-          <section class="settings-continuous-section" data-settings-section="performance">
-            <div class="settings-section-heading first">
-              <h3>运行状况</h3>
-              <button class="desktop-secondary" :disabled="busy" @click="inspect('metrics')">立即刷新</button>
-            </div>
-            <p class="settings-origin">统计当前桌面端进程的工作集，不包含远程服务器。</p>
-
-            <article class="metric-card">
-              <div class="metric-card-head">
-                <div>
-                  <span class="metric-caption">云舵当前内存占用</span>
-                  <p class="settings-memory-total">{{ metricsData ? formatMb(metricsData.total) : '正在读取…' }}</p>
+              <SettingsSectionCard title="各个进程" icon="list">
+                <template #action>
+                  <button type="button" class="desktop-secondary ws-head-btn" @click="emit('action', 'memory')">释放工作区内存</button>
+                </template>
+                <div class="ws-card-pad">
+                  <div v-if="metricsData?.processes?.length" class="runtime-process-list ws-proc-list">
+                    <div v-for="proc in metricsData.processes" :key="proc.pid" class="runtime-process-item ws-inset-item">
+                      <div class="runtime-process-main">
+                        <div class="runtime-process-id">
+                          <strong>{{ proc.name }}</strong>
+                          <span v-if="proc.role" class="process-role-tag">{{ proc.role }}</span>
+                          <small>PID {{ proc.pid || '—' }}</small>
+                        </div>
+                        <div class="runtime-process-nums">
+                          <span class="process-cpu">CPU {{ formatCpu(proc.cpu) }}</span>
+                          <strong>{{ formatMb(proc.workingSetSize) }}</strong>
+                        </div>
+                      </div>
+                      <div class="process-mini-track">
+                        <span :style="{ width: Math.min(100, (proc.workingSetSize / maxProcessMb) * 100).toFixed(1) + '%' }"></span>
+                      </div>
+                    </div>
+                  </div>
+                  <p v-else class="ws-muted-line">暂无进程明细</p>
                 </div>
-                <div class="metric-cpu-pill">
-                  <span v-if="metricsData?.sampled">CPU {{ formatCpu(metricsData.cpu) }} · {{ metricsData.processes.length }} 个进程</span>
-                  <span v-else>{{ metricsData ? `采样基线建立中 · ${metricsData.processes.length} 个进程` : '读取中…' }}</span>
-                </div>
-              </div>
+              </SettingsSectionCard>
 
-              <svg class="segmented-bar" viewBox="0 0 1000 12" preserveAspectRatio="none" role="img" aria-label="各进程分组内存占比">
-                <rect
-                  v-for="seg in runtimeSegments"
-                  :key="seg.name"
-                  :x="seg.x"
-                  y="0"
-                  :width="Math.max(seg.width, 0)"
-                  height="12"
-                  :class="`bar-tone-${seg.tone}`"
+              <SettingsSectionCard title="内存回收策略" icon="cpu">
+                <SettingsRow
+                  item-id="backgroundMemoryPolicy"
+                  title="后台内存回收策略"
+                  description="收起窗口后释放业务页资源，保留系统通知、托盘与常驻插件，重新打开自动恢复。"
+                  :flashing="flashingId === 'backgroundMemoryPolicy'"
                 >
-                  <title>{{ seg.name }}：{{ formatMb(seg.mb) }}（{{ seg.percent.toFixed(1) }}%）</title>
-                </rect>
-              </svg>
-
-              <div class="metric-legend">
-                <div v-for="seg in runtimeSegments" :key="seg.name" class="metric-legend-row">
-                  <div class="metric-legend-left">
-                    <i :class="`bar-tone-${seg.tone}`"></i>
-                    <strong>{{ seg.name }}</strong>
-                    <span class="metric-desc">{{ seg.description || groupDescriptions[seg.name] || '桌面端运行进程' }}</span>
-                  </div>
-                  <div class="metric-legend-right">
-                    <span class="metric-pct">{{ seg.percent.toFixed(0) }}%</span>
-                    <strong>{{ formatMb(seg.mb) }}</strong>
-                  </div>
-                </div>
-              </div>
-              <p v-if="metricsStatus" class="metric-footnote">{{ metricsStatus }}</p>
-            </article>
-
-            <div class="settings-section-heading">
-              <h3>各个进程</h3>
-              <button class="desktop-secondary" @click="emit('action', 'memory')">释放工作区内存</button>
-            </div>
-            <div class="runtime-process-list">
-              <div v-for="proc in metricsData?.processes || []" :key="proc.pid" class="runtime-process-item">
-                <div class="runtime-process-main">
-                  <div class="runtime-process-id">
-                    <strong>{{ proc.name }}</strong>
-                    <span v-if="proc.role" class="process-role-tag">{{ proc.role }}</span>
-                    <small>PID {{ proc.pid || '—' }}</small>
-                  </div>
-                  <div class="runtime-process-nums">
-                    <span class="process-cpu">CPU {{ formatCpu(proc.cpu) }}</span>
-                    <strong>{{ formatMb(proc.workingSetSize) }}</strong>
-                  </div>
-                </div>
-                <div class="process-mini-track">
-                  <span :style="{ width: Math.min(100, (proc.workingSetSize / maxProcessMb) * 100).toFixed(1) + '%' }"></span>
-                </div>
-              </div>
-              <p v-if="!metricsData?.processes?.length" class="settings-origin">暂无进程明细</p>
-            </div>
-
-            <div class="settings-section-heading">
-              <h3>性能设置</h3>
-            </div>
-            <label class="settings-row">
-              <span><strong>后台内存回收策略</strong><small>收起窗口后释放业务页资源，保留系统通知、托盘与常驻插件，重新打开自动恢复。</small></span>
-              <select v-model="backgroundMemoryPolicy">
-                <option value="immediate">缩小到后台/托盘立即释放</option>
-                <option value="idle">托盘闲置后释放</option>
-                <option value="off">关闭自动释放</option>
-              </select>
-            </label>
-            <label v-if="backgroundMemoryPolicy === 'idle'" class="settings-row">
-              <span><strong>闲置时长（分钟）</strong><small>范围 5–120 分钟。</small></span>
-              <input v-model.number="preferences.unloadAfterMinutes" type="number" min="5" max="120">
-            </label>
-            <label class="settings-row">
-              <span><strong>性能模式</strong><small>降低透明度，关闭业务页动画、毛玻璃与 3D 特效。</small></span>
-              <input type="checkbox" :checked="config.glass === 'reduced'" @change="config.glass = ($event.target as HTMLInputElement).checked ? 'reduced' : 'full'">
-            </label>
-            <label class="settings-row">
-              <span><strong>页面缩放</strong><small>{{ zoomHintText }}</small></span>
-              <select v-model.number="preferences.zoomFactor">
-                <option v-for="value in [.8, .9, 1, 1.1, 1.2, 1.3, 1.4, 1.5]" :key="value" :value="value">{{ Math.round(value * 100) }}%</option>
-              </select>
-            </label>
-          </section>
-
-          <!-- 存储 -->
-          <section class="settings-continuous-section" data-settings-section="storage">
-            <div class="settings-section-heading first">
-              <h3>本机存储占用</h3>
-              <div class="settings-button-row">
-                <button class="desktop-primary" :disabled="busy" @click="migrateAllToDDrive()">一键迁移到 D 盘</button>
-                <button class="desktop-secondary" :disabled="busy" @click="inspect('storage')">刷新</button>
-              </div>
-            </div>
-
-            <article class="metric-card">
-              <div class="metric-card-head">
-                <div>
-                  <span class="metric-caption">云舵本机总占用</span>
-                  <p class="settings-memory-total">{{ storageData ? formatBytes(storageData.total) : '正在统计…' }}</p>
-                </div>
-                <span class="metric-cpu-pill">仅统计本机文件</span>
-              </div>
-
-              <svg class="segmented-bar storage-bar" viewBox="0 0 1000 16" preserveAspectRatio="none" role="img" aria-label="本机存储分类占用">
-                <rect
-                  v-for="seg in storageSegments"
-                  :key="seg.id"
-                  :x="seg.x"
-                  y="0"
-                  :width="Math.max(seg.width, 0)"
-                  height="16"
-                  :class="`storage-tone-${seg.id}`"
+                  <SettingsSegmented v-model="backgroundMemoryPolicy" :options="memoryPolicyOptions" aria-label="后台内存回收策略" />
+                </SettingsRow>
+                <SettingsRow
+                  v-if="backgroundMemoryPolicy === 'idle'"
+                  item-id="unloadAfterMinutes"
+                  title="闲置时长（分钟）"
+                  description="范围 5–120 分钟。"
+                  sub
+                  :flashing="flashingId === 'unloadAfterMinutes'"
                 >
-                  <title>{{ seg.name }}：{{ formatBytes(seg.bytes) }}（{{ seg.percent.toFixed(1) }}%）</title>
-                </rect>
-              </svg>
+                  <input v-model.number="preferences.unloadAfterMinutes" type="number" min="5" max="120" aria-label="闲置时长">
+                </SettingsRow>
+              </SettingsSectionCard>
+            </div>
 
-              <div class="storage-legend-grid">
-                <div v-for="seg in storageSegments" :key="seg.id" class="storage-legend-item">
-                  <i :class="`storage-tone-${seg.id}`"></i>
-                  <span class="storage-legend-name">{{ seg.name }}</span>
-                  <strong>{{ formatBytes(seg.bytes) }}</strong>
+            <!-- 存储 -->
+            <div v-else-if="page === 'storage'" key="storage" class="ws-page-stack">
+              <SettingsSectionCard title="本机存储占用" icon="hard-drive" note="服务器上的安装包、备份与业务日志不计入此处。运行日志默认保留最近 7 天，单日上限 5 MB。">
+                <template #action>
+                  <button type="button" class="desktop-primary ws-head-btn" :disabled="busy" @click="migrateAllToDDrive()">一键迁移到 D 盘</button>
+                  <button type="button" class="desktop-secondary ws-head-btn" :disabled="busy" @click="inspect('storage')">刷新</button>
+                </template>
+                <div class="ws-card-pad" data-setting-id="storageOverview" :class="{ flashing: flashingId === 'storageOverview' }">
+                  <div class="metric-card-head">
+                    <div>
+                      <span class="metric-caption">云舵本机总占用</span>
+                      <p class="settings-memory-total">{{ storageData ? formatBytes(storageData.total) : '正在统计…' }}</p>
+                    </div>
+                    <span class="metric-cpu-pill">仅统计本机文件</span>
+                  </div>
+                  <svg class="segmented-bar storage-bar" viewBox="0 0 1000 16" preserveAspectRatio="none" role="img" aria-label="本机存储分类占用">
+                    <rect
+                      v-for="seg in storageSegments"
+                      :key="seg.id"
+                      :x="seg.x"
+                      y="0"
+                      :width="Math.max(seg.width, 0)"
+                      height="16"
+                      :class="`storage-tone-${seg.id}`"
+                    >
+                      <title>{{ seg.name }}：{{ formatBytes(seg.bytes) }}（{{ seg.percent.toFixed(1) }}%）</title>
+                    </rect>
+                  </svg>
+                  <div class="storage-legend-grid">
+                    <div v-for="seg in storageSegments" :key="seg.id" class="storage-legend-item">
+                      <i :class="`storage-tone-${seg.id}`"></i>
+                      <span class="storage-legend-name">{{ seg.name }}</span>
+                      <strong>{{ formatBytes(seg.bytes) }}</strong>
+                    </div>
+                  </div>
+                  <p v-if="storageStatus" class="metric-footnote">{{ storageStatus }}</p>
                 </div>
-              </div>
-              <p v-if="storageStatus" class="metric-footnote">{{ storageStatus }}</p>
-            </article>
+              </SettingsSectionCard>
 
-            <p class="settings-origin">服务器上的安装包、备份与业务日志不计入此处。运行日志默认保留最近 7 天，单日上限 5 MB。</p>
-
-            <div class="settings-section-heading">
-              <h3>各文件夹的存储用量</h3>
-            </div>
-            <div v-for="folder in storageData?.folders || []" :key="folder.name" class="settings-storage-folder">
-              <div>
-                <strong>{{ { data: '应用数据', logs: '本地运行日志', updates: '更新安装包' }[folder.name] }}</strong>
-                <small :title="folder.path">{{ folder.path }}</small>
-              </div>
-              <span class="storage-folder-size">{{ formatBytes(folder.bytes) }}</span>
-              <div class="storage-folder-actions">
-                <button class="desktop-secondary" :disabled="busy" @click="pickAndMigrate(folder.name, folder.path)">迁移</button>
-                <button class="desktop-secondary" @click="inspect('open-' + folder.name)">浏览</button>
-              </div>
-            </div>
-
-            <div class="settings-section-heading">
-              <h3>自动清理与维护</h3>
-            </div>
-            <label class="storage-migrate-row">
-              <input v-model="migrateLogsChecked" type="checkbox">
-              <span>迁移日志目录时自动转移原目录中的云舵日志文件</span>
-            </label>
-            <label class="settings-row">
-              <span><strong>更新安装包自动清理</strong><small>启动客户端及安装新版后，自动清理过期的旧安装包和下载残留。</small></span>
-              <input v-model="preferences.autoCleanUpdates" type="checkbox">
-            </label>
-            <div class="settings-button-row">
-              <button class="desktop-secondary" :disabled="busy" @click="cleanOldUpdatesNow()">立即清理旧更新包</button>
-              <button class="desktop-secondary" @click="emit('action', 'reset')">重建页面缓存</button>
-            </div>
-            <p class="settings-origin" style="margin-top:10px">本地日志仅记录运行事件，不记录账号、Cookie 或消息正文。</p>
-          </section>
-
-          <!-- 更新 -->
-          <section class="settings-continuous-section" data-settings-section="updates">
-            <h3>软件更新</h3>
-            <p class="settings-origin">当前版本 v{{ version || updateInfo?.current || '0.2.6' }} · {{ preferences.updateChannel === 'beta' ? '抢先版' : '稳定版' }}更新通道</p>
-            <label class="settings-row">
-              <span><strong>更新通道</strong><small>{{ preferences.updateChannel === 'beta' ? '提前体验新功能，可能包含尚未充分验证的改动。' : '接收经过验证的正式版本，适合日常使用。' }}切回稳定版不会自动降级。</small></span>
-              <select v-model="preferences.updateChannel" aria-label="更新通道" :disabled="busy || pending" @change="emit('save')">
-                <option value="stable">稳定版</option>
-                <option value="beta">抢先版</option>
-              </select>
-            </label>
-            <label class="settings-row">
-              <span><strong>自动检查更新</strong><small>启动后及每 15 分钟自动检测更新通道，Windows 与 macOS 均支持自动覆盖升级并重启（无写入权限时自动回退为手动安装）。</small></span>
-              <input v-model="preferences.autoCheckUpdates" type="checkbox">
-            </label>
-            <article v-if="updateInfo?.hasUpdate" class="metric-card" style="margin-top:14px">
-              <div class="metric-card-head" style="margin-bottom:8px">
-                <div>
-                  <span class="metric-caption">发现可升级版本</span>
-                  <p class="settings-memory-total" style="font-size:20px">v{{ updateInfo.version }}</p>
+              <SettingsSectionCard title="文件夹用量与迁移" icon="folder">
+                <template v-if="storageData?.folders?.length">
+                  <SettingsRow
+                    v-for="folder in storageData.folders"
+                    :key="folder.name"
+                    item-id="storageFolders"
+                    :title="{ data: '应用数据', logs: '本地运行日志', updates: '更新安装包' }[folder.name]"
+                    :description="folder.path"
+                    :flashing="flashingId === 'storageFolders'"
+                  >
+                    <span class="storage-folder-size">{{ formatBytes(folder.bytes) }}</span>
+                    <button type="button" class="desktop-secondary ws-head-btn" :disabled="busy" @click="pickAndMigrate(folder.name, folder.path)">迁移</button>
+                    <button type="button" class="desktop-secondary ws-head-btn" @click="inspect('open-' + folder.name)">浏览</button>
+                  </SettingsRow>
+                </template>
+                <div v-else class="ws-card-pad">
+                  <p class="ws-muted-line">正在读取文件夹用量…</p>
                 </div>
-                <span v-if="updateInfo.size" class="metric-cpu-pill">{{ formatBytes(updateInfo.size) }}</span>
-              </div>
-              <p v-if="updateInfo.notes" class="settings-origin" style="white-space:pre-wrap;margin-bottom:12px">{{ updateInfo.notes }}</p>
-              <div class="settings-button-row">
-                <button class="desktop-primary" style="width:auto" :disabled="busy || pending" @click="startStandaloneUpdate()">{{ busy ? '正在打开更新窗口…' : updateInfo.ready ? (updateInfo.installMode === 'manual' ? '前往安装新版' : '立即重启更新') : '立即更新' }}</button>
-                <button
-                  type="button"
-                  class="desktop-secondary"
-                  @click="emit('show-update-notes', { mode: 'available', version: updateInfo.version, publishedAt: updateInfo.publishedAt, notes: updateInfo.notes, releaseUrl: updateInfo.releaseUrl, releases: updateInfo.releases, size: updateInfo.size, ready: updateInfo.ready, installMode: updateInfo.installMode })"
-                >查看更新详情</button>
-              </div>
-            </article>
-            <div class="settings-button-row" style="margin-top:16px">
-              <button class="desktop-secondary" :disabled="busy || pending" @click="inspect('update-status')">{{ busy ? '正在检查…' : '检查更新' }}</button>
-              <button type="button" class="desktop-secondary" @click="emit('show-update-notes', { mode: 'history' })">查看更新内容</button>
-            </div>
-            <p class="settings-origin" style="margin-top:14px">Windows 与 macOS 均支持一键下载校验、自动关闭程序覆盖原应用并重启新版；若 Mac 当前目录无写入权限，将自动回退为打开 DMG 手动替换。</p>
-          </section>
+              </SettingsSectionCard>
 
-          <!-- 关于 -->
-          <section class="settings-continuous-section" data-settings-section="about">
-            <h3>关于云舵</h3>
-            <div class="settings-about-card">
-              <div class="settings-about-mark">
-                <span class="about-emblem"><Icon name="compass" :size="30" /></span>
-                <strong>云舵</strong>
-                <span>统一运维、数据库与发布工作台</span>
-              </div>
-              <dl class="about-meta-list">
-                <div><dt>客户端版本</dt><dd>v{{ version || updateInfo?.current || '0.2.6' }}</dd></div>
-                <div><dt>桌面架构</dt><dd>Rust · Tauri 2</dd></div>
-                <div><dt>作者</dt><dd>Lethe</dd></div>
-                <div><dt>GitHub</dt><dd><a href="https://github.com/alove77580/opsdeck" target="_blank" rel="noopener noreferrer" @click.prevent="openExternalUrl(PROJECT_GITHUB_URL)">github.com/alove77580/opsdeck</a></dd></div>
-                <div><dt>个人网站</dt><dd><a href="https://github.com/alove77580/opsdeck" target="_blank" rel="noopener noreferrer" @click.prevent="openExternalUrl('https://github.com/alove77580/opsdeck')">opsdeck.dev</a></dd></div>
-                <div><dt>连接状态</dt><dd>{{ connected ? '服务已连接' : '自动检测内外网连接' }}</dd></div>
-              </dl>
-              <p class="settings-origin" style="margin-top:18px">如果云舵帮到了你，欢迎在 GitHub 点一颗 Star，支持我们持续完善。</p>
-              <div class="settings-button-row" style="margin-top:14px">
-                <button type="button" class="desktop-primary" @click="openExternalUrl(PROJECT_GITHUB_URL)">去 GitHub 点 Star ↗</button>
-                <button type="button" class="desktop-secondary" @click="emit('show-update-notes', { mode: 'history' })">查看更新内容</button>
-              </div>
+              <SettingsSectionCard title="自动清理与维护" icon="trash" note="本地日志仅记录运行事件，不记录账号、Cookie 或消息正文。">
+                <SettingsRow
+                  item-id="migrateLogs"
+                  title="迁移日志时自动转移旧文件"
+                  description="更改日志目录时，同时转移原目录中的云舵日志文件。"
+                  :flashing="flashingId === 'migrateLogs'"
+                >
+                  <SettingsToggle v-model="migrateLogsChecked" aria-label="迁移日志时自动转移旧文件" />
+                </SettingsRow>
+                <SettingsRow
+                  item-id="autoCleanUpdates"
+                  title="更新安装包自动清理"
+                  description="启动客户端及安装新版后，自动清理过期的旧安装包和下载残留。"
+                  :flashing="flashingId === 'autoCleanUpdates'"
+                >
+                  <SettingsToggle v-model="preferences.autoCleanUpdates" aria-label="更新安装包自动清理" />
+                </SettingsRow>
+                <SettingsRow
+                  item-id="resetCache"
+                  title="维护操作"
+                  description="手动清理旧更新包，或在页面异常时重建网页缓存。"
+                  :flashing="flashingId === 'resetCache'"
+                >
+                  <button type="button" class="desktop-secondary ws-head-btn" :disabled="busy" @click="cleanOldUpdatesNow()">清理旧更新包</button>
+                  <button type="button" class="desktop-secondary ws-head-btn" @click="emit('action', 'reset')">重建页面缓存</button>
+                </SettingsRow>
+              </SettingsSectionCard>
             </div>
-          </section>
 
+            <!-- 更新 -->
+            <div v-else-if="page === 'updates'" key="updates" class="ws-page-stack">
+              <SettingsSectionCard
+                title="软件更新"
+                icon="refresh"
+                :note="`当前版本 v${version || updateInfo?.current || '0.2.38'} · ${preferences.updateChannel === 'beta' ? '抢先版' : '稳定版'}更新通道`"
+              >
+                <SettingsRow
+                  item-id="updateChannel"
+                  title="更新通道"
+                  :description="`${preferences.updateChannel === 'beta' ? '提前体验新功能，可能包含尚未充分验证的改动。' : '接收经过验证的正式版本，适合日常使用。'}切回稳定版不会自动降级。`"
+                  :flashing="flashingId === 'updateChannel'"
+                >
+                  <SettingsSegmented
+                    v-model="preferences.updateChannel"
+                    :options="updateChannelOptions"
+                    :disabled="busy || pending"
+                    aria-label="更新通道"
+                    @change="emit('save')"
+                  />
+                </SettingsRow>
+                <SettingsRow
+                  item-id="autoCheckUpdates"
+                  title="自动检查更新"
+                  description="启动后及每 15 分钟自动检测更新通道，Windows 与 macOS 均支持自动覆盖升级并重启。"
+                  :flashing="flashingId === 'autoCheckUpdates'"
+                >
+                  <SettingsToggle v-model="preferences.autoCheckUpdates" aria-label="自动检查更新" />
+                </SettingsRow>
+                <SettingsRow
+                  item-id="autoDownloadUpdates"
+                  title="自动下载更新"
+                  description="检测到新版本后在后台静默下载，下载完成后提示重启并自动更新。"
+                  :flashing="flashingId === 'autoDownloadUpdates'"
+                >
+                  <SettingsToggle v-model="preferences.autoDownloadUpdates" aria-label="自动下载更新" />
+                </SettingsRow>
+                <SettingsRow title="检查与更新日志" description="手动检查当前通道是否有新版本，或查看历史更新内容。">
+                  <button type="button" class="desktop-secondary ws-head-btn" :disabled="busy || pending" @click="inspect('update-status')">
+                    {{ busy ? '正在检查…' : '检查更新' }}
+                  </button>
+                  <button type="button" class="desktop-secondary ws-head-btn" @click="emit('show-update-notes', { mode: 'history' })">
+                    更新内容
+                  </button>
+                </SettingsRow>
+              </SettingsSectionCard>
+
+              <SettingsSectionCard v-if="updateInfo?.hasUpdate" title="发现可升级版本" icon="download">
+                <div class="ws-card-pad">
+                  <div class="metric-card-head" style="margin-bottom:8px">
+                    <div>
+                      <span class="metric-caption">新版本已就绪</span>
+                      <p class="settings-memory-total" style="font-size:20px">v{{ updateInfo.version }}</p>
+                    </div>
+                    <span v-if="updateInfo.size" class="metric-cpu-pill">{{ formatBytes(updateInfo.size) }}</span>
+                  </div>
+                  <p v-if="updateInfo.notes" class="ws-muted-line" style="white-space:pre-wrap;margin-bottom:12px">{{ updateInfo.notes }}</p>
+                  <div class="settings-button-row">
+                    <button type="button" class="desktop-primary ws-apply-btn" :disabled="busy || pending" @click="startStandaloneUpdate()">
+                      {{ busy ? '正在打开更新窗口…' : updateInfo.ready ? (updateInfo.installMode === 'manual' ? '前往安装新版' : '立即重启更新') : '立即更新' }}
+                    </button>
+                    <button
+                      type="button"
+                      class="desktop-secondary ws-head-btn"
+                      @click="emit('show-update-notes', { mode: 'available', version: updateInfo.version, publishedAt: updateInfo.publishedAt, notes: updateInfo.notes, releaseUrl: updateInfo.releaseUrl, releases: updateInfo.releases, size: updateInfo.size, ready: updateInfo.ready, installMode: updateInfo.installMode })"
+                    >
+                      查看更新详情
+                    </button>
+                  </div>
+                </div>
+              </SettingsSectionCard>
+            </div>
+
+            <!-- 关于 -->
+            <div v-else-if="page === 'about'" key="about" class="ws-page-stack">
+              <SettingsSectionCard>
+                <div class="ws-card-pad ws-about-banner" data-setting-id="aboutProduct" :class="{ flashing: flashingId === 'aboutProduct' }">
+                  <div class="ws-about-hero-left">
+                    <span class="about-emblem ws-about-emblem"><Icon name="compass" :size="30" /></span>
+                    <div class="ws-about-title-group">
+                      <div class="ws-about-name-row">
+                        <strong>云舵</strong>
+                        <span class="ws-about-ver-pill">v{{ version || updateInfo?.current || '0.2.38' }}</span>
+                        <span class="ws-status-pill" :class="{ online: connected }">
+                          <i></i>{{ connected ? '已连接' : '等待连接' }}
+                        </span>
+                      </div>
+                      <small>统一运维、数据库、SSH 终端与自动化发布工作台</small>
+                    </div>
+                  </div>
+                  <div class="ws-about-actions">
+                    <button type="button" class="desktop-primary ws-apply-btn" @click="openExternalUrl('https://opsdeck.itzkb.cn/')">访问官网 ↗</button>
+                    <button type="button" class="desktop-secondary ws-head-btn" @click="openExternalUrl(PROJECT_GITHUB_URL)">GitHub 点 Star ↗</button>
+                    <button type="button" class="desktop-secondary ws-head-btn" @click="emit('show-update-notes', { mode: 'history' })">更新日志</button>
+                  </div>
+                </div>
+              </SettingsSectionCard>
+
+              <SettingsSectionCard title="产品与链接" icon="globe">
+                <SettingsRow title="官方网站" description="获取最新版本、使用文档与官方云端服务。">
+                  <a class="ws-about-link" href="https://opsdeck.itzkb.cn/" target="_blank" rel="noopener noreferrer" @click.prevent="openExternalUrl('https://opsdeck.itzkb.cn/')">opsdeck.itzkb.cn ↗</a>
+                </SettingsRow>
+                <SettingsRow title="开源仓库" description="查看完整源码、提交 Issue 或参与贡献。">
+                  <a class="ws-about-link" href="https://github.com/alove77580/opsdeck" target="_blank" rel="noopener noreferrer" @click.prevent="openExternalUrl(PROJECT_GITHUB_URL)">github.com/alove77580/opsdeck ↗</a>
+                </SettingsRow>
+                <SettingsRow title="个人网站" description="作者主页与技术分享。">
+                  <a class="ws-about-link" href="https://github.com/alove77580/opsdeck" target="_blank" rel="noopener noreferrer" @click.prevent="openExternalUrl('https://github.com/alove77580/opsdeck')">opsdeck.dev ↗</a>
+                </SettingsRow>
+                <SettingsRow title="作者" description="云舵桌面端与服务端维护者。">
+                  <span class="ws-about-value">Lethe</span>
+                </SettingsRow>
+              </SettingsSectionCard>
+
+              <SettingsSectionCard title="运行环境" icon="cpu">
+                <SettingsRow title="客户端版本" :description="`当前更新通道：${preferences.updateChannel === 'beta' ? '抢先版' : '稳定版'}`">
+                  <span class="ws-about-value mono">v{{ version || updateInfo?.current || '0.2.38' }}</span>
+                </SettingsRow>
+                <SettingsRow title="桌面架构" description="原生高性能桌面壳与本机直连加速引擎。">
+                  <span class="ws-about-value">Rust · Tauri 2</span>
+                </SettingsRow>
+                <SettingsRow title="服务模式" description="可在顶部栏插件旁或「连接」页随时切换。">
+                  <span class="ws-about-value">{{ config.service_profile === 'official' ? '官方云端 + 本机加速' : '私有 / 自托管部署' }}</span>
+                </SettingsRow>
+              </SettingsSectionCard>
+
+              <p class="ws-about-note">如果云舵帮到了你，欢迎前往 GitHub 点一颗 Star 支持持续完善。</p>
+            </div>
+          </Transition>
         </main>
-      </div>
 
-      <div v-if="warning || failure || feedback" class="settings-sticky-status">
-        <p v-if="warning" class="settings-feedback" role="status">{{ warning }}</p>
-        <p v-if="failure" class="desktop-error" role="alert">{{ failure }}</p>
-        <p v-if="feedback" class="settings-feedback" role="status">{{ feedback }}</p>
+        <!-- 轻量悬浮胶囊提示（自适应宽度、无双层框、普通反馈自动消失） -->
+        <Transition name="ws-toast">
+          <div v-if="warning || failure || feedback" class="ws-status-toast" :class="{ error: !!failure, warn: !failure && !!warning }">
+            <span class="ws-toast-dot" aria-hidden="true"></span>
+            <p v-if="failure" role="alert">{{ failure }}</p>
+            <p v-else-if="warning" role="status">{{ warning }}</p>
+            <p v-else role="status">{{ feedback }}</p>
+            <button v-if="failure || feedback" type="button" class="ws-toast-close" aria-label="关闭提示" @click="dismissFeedback()">
+              <Icon name="close" :size="12" />
+            </button>
+          </div>
+        </Transition>
       </div>
-
-      <footer>
-        <span>修改后自动保存至当前电脑</span>
-        <div class="settings-button-row">
-          <button class="desktop-primary" :disabled="pending" @click="emit('close')">完成</button>
-        </div>
-      </footer>
     </section>
   </div>
 </template>
 
 <style scoped>
-/* 浅色模式默认高对比度语义色板，深色模式由 :root[data-rust-theme=dark] 覆盖 */
-.relay-panel {
-  --rl-bg: var(--surface, #ffffff);
-  --rl-card-bg: var(--surface-2, #f8fafc);
-  --rl-drawer-bg: rgba(15, 23, 42, 0.035);
-  --rl-row-bg: #ffffff;
-  --rl-border: rgba(15, 23, 42, 0.12);
-  --rl-border-soft: rgba(15, 23, 42, 0.08);
-  --rl-text: var(--text, #0f172a);
-  --rl-muted: var(--text-3, #475569);
-  --rl-ok: #15803d;
-  --rl-ok-dot: #16a34a;
-  --rl-ok-bg: rgba(22, 163, 74, 0.1);
-  --rl-ok-border: rgba(22, 163, 74, 0.38);
-  --rl-warn: #b45309;
-  --rl-pill-bg: rgba(37, 99, 235, 0.1);
-  --rl-pill-fg: #1d4ed8;
-  --rl-btn-bg: #ffffff;
-  --rl-btn-hover: rgba(15, 23, 42, 0.05);
+/* ========== 一体化双栏设置外壳（参考 WinShun SettingsWindow） ========== */
+.ws-overlay {
+  padding: 24px;
+}
+.ws-settings-shell {
+  --ws-shell-bg: var(--desktop-popover, rgba(248, 250, 254, 0.92));
+  --ws-sidebar-bg: rgba(15, 23, 42, 0.03);
+  --ws-border: rgba(15, 23, 42, 0.09);
+  --ws-nav-hover: rgba(15, 23, 42, 0.048);
+  --ws-nav-active: rgba(15, 23, 42, 0.075);
+  --ws-input-bg: rgba(255, 255, 255, 0.72);
+  --ws-input-border: rgba(15, 23, 42, 0.12);
+  --ws-kbd-bg: rgba(15, 23, 42, 0.055);
+  --ws-toast-bg: rgba(255, 255, 255, 0.92);
 
-  margin-top: 14px;
-  padding: 16px;
-  border-radius: 14px;
-  border: 1px solid var(--rl-border);
-  background: var(--rl-bg);
-  color: var(--rl-text);
+  display: grid;
+  grid-template-columns: 192px minmax(0, 1fr);
+  width: min(940px, calc(100vw - 32px));
+  height: min(650px, calc(100dvh - var(--desktop-height, 44px) - 44px));
+  min-height: 460px;
+  border-radius: 16px;
+  border: 1px solid var(--ws-border);
+  background: var(--ws-shell-bg);
+  box-shadow: var(--shadow-modal);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  overflow: hidden;
+  color: var(--glass-ink);
+}
+:global(:root[data-rust-theme=dark] .ws-settings-shell) {
+  --ws-shell-bg: linear-gradient(160deg, rgba(26, 27, 32, 0.96) 0%, rgba(19, 20, 24, 0.96) 100%);
+  --ws-sidebar-bg: rgba(0, 0, 0, 0.22);
+  --ws-border: rgba(255, 255, 255, 0.085);
+  --ws-nav-hover: rgba(255, 255, 255, 0.06);
+  --ws-nav-active: rgba(255, 255, 255, 0.1);
+  --ws-input-bg: rgba(255, 255, 255, 0.07);
+  --ws-input-border: rgba(255, 255, 255, 0.13);
+  --ws-kbd-bg: rgba(255, 255, 255, 0.09);
+  --ws-toast-bg: rgba(32, 34, 41, 0.96);
+}
+:global(:root[data-rust-glass=reduced] .ws-settings-shell) {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: var(--glass-solid);
+}
+
+/* ========== 左侧导航栏 ========== */
+.ws-sidebar {
+  display: flex;
+  flex-direction: column;
+  padding: 14px 12px 12px;
+  background: var(--ws-sidebar-bg);
+  border-right: 1px solid var(--ws-border);
+  min-height: 0;
+  gap: 12px;
+}
+.ws-sidebar-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 4px 0;
+}
+.ws-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--glass-ink);
+  letter-spacing: -0.01em;
+}
+.ws-brand-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: var(--glass-accent-soft);
+  color: var(--glass-accent);
+}
+.ws-history-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.ws-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--glass-muted);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, opacity 120ms ease;
+}
+.ws-icon-btn:hover:not(:disabled) {
+  background: var(--ws-nav-hover);
+  color: var(--glass-ink);
+}
+.ws-icon-btn:disabled {
+  opacity: 0.32;
+  cursor: default;
+}
+
+/* 搜索框 */
+.ws-search-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 34px;
+  padding: 0 8px 0 10px;
+  border-radius: 9px;
+  border: 1px solid var(--ws-input-border);
+  background: var(--ws-input-bg);
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.ws-search-box.focused {
+  border-color: var(--glass-accent);
+  box-shadow: 0 0 0 2px var(--glass-accent-ring);
+}
+.ws-search-icon {
+  color: var(--glass-muted);
+  flex-shrink: 0;
+  margin-right: 7px;
+}
+.ws-search-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--glass-ink);
+  font-size: 12.5px;
+  outline: none;
+  padding: 0;
+}
+.ws-search-input:hover:not(:disabled):not(:focus),
+.ws-search-input:focus {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.ws-search-input::placeholder {
+  color: var(--glass-muted);
+  opacity: 0.85;
+}
+.ws-search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--glass-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.ws-search-clear:hover {
+  background: var(--ws-nav-hover);
+  color: var(--glass-ink);
+}
+.ws-search-kbd {
+  flex-shrink: 0;
+  font-family: inherit;
+  font-size: 10.5px;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 5px;
+  background: var(--ws-kbd-bg);
+  border: 1px solid var(--ws-border);
+  color: var(--glass-muted);
+  user-select: none;
+}
+
+/* 分类列表 */
+.ws-nav-list {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  min-height: 0;
+  scrollbar-width: thin;
+}
+.ws-nav-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 36px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-2, var(--glass-muted));
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, opacity 140ms ease;
+}
+.ws-nav-item:hover {
+  background: var(--ws-nav-hover);
+  color: var(--glass-ink);
+}
+.ws-nav-item.active {
+  background: var(--ws-nav-active);
+  color: var(--glass-ink);
+  font-weight: 600;
+}
+.ws-nav-item.active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 9px;
+  bottom: 9px;
+  width: 3px;
+  border-radius: 99px;
+  background: var(--glass-accent);
+}
+.ws-nav-item.active .ws-nav-icon {
+  color: var(--glass-accent);
+}
+.ws-nav-item.dimmed {
+  opacity: 0.42;
+}
+.ws-nav-icon {
+  flex-shrink: 0;
+  color: var(--glass-muted);
+  transition: color 120ms ease;
+}
+.ws-nav-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-nav-count {
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--glass-muted);
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: var(--ws-kbd-bg);
+}
+
+.ws-sidebar-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 8px 0;
+  border-top: 1px solid var(--ws-border);
+  font-size: 11px;
+  color: var(--glass-muted);
+}
+.ws-foot-ver {
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ========== 右侧内容区 ========== */
+.ws-main {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.ws-page-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 24px 12px;
+  flex-shrink: 0;
+  border-bottom: 1px solid transparent;
+  transition: border-color 120ms ease;
+}
+.ws-page-header.scrolled {
+  border-bottom-color: var(--ws-border);
+}
+.ws-page-title-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+.ws-page-title-row h2 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 650;
+  letter-spacing: -0.025em;
+  color: var(--glass-ink);
+}
+.ws-result-count {
+  font-size: 13px;
+  color: var(--glass-muted);
+  font-variant-numeric: tabular-nums;
+}
+.ws-close-btn {
+  width: 30px;
+  height: 30px;
+}
+
+.ws-scroll-pane {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 8px 24px 28px;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+.ws-page-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+/* 分页平顺切换过渡 */
+.ws-page-enter-active,
+.ws-page-leave-active {
+  transition: opacity 140ms cubic-bezier(0.22, 1, 0.36, 1), transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.ws-page-enter-from {
+  opacity: 0;
+  transform: translateY(5px);
+}
+.ws-page-leave-to {
+  opacity: 0;
+  transform: translateY(-3px);
+}
+:global(:root[data-rust-glass=reduced] .ws-page-enter-active),
+:global(:root[data-rust-glass=reduced] .ws-page-leave-active) {
+  transition: none;
+}
+
+/* 搜索结果视图 */
+.ws-search-results {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+.ws-search-group {
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
-:global(:root[data-rust-theme=dark] .relay-panel) {
-  --rl-bg: rgba(255, 255, 255, 0.035);
-  --rl-card-bg: rgba(255, 255, 255, 0.03);
-  --rl-drawer-bg: rgba(0, 0, 0, 0.2);
-  --rl-row-bg: rgba(255, 255, 255, 0.04);
-  --rl-border: rgba(255, 255, 255, 0.12);
-  --rl-border-soft: rgba(255, 255, 255, 0.08);
-  --rl-text: #f1f5f9;
-  --rl-muted: #94a3b8;
-  --rl-ok: #4ade80;
-  --rl-ok-dot: #22c55e;
-  --rl-ok-bg: rgba(34, 197, 94, 0.12);
-  --rl-ok-border: rgba(34, 197, 94, 0.4);
-  --rl-warn: #fbbf24;
-  --rl-pill-bg: rgba(59, 130, 246, 0.2);
-  --rl-pill-fg: #93c5fd;
-  --rl-btn-bg: rgba(255, 255, 255, 0.06);
-  --rl-btn-hover: rgba(255, 255, 255, 0.12);
-}
-.relay-panel-head {
+.ws-search-group-lead {
   display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 12px;
-}
-.relay-panel-head h4 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--rl-text);
-}
-.relay-panel-head p {
-  margin: 4px 0 0;
-  font-size: 12px;
-  color: var(--rl-muted);
-}
-.relay-probe-btn {
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-.relay-group-card {
-  border-radius: 12px;
-  border: 1px solid var(--rl-border);
-  background: var(--rl-card-bg);
-  overflow: hidden;
-}
-.relay-group-card.active {
-  border-color: var(--rl-ok-border);
-}
-.relay-group-card.disabled {
-  opacity: 0.65;
-}
-.relay-group-row {
-  display: flex;
-  justify-content: space-between;
   align-items: center;
+  justify-content: space-between;
   gap: 12px;
-  padding: 12px 14px;
+  padding: 0 2px;
 }
-.relay-group-main {
-  min-width: 0;
-  flex: 1;
+.ws-search-group-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+  font-weight: 650;
+  color: var(--glass-ink);
 }
-.relay-group-title {
+.ws-search-jump {
+  border: 0;
+  background: transparent;
+  color: var(--glass-accent);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 3px 6px;
+  border-radius: 6px;
+}
+.ws-search-jump:hover {
+  text-decoration: underline;
+}
+.ws-search-go-btn {
+  border: 1px solid var(--ws-input-border);
+  background: var(--ws-input-bg);
+  color: var(--glass-ink);
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.ws-search-go-btn:hover {
+  background: var(--ws-nav-hover);
+  border-color: var(--glass-accent);
+}
+.ws-search-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+  padding: 64px 20px;
+  color: var(--glass-muted);
+}
+.ws-search-empty strong {
+  font-size: 14px;
+  color: var(--glass-ink);
+  margin-top: 4px;
+}
+.ws-search-empty p {
+  margin: 0 0 8px;
+  font-size: 12px;
+}
+
+/* 卡片内部辅助样式 */
+.ws-card-pad {
+  padding: 16px 18px;
+  position: relative;
+}
+.ws-card-pad.flashing::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border-radius: 9px;
+  background: var(--glass-accent);
+  opacity: 0;
+  pointer-events: none;
+  animation: wsCardFlash 1.4s ease-out forwards;
+}
+@keyframes wsCardFlash {
+  0% { opacity: 0; }
+  14% { opacity: 0.14; }
+  40% { opacity: 0.03; }
+  58% { opacity: 0.14; }
+  100% { opacity: 0; }
+}
+.ws-head-btn {
+  height: 29px;
+  padding: 0 11px;
+  font-size: 12px;
+  border-radius: 8px;
+  width: auto;
+  white-space: nowrap;
+}
+.ws-apply-btn {
+  height: 32px;
+  padding: 0 15px;
+  font-size: 12.5px;
+  border-radius: 8px;
+  width: auto;
+  white-space: nowrap;
+}
+.ws-time-range {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  font-size: 13px;
-  color: var(--rl-text);
+  font-size: 12px;
+  color: var(--glass-muted);
 }
-.relay-type-pill {
-  padding: 2px 7px;
-  border-radius: 6px;
-  font-size: 11px;
-  font-weight: 600;
-  background: var(--rl-pill-bg);
-  color: var(--rl-pill-fg);
-}
-.relay-status-inline {
+.ws-time-range label {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  font-size: 12px;
-  color: var(--rl-muted);
+  gap: 6px;
 }
-.relay-status-inline i {
-  width: 7px;
-  height: 7px;
+.ws-time-range input[type=time] {
+  width: 98px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--ws-input-border);
+  background: var(--ws-input-bg);
+  color: var(--glass-ink);
+  font-size: 12px;
+}
+.ws-time-sep {
+  opacity: 0.7;
+}
+.ws-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 99px;
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--glass-muted);
+  background: var(--ws-kbd-bg);
+}
+.ws-status-pill i {
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: #94a3b8;
 }
-.relay-status-inline.online i,
-.relay-status-inline.connected i {
-  background: var(--rl-ok-dot);
+.ws-status-pill.online {
+  color: var(--ok, #16a34a);
+  background: var(--ok-bg, rgba(22, 163, 74, 0.12));
 }
-.relay-status-inline.connected {
-  color: var(--rl-ok);
-  font-weight: 600;
+.ws-status-pill.online i {
+  background: var(--ok, #16a34a);
 }
-.relay-group-sub {
-  display: block;
-  margin-top: 4px;
-  font-size: 12px;
-  color: var(--rl-muted);
+.ws-diag-grid {
+  margin-top: 0;
 }
-.relay-group-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-.relay-expand-btn,
-.relay-mini-probe {
-  border: 1px solid var(--rl-border);
-  background: var(--rl-btn-bg);
-  color: var(--rl-text);
-  border-radius: 7px;
-  padding: 4px 10px;
-  font-size: 12px;
-  cursor: pointer;
-}
-.relay-expand-btn:hover,
-.relay-mini-probe:hover {
-  background: var(--rl-btn-hover);
-}
-.relay-nodes-drawer {
-  border-top: 1px solid var(--rl-border-soft);
-  padding: 10px 14px 12px;
-  background: var(--rl-drawer-bg);
-}
-.relay-nodes-drawer-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  font-size: 12px;
-  color: var(--rl-muted);
-  margin-bottom: 8px;
-}
-.relay-nodes-rows {
+.ws-relay-nodes {
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
-.relay-node-row {
+.ws-relay-node {
   display: flex;
   justify-content: space-between;
   align-items: center;
   padding: 8px 12px;
   border-radius: 8px;
-  background: var(--rl-row-bg);
-  border: 1px solid var(--rl-border-soft);
+  border: 1px solid var(--ws-border);
+  background: transparent;
 }
-.relay-node-row.selected {
-  border-color: var(--rl-ok-border);
-  background: var(--rl-ok-bg);
+.ws-relay-node strong {
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--glass-ink);
 }
-.relay-node-left strong {
-  font-size: 13px;
-  color: var(--rl-text);
+.ws-relay-node.selected {
+  border-color: rgba(22, 163, 74, 0.4);
+  background: rgba(22, 163, 74, 0.08);
+}
+.relay-expand-btn {
+  border: 1px solid var(--ws-input-border);
+  background: var(--ws-input-bg);
+  color: var(--glass-ink);
+  border-radius: 7px;
+  padding: 4px 9px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.relay-expand-btn:hover {
+  background: var(--ws-nav-hover);
 }
 .relay-node-metric {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
-  color: var(--rl-muted);
+  color: var(--glass-muted);
 }
 .relay-node-metric.online {
-  color: var(--rl-warn);
-  font-weight: 500;
+  color: var(--warn, #d97706);
 }
 .relay-node-metric.selected {
-  color: var(--rl-ok);
+  color: var(--ok, #16a34a);
   font-weight: 600;
 }
-.relay-nodes-empty {
-  margin: 4px 0;
+.ws-proc-list {
+  margin-bottom: 0;
+}
+.ws-inset-item {
+  background: transparent;
+  border-color: var(--ws-border);
+}
+.ws-muted-line {
+  margin: 0;
   font-size: 12px;
-  color: var(--rl-muted);
+  color: var(--glass-muted);
+  line-height: 1.55;
+}
+.ws-about-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.ws-about-hero-left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.ws-about-emblem {
+  flex-shrink: 0;
+}
+.ws-about-title-group {
+  min-width: 0;
+}
+.ws-about-name-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ws-about-name-row strong {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--glass-ink);
+  letter-spacing: -0.02em;
+}
+.ws-about-ver-pill {
+  padding: 2px 8px;
+  border-radius: 99px;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: var(--glass-accent-soft);
+  color: var(--glass-accent);
+}
+.ws-about-title-group small {
+  display: block;
+  margin-top: 4px;
+  font-size: 12.5px;
+  color: var(--glass-muted);
+}
+.ws-about-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ws-about-link {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--glass-accent);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.ws-about-link:hover {
+  text-decoration: underline;
+}
+.ws-about-value {
+  font-size: 12.5px;
+  color: var(--glass-ink);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.ws-about-value.mono {
+  font-variant-numeric: tabular-nums;
+}
+.ws-about-note {
+  margin: -4px 0 0;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--glass-muted);
+}
+
+/* 轻量悬浮胶囊提示（自适应宽度、无双层套娃边框） */
+.ws-status-toast {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 48px);
+  width: fit-content;
+  padding: 8px 10px 8px 14px;
+  border-radius: 99px;
+  border: 1px solid var(--ws-border);
+  background: var(--ws-toast-bg);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.24);
+  backdrop-filter: blur(14px);
+  color: var(--glass-ink);
+}
+.ws-toast-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--glass-accent);
+  flex-shrink: 0;
+}
+.ws-status-toast.error .ws-toast-dot {
+  background: var(--err, #ef4444);
+}
+.ws-status-toast.warn .ws-toast-dot {
+  background: var(--warn, #f59e0b);
+}
+.ws-status-toast p {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--glass-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ws-status-toast.error p {
+  color: var(--err, #f87171);
+}
+.ws-toast-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--glass-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.ws-toast-close:hover {
+  background: var(--ws-nav-hover);
+  color: var(--glass-ink);
+}
+.ws-toast-enter-active,
+.ws-toast-leave-active {
+  transition: opacity 150ms ease, transform 150ms ease;
+}
+.ws-toast-enter-from,
+.ws-toast-leave-to {
+  opacity: 0;
+  transform: translate(-50%, 6px);
+}
+
+@media (max-width: 720px) {
+  .ws-settings-shell {
+    grid-template-columns: 1fr;
+    height: min(90dvh, 720px);
+  }
+  .ws-sidebar {
+    border-right: 0;
+    border-bottom: 1px solid var(--ws-border);
+    max-height: 210px;
+  }
+  .ws-nav-list {
+    flex-direction: row;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+  }
+  .ws-sidebar-foot {
+    display: none;
+  }
 }
 </style>

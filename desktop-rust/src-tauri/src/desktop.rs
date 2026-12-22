@@ -42,6 +42,7 @@ pub struct Preferences {
     pub aurora_glow: bool,
     pub desktop_pet: bool,
     pub auto_check_updates: bool,
+    pub auto_download_updates: bool,
     pub update_channel: String,
     pub auto_clean_updates: bool,
     pub data_directory: String,
@@ -71,6 +72,7 @@ impl Default for Preferences {
             aurora_glow: true,
             desktop_pet: true,
             auto_check_updates: true,
+            auto_download_updates: true,
             update_channel: "stable".into(),
             auto_clean_updates: true,
             data_directory: String::new(),
@@ -484,7 +486,7 @@ pub fn save(app: &tauri::AppHandle, prefs: Preferences) -> Result<(), String> {
             .unregister(old.global_shortcut.as_str());
     }
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.set_zoom(prefs.zoom_factor);
+        let _ = window.set_zoom(1.0);
     }
     let channel_changed = prefs.update_channel != old.update_channel;
     *app.state::<DesktopState>().prefs.recover_lock() = prefs;
@@ -594,7 +596,7 @@ fn open_plugin_market_with_target(
     .on_navigation(move |url| url.origin().ascii_serialization() == allowed_origin)
     .build()
     .map_err(|_| "无法创建插件市场窗口")?;
-    let _ = window.set_zoom(preferences(app).zoom_factor);
+    let _ = window.set_zoom(1.0);
     window.set_focus().map_err(|_| "无法聚焦插件市场".into())
 }
 
@@ -639,7 +641,7 @@ pub fn create_main_window(
             );
     }
     let window = builder.build()?;
-    let _ = window.set_zoom(prefs.zoom_factor);
+    let _ = window.set_zoom(1.0);
     Ok(window)
 }
 
@@ -2149,21 +2151,23 @@ fn notify(app: &tauri::AppHandle, value: Value) -> Result<(), String> {
                     .store(false, std::sync::atomic::Ordering::Relaxed);
                 return;
             };
-            let mut visible = true;
+            // 生成带右上角提醒红点的图标副本，避免 Windows 将全透明空图标渲染为黑色闪烁方块
+            let badge_icon = make_tray_badge_icon(&icon);
+            let mut show_badge = true;
             while app
                 .state::<DesktopState>()
                 .blinking
                 .load(std::sync::atomic::Ordering::Relaxed)
             {
-                tokio::time::sleep(std::time::Duration::from_millis(650)).await;
-                visible = !visible;
                 if let Some(tray) = app.tray_by_id("yunduo") {
-                    let _ = tray.set_icon(Some(if visible {
-                        icon.clone()
+                    let _ = tray.set_icon(Some(if show_badge {
+                        badge_icon.clone()
                     } else {
-                        tauri::image::Image::new_owned(vec![0; 32 * 32 * 4], 32, 32)
+                        icon.clone()
                     }));
                 }
+                show_badge = !show_badge;
+                tokio::time::sleep(std::time::Duration::from_millis(650)).await;
             }
             if let Some(tray) = app.tray_by_id("yunduo") {
                 let _ = tray.set_icon(Some(icon));
@@ -2171,6 +2175,47 @@ fn notify(app: &tauri::AppHandle, value: Value) -> Result<(), String> {
         });
     }
     Ok(())
+}
+
+/// 在托盘图标右上角绘制清晰的提醒红点，避免使用全透明空帧造成 Windows 黑块闪烁。
+fn make_tray_badge_icon(base: &tauri::image::Image<'_>) -> tauri::image::Image<'static> {
+    let w = base.width();
+    let h = base.height();
+    let mut rgba = base.rgba().to_vec();
+    if w >= 8 && h >= 8 {
+        let min_dim = w.min(h) as f32;
+        let outer_r = (min_dim * 0.25).max(3.5);
+        let inner_r = (outer_r - (min_dim * 0.045).max(1.0)).max(2.0);
+        let cx = w as f32 - outer_r - (min_dim * 0.02);
+        let cy = outer_r + (min_dim * 0.02);
+        for y in 0..h {
+            for x in 0..w {
+                let dx = x as f32 + 0.5 - cx;
+                let dy = y as f32 + 0.5 - cy;
+                let dist = (dx * dx + dy * dy).sqrt();
+                if dist <= outer_r {
+                    let idx = ((y * w + x) * 4) as usize;
+                    if idx + 3 >= rgba.len() {
+                        continue;
+                    }
+                    if dist <= inner_r {
+                        // 鲜明红点（#FF3B30）
+                        rgba[idx] = 255;
+                        rgba[idx + 1] = 59;
+                        rgba[idx + 2] = 48;
+                        rgba[idx + 3] = 255;
+                    } else {
+                        // 细白描边增强深浅任务栏对比度
+                        rgba[idx] = 255;
+                        rgba[idx + 1] = 255;
+                        rgba[idx + 2] = 255;
+                        rgba[idx + 3] = 255;
+                    }
+                }
+            }
+        }
+    }
+    tauri::image::Image::new_owned(rgba, w, h)
 }
 fn system_sound(name: &str) {
     #[cfg(target_os = "windows")]

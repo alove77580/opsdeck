@@ -7,6 +7,7 @@ import EdgeAuraFlash from './EdgeAuraFlash.vue'
 import DesktopDialogHost from './DesktopDialogHost.vue'
 import DesktopSelectHost from './DesktopSelectHost.vue'
 import DesktopSettings from './DesktopSettings.vue'
+import SettingsSegmented from './SettingsSegmented.vue'
 import WindowControls from './WindowControls.vue'
 import StarSupport from './StarSupport.vue'
 import DesktopTray from './DesktopTray.vue'
@@ -230,8 +231,12 @@ let focusBefore: HTMLElement | null = null, retryTimer: ReturnType<typeof setTim
 let noticeTimer: ReturnType<typeof setInterval> | undefined, updateTimer: ReturnType<typeof setInterval> | undefined
 let disposed = false, polling = false, nativeSuspended = false, account = '', seen = new Set<string>()
 let updateRevision = 0, savedUpdateChannel = preferences.updateChannel
+let autoDownloadKey = ''
+let autoDownloadBusy = false
 watch(() => preferences.updateChannel, () => {
   updateRevision++
+  autoDownloadKey = ''
+  autoDownloadBusy = false
   mandatoryUpdate.value = null
   updateError.value = ''
 }, { flush: 'sync' })
@@ -280,6 +285,25 @@ async function completeSetup() {
     setupCompleted.value = false
   }
 }
+const serviceProfileQuickOptions = [
+  { value: 'official', label: '官方云端' },
+  { value: 'self_hosted', label: '私有部署' }
+]
+
+async function switchServiceProfile(nextProfile: 'official' | 'self_hosted') {
+  if (pending.value || config.service_profile === nextProfile) return
+  config.service_profile = nextProfile
+  // 切换服务模式后自动关闭设置页
+  settings.value = false
+  failure.value = ''
+  if (nextProfile === 'self_hosted' && !config.lan.trim() && !config.wan.trim()) {
+    pushDesktopNotice('请先填写私有部署的内网或外网地址后再应用连接')
+    openSettings('connection')
+    return
+  }
+  await connect(true)
+}
+
 async function connect(manual = false) {
   if (!native.value || pending.value || disposed) return
   if (config.service_profile === 'official' && (!officialSession.value.authenticated || !officialSession.value.activeWorkspaceId)) {
@@ -379,9 +403,6 @@ async function saveSettings() {
 async function closeSettings() { if (await saveSettings()) { settings.value = false; focusBefore?.focus() } }
 function keydown(event: KeyboardEvent) {
   if (event.defaultPrevented) return
-  if ((event.ctrlKey || event.metaKey) && ['+', '=', '-', '0'].includes(event.key) && native.value) {
-    event.preventDefault(); preferences.zoomFactor = event.key === '0' ? 1 : Math.max(.8, Math.min(1.5, Math.round((preferences.zoomFactor + (event.key === '-' ? -.1 : .1)) * 10) / 10)); void saveSettings(); return
-  }
   if (event.key === 'Escape' && updateNotesModal.value) { updateNotesModal.value = null; return }
   if (event.key === 'Escape' && pluginLauncherOpen.value) { pluginLauncherOpen.value = false; return }
   if (event.key === 'Escape' && settings.value) void closeSettings()
@@ -418,6 +439,40 @@ function visibility() {
   }
   if (preferences.unloadWhenIdle && !settings.value) idleTimer = setTimeout(() => { if ((document.hidden || nativeSuspended) && !unsafe()) businessMounted.value = false }, preferences.unloadAfterMinutes * 60000)
 }
+async function silentDownloadUpdate(version: string, channel: string, revision: number) {
+  const key = `${channel}:${version}`
+  if (!native.value || disposed || autoDownloadBusy || autoDownloadKey === key) return
+  autoDownloadBusy = true
+  autoDownloadKey = key
+  try {
+    const result = await desktopAction<any>('update-download', { channel })
+    if (disposed || revision !== updateRevision || preferences.updateChannel !== channel) return
+    if (mandatoryUpdate.value && mandatoryUpdate.value.version === version) {
+      mandatoryUpdate.value = {
+        ...mandatoryUpdate.value,
+        ready: true,
+        installMode: result?.installMode || mandatoryUpdate.value.installMode,
+        message: result?.message || '更新包已下载完成，点击重启并自动更新',
+      }
+      notify.aurora(`新版本 v${version} 已下载完成`, {
+        eyebrow: '云舵客户端更新',
+        body: '已在后台静默下载完成，点击顶部更新按钮或弹窗即可重启并自动更新。',
+        duration: 10000,
+        dedupeKey: `desktop:update-ready:${version}`,
+      })
+    }
+  } catch {
+    // 静默下载失败时不打扰用户，保留重试机会并允许手动点击更新
+    autoDownloadKey = ''
+  } finally {
+    autoDownloadBusy = false
+  }
+}
+watch(() => preferences.autoDownloadUpdates, enabled => {
+  if (enabled && mandatoryUpdate.value && !mandatoryUpdate.value.ready && mandatoryUpdate.value.version && mandatoryUpdate.value.installMode !== 'manual') {
+    void silentDownloadUpdate(mandatoryUpdate.value.version, preferences.updateChannel, updateRevision)
+  }
+})
 async function checkForMandatoryUpdate() {
   if (!native.value || disposed) return
   const revision = updateRevision
@@ -440,17 +495,30 @@ async function checkForMandatoryUpdate() {
         message: info.message || ''
       }
       updateError.value = ''
+      if (preferences.autoDownloadUpdates && !info.ready && info.version && info.installMode !== 'manual') {
+        void silentDownloadUpdate(info.version, channel, revision)
+      }
     } else mandatoryUpdate.value = null
   } catch { /* 网络暂不可达时等待下轮检测 */ }
 }
 async function performMandatoryUpdate() {
   if (updateBusy.value || !mandatoryUpdate.value) return
-  if (unsafe() && !await desktopConfirm('更新将关闭主窗口并切换为独立更新窗口，当前存在未保存内容或进行中的操作，确定继续？')) return
+  const isReady = Boolean(mandatoryUpdate.value.ready && mandatoryUpdate.value.installMode !== 'manual')
+  if (unsafe() && !await desktopConfirm(
+    isReady
+      ? '更新将重启客户端并自动应用新版，当前存在未保存内容或进行中的操作，确定继续？'
+      : '更新将关闭主窗口并切换为独立更新窗口，当前存在未保存内容或进行中的操作，确定继续？'
+  )) return
   updateBusy.value = true
   updateError.value = ''
   const revision = updateRevision
   const channel = preferences.updateChannel
   try {
+    if (isReady) {
+      updatePhase.value = 'installing'
+      await desktopAction('update-install', { channel })
+      return
+    }
     updatePhase.value = 'downloading'
     await desktopAction('update-start', {
       channel,
@@ -460,7 +528,7 @@ async function performMandatoryUpdate() {
   } catch (error) {
     if (revision !== updateRevision) return
     updatePhase.value = 'idle'
-    updateError.value = (error as Error).message || '无法启动独立更新窗口，请重试'
+    updateError.value = (error as Error).message || (isReady ? '无法启动重启更新，请重试' : '无法启动独立更新窗口，请重试')
     updateBusy.value = false
   }
 }
@@ -649,7 +717,20 @@ onUnmounted(() => { stopAuthPoll(); disposed = true; disposeSpotlight?.(); clear
   <DesktopUpdater v-else-if="updaterMode" />
   <div v-else class="rust-desktop">
     <div class="liquid-landscape" aria-hidden="true"><div class="landscape-orb orb-one"></div><div class="landscape-orb orb-two"></div><div class="landscape-orb orb-three"></div><div class="landscape-ridge"></div></div>
-    <header class="desktop-titlebar"><div class="desktop-title" @pointerdown="event => { if (event.button === 0 && native) void windowAction('drag') }" @dblclick="windowAction('maximize')"><span class="desktop-app-mark"><Icon name="compass" :size="19" /></span><strong>云舵</strong><button type="button" class="desktop-version-pill" title="查看版本更新内容" @pointerdown.stop @dblclick.stop @click.stop="openUpdateNotes({ mode: 'history' })">v{{ appVersion || '0.2.27' }}</button></div><div class="desktop-title-actions"><button v-if="connected && config.service_profile === 'official' && officialSession.authenticated" class="desktop-secondary" @click="showWorkspaces()">{{ activeWorkspace?.name || '切换工作空间' }} ▾</button><button v-if="mandatoryUpdate" type="button" class="desktop-update-pill" @click="performMandatoryUpdate()"><span class="update-pill-dot"></span><span>新版本 v{{ mandatoryUpdate.version }} · 立即更新</span></button><div v-if="native" ref="pluginDockRef" class="desktop-plugin-dock" aria-label="快捷插件"><button type="button" class="plugin-dock-launcher" :class="{ active: pluginLauncherOpen }" :aria-expanded="pluginLauncherOpen" title="已安装插件快捷入口" @click="togglePluginLauncher()"><Icon name="grid" :size="14" /><span>插件</span><em v-if="enabledQuickPlugins.length" class="plugin-dock-count">{{ enabledQuickPlugins.length }}</em><Icon name="chevron-down" :size="12" /></button><div v-if="pluginLauncherOpen" class="plugin-launcher-popover" role="menu" aria-label="已安装插件列表"><div class="plugin-launcher-head"><strong>已安装插件</strong><button type="button" class="plugin-launcher-link" @click="openPluginMarket()">管理 / 市场</button></div><div v-if="quickPlugins.length" class="plugin-launcher-list"><div v-for="item in quickPlugins" :key="item.id" class="plugin-launcher-row" :class="{ disabled: !item.enabled }"><button type="button" class="plugin-launcher-main" role="menuitem" :title="item.enabled ? `打开 ${item.name}` : `启用并打开 ${item.name}`" @click="launchQuickPlugin(item)"><span class="plugin-launcher-icon"><Icon :name="item.icon" :size="15" /></span><span class="plugin-launcher-meta"><strong>{{ item.name }}</strong><small>{{ !item.enabled ? '已停用 · 点击启用并打开' : item.running ? (item.background ? '后台常驻中' : '运行中') : `v${item.version || '—'}` }}</small></span><span v-if="item.updateAvailable" class="plugin-launcher-badge">可更新</span></button><button v-if="item.enabled && item.settingsWindow" type="button" class="plugin-launcher-setting" :title="`${item.name}设置`" :aria-label="`${item.name}设置`" @click.stop="launchQuickPlugin(item, item.settingsWindow)"><Icon name="settings" :size="14" /></button></div></div><div v-else class="plugin-launcher-empty"><p>尚未安装任何插件</p><button type="button" class="desktop-primary plugin-launcher-empty-btn" @click="openPluginMarket()">前往插件市场安装</button></div></div></div><span v-if="native" class="desktop-connection" :class="{ online: connected, local: connected && localAccelerate }" :title="connected ? (localAccelerate ? '当前已连接远程工作台并开启本机直连加速（协作与历史留在远程）' : '当前为远程团队工作台模式') : '正在连接服务'"><i></i>{{ connected ? connectionLabel : pending ? '正在检测连接…' : '等待连接' }}</span><button class="title-icon desktop-settings-trigger" :aria-label="resolvedTheme === 'dark' ? '切换到浅色液态玻璃' : '切换到深色液态玻璃'" :title="resolvedTheme === 'dark' ? '切换到浅色液态玻璃' : '切换到深色液态玻璃'" @click="toggleTheme($event)"><Icon :name="resolvedTheme === 'dark' ? 'sun' : 'moon'" :size="18" /></button><button class="title-icon desktop-settings-trigger" aria-label="设置" title="设置" @click="openSettings()"><Icon name="settings" :size="20" /></button><template v-if="native"><span class="title-divider"></span><WindowControls @action="windowAction" /></template></div></header>
+    <header class="desktop-titlebar"><div class="desktop-title" @pointerdown="event => { if (event.button === 0 && native) void windowAction('drag') }" @dblclick="windowAction('maximize')"><span class="desktop-app-mark"><Icon name="compass" :size="19" /></span><strong>云舵</strong><button type="button" class="desktop-version-pill" title="查看版本更新内容" @pointerdown.stop @dblclick.stop @click.stop="openUpdateNotes({ mode: 'history' })">v{{ appVersion || '0.2.27' }}</button></div><div class="desktop-title-actions"><button v-if="connected && config.service_profile === 'official' && officialSession.authenticated" class="desktop-secondary" @click="showWorkspaces()">{{ activeWorkspace?.name || '切换工作空间' }} ▾</button><button v-if="mandatoryUpdate" type="button" class="desktop-update-pill" @click="performMandatoryUpdate()"><span class="update-pill-dot"></span><span>{{ mandatoryUpdate.ready && mandatoryUpdate.installMode !== 'manual' ? `已下载 v${mandatoryUpdate.version} · 重启并更新` : `新版本 v${mandatoryUpdate.version} · 立即更新` }}</span></button><SettingsSegmented v-if="native && setupCompleted" class="titlebar-profile-switch" :model-value="config.service_profile" :options="serviceProfileQuickOptions" :disabled="pending" size="sm" aria-label="快速切换服务模式" @change="(v: string) => switchServiceProfile(v === 'self_hosted' ? 'self_hosted' : 'official')" /><div v-if="native" ref="pluginDockRef" class="desktop-plugin-dock" aria-label="快捷插件"><button type="button" class="plugin-dock-launcher" :class="{ active: pluginLauncherOpen }" :aria-expanded="pluginLauncherOpen" title="已安装插件快捷入口" @click="togglePluginLauncher()"><Icon name="grid" :size="14" /><span>插件</span><em v-if="enabledQuickPlugins.length" class="plugin-dock-count">{{ enabledQuickPlugins.length }}</em><Icon name="chevron-down" :size="12" /></button><div v-if="pluginLauncherOpen" class="plugin-launcher-popover" role="menu" aria-label="已安装插件列表"><div class="plugin-launcher-head"><strong>已安装插件</strong><button type="button" class="plugin-launcher-link" @click="openPluginMarket()">管理 / 市场</button></div><div v-if="quickPlugins.length" class="plugin-launcher-list"><div v-for="item in quickPlugins" :key="item.id" class="plugin-launcher-row" :class="{ disabled: !item.enabled }"><button type="button" class="plugin-launcher-main" role="menuitem" :title="item.enabled ? `打开 ${item.name}` : `启用并打开 ${item.name}`" @click="launchQuickPlugin(item)"><span class="plugin-launcher-icon"><Icon :name="item.icon" :size="15" /></span><span class="plugin-launcher-meta"><strong>{{ item.name }}</strong><small>{{ !item.enabled ? '已停用 · 点击启用并打开' : item.running ? (item.background ? '后台常驻中' : '运行中') : `v${item.version || '—'}` }}</small></span><span v-if="item.updateAvailable" class="plugin-launcher-badge">可更新</span></button><button v-if="item.enabled && item.settingsWindow" type="button" class="plugin-launcher-setting" :title="`${item.name}设置`" :aria-label="`${item.name}设置`" @click.stop="launchQuickPlugin(item, item.settingsWindow)"><Icon name="settings" :size="14" /></button></div></div><div v-else class="plugin-launcher-empty"><p>尚未安装任何插件</p><button type="button" class="desktop-primary plugin-launcher-empty-btn" @click="openPluginMarket()">前往插件市场安装</button></div></div></div><span v-if="native" class="desktop-connection" :class="{ online: connected, local: connected && localAccelerate }" :title="connected ? (localAccelerate ? '当前已连接远程工作台并开启本机直连加速（协作与历史留在远程）' : '当前为远程团队工作台模式') : '正在连接服务'"><i></i>{{ connected ? connectionLabel : pending ? '正在检测连接…' : '等待连接' }}</span><button
+  type="button"
+  class="theme-pill-switch"
+  :class="{ 'is-dark': resolvedTheme === 'dark' }"
+  role="switch"
+  :aria-checked="resolvedTheme === 'dark'"
+  :aria-label="resolvedTheme === 'dark' ? '切换到浅色模式' : '切换到深色模式'"
+  :title="resolvedTheme === 'dark' ? '切换到浅色模式' : '切换到深色模式'"
+  @click="toggleTheme($event)"
+>
+  <span class="theme-pill-thumb" aria-hidden="true"></span>
+  <span class="theme-pill-icon sun" aria-hidden="true"><Icon name="sun" :size="13" /></span>
+  <span class="theme-pill-icon moon" aria-hidden="true"><Icon name="moon" :size="13" /></span>
+</button><button class="title-icon desktop-settings-trigger" aria-label="设置" title="设置" @click="openSettings()"><Icon name="settings" :size="20" /></button><template v-if="native"><span class="title-divider"></span><WindowControls @action="windowAction" /></template></div></header>
     <main v-if="ready && workspacePicker && officialSession.authenticated" class="connection-state onboarding-stage">
       <div class="onboarding-card official-login-card">
         <div class="onboarding-head"><div class="connection-state-mark"><Icon name="grid" :size="30" /></div><h1>选择工作空间</h1><p>{{ officialSession.user?.name || officialSession.user?.username }}，选择本次使用的个人空间或组织。</p></div>
@@ -772,7 +853,7 @@ onUnmounted(() => { stopAuthPoll(); disposed = true; disposeSpotlight?.(); clear
     <AuraNoticeHost offset-top="calc(var(--desktop-height, 42px) + 14px)" />
     <EdgeAuraFlash />
     <StarSupport />
-    <DesktopSettings v-if="settings" :preferences="preferences" :config="config" :native="native" :origin="origin" :official-endpoint="officialEndpoint" :connected="connected" :local-mode="localMode" :local-accelerate="localAccelerate" :pending="pending" :failure="failure" :message="feedback" :warning="warning" :version="appVersion" :initial-page="settingsPage" :focus-nonce="settingsFocusNonce" @close="closeSettings" @save="saveSettings" @connect="connect(true)" @action="action => runAction(action)" @show-update-notes="openUpdateNotes" />
+    <DesktopSettings v-if="settings" :preferences="preferences" :config="config" :native="native" :origin="origin" :official-endpoint="officialEndpoint" :connected="connected" :local-mode="localMode" :local-accelerate="localAccelerate" :pending="pending" :failure="failure" :message="feedback" :warning="warning" :version="appVersion" :initial-page="settingsPage" :focus-nonce="settingsFocusNonce" @close="closeSettings" @save="saveSettings" @connect="connect(true)" @switch-service-profile="switchServiceProfile" @action="action => runAction(action)" @show-update-notes="openUpdateNotes" />
     <DesktopUpdateNotesModal
       v-if="mandatoryUpdateModalData"
       :data="mandatoryUpdateModalData"
@@ -800,4 +881,86 @@ onUnmounted(() => { stopAuthPoll(); disposed = true; disposeSpotlight?.(); clear
 .workspace-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;max-height:48vh;overflow:auto;margin:24px 0}
 .workspace-cards .onboarding-option{min-height:112px}
 .official-manage-link{margin-top:24px;color:var(--accent);font-size:13px;padding:8px}
+.theme-pill-switch{
+  position:relative;
+  display:inline-grid;
+  grid-template-columns:1fr 1fr;
+  align-items:center;
+  justify-items:center;
+  box-sizing:border-box;
+  width:54px;
+  height:28px;
+  padding:2px;
+  margin:0 2px;
+  border-radius:999px;
+  border:1px solid rgb(15 23 42 / 0.12);
+  background:rgb(15 23 42 / 0.06);
+  color:rgb(15 23 42 / 0.45);
+  cursor:pointer;
+  -webkit-app-region:no-drag;
+  transition:background-color 180ms ease,border-color 180ms ease;
+}
+.theme-pill-switch:hover{
+  background:rgb(15 23 42 / 0.09);
+  border-color:rgb(15 23 42 / 0.18);
+}
+.theme-pill-switch:focus-visible{
+  outline:2px solid var(--accent, #2563eb);
+  outline-offset:2px;
+}
+.theme-pill-thumb{
+  position:absolute;
+  box-sizing:border-box;
+  top:2px;
+  left:3px;
+  width:22px;
+  height:22px;
+  border-radius:50%;
+  background:#ffffff;
+  border:1px solid rgb(15 23 42 / 0.08);
+  box-shadow:0 1px 3px rgb(15 23 42 / 0.14);
+  transform:translateX(0);
+  transition:transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1),background-color 180ms ease,border-color 180ms ease;
+}
+.theme-pill-switch.is-dark .theme-pill-thumb{
+  transform:translateX(24px);
+}
+.theme-pill-icon{
+  position:relative;
+  z-index:1;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  width:20px;
+  height:20px;
+  transition:color 180ms ease,opacity 180ms ease;
+}
+.theme-pill-switch:not(.is-dark) .theme-pill-icon.sun{
+  color:#d97706;
+  opacity:1;
+}
+.theme-pill-switch:not(.is-dark) .theme-pill-icon.moon{
+  opacity:0.55;
+}
+:global(:root[data-rust-theme=dark] .theme-pill-switch){
+  border-color:rgb(255 255 255 / 0.14);
+  background:rgb(255 255 255 / 0.06);
+  color:rgb(255 255 255 / 0.48);
+}
+:global(:root[data-rust-theme=dark] .theme-pill-switch:hover){
+  background:rgb(255 255 255 / 0.09);
+  border-color:rgb(255 255 255 / 0.2);
+}
+:global(:root[data-rust-theme=dark] .theme-pill-thumb){
+  background:rgb(42 46 58 / 0.96);
+  border-color:rgb(255 255 255 / 0.16);
+  box-shadow:0 1px 4px rgb(0 0 0 / 0.35);
+}
+:global(:root[data-rust-theme=dark] .theme-pill-switch.is-dark .theme-pill-icon.moon){
+  color:#f8fafc;
+  opacity:1;
+}
+:global(:root[data-rust-theme=dark] .theme-pill-switch.is-dark .theme-pill-icon.sun){
+  opacity:0.48;
+}
 </style>

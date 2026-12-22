@@ -50,6 +50,14 @@ const paths: Record<string, string> = {
   moon: 'M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z',
   eye: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6',
   'eye-off': 'M3 3l18 18 M10.6 5.1A10 10 0 0 1 12 5c6 0 10 7 10 7a17 17 0 0 1-3.2 4 M6.6 6.6C3.8 8.4 2 12 2 12s4 7 10 7a9.7 9.7 0 0 0 5.4-1.6 M9.9 9.9a3 3 0 0 0 4.2 4.2',
+  // 2026-12-22：桌面设置搜索与历史导航图标。
+  search: 'M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16z M21 21l-4.35-4.35',
+  'arrow-left': 'M19 12H5 M12 19l-7-7 7-7',
+  'arrow-right': 'M5 12h14 M12 5l7 7-7 7',
+  'sliders': 'M4 21v-7 M4 10V3 M12 21v-9 M12 8V3 M20 21v-5 M20 12V3 M1 14h6 M9 8h6 M17 16h6',
+  'zap': 'M13 2L3 14h9l-1 8 10-12h-9l1-8z',
+  'hard-drive': 'M22 12H2 M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z M6 16h.01 M10 16h.01',
+  'palette': 'M12 22a10 10 0 1 1 10-10c0 2.76-2.24 4-4.5 4H15a1.5 1.5 0 0 0-1.5 1.5c0 .4.16.78.44 1.06.28.28.44.66.44 1.06 0 1.31-1.07 2.38-2.38 2.38z M7.5 11.5h.01 M10.5 7.5h.01 M14.5 7.5h.01 M17 11.5h.01',
 }
 </script>
 <template><svg :width="size || 20" :height="size || 20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path :d="paths[name] || paths.box" /></svg></template>
