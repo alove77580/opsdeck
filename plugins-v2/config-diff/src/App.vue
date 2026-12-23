@@ -1,8 +1,10 @@
 <script setup lang="ts">
 // 作者：Lethe；创建日期：2026-12-11。
-// 原生液态玻璃界面：环境配置对比（本地文件/粘贴对比、模板管理、配置项表格 & 脱敏文本双栏视图、认可规则、脱敏报告导出）
+// 2026-12-23：统一为 WinShun 风格界面（本地文件/粘贴对比、模板管理、配置项表格 & 脱敏文本双栏视图、认可规则、脱敏报告导出）。
 import { computed, onMounted, ref } from 'vue'
+import Icon from '../../shared/Icon.vue'
 import PluginWindowChrome from '../../shared/PluginWindowChrome.vue'
+import '../../shared/winshun.css'
 import { invoke } from './engine'
 
 const leftLabel = ref('基准环境（测试）')
@@ -18,8 +20,13 @@ const acceptedKeys = ref<string[]>([])
 const projects = ref<any[]>([])
 const diffResult = ref<any>(null)
 const feedback = ref('')
+const feedbackTone = ref<'ok' | 'error' | 'info'>('info')
 const busy = ref(false)
 
+function setFeedback(text: string, tone: 'ok' | 'error' | 'info' = 'info') {
+  feedback.value = text
+  feedbackTone.value = tone
+}
 
 const filteredRows = computed(() => {
   const rows: any[] = diffResult.value?.rows || []
@@ -53,7 +60,7 @@ async function runCompare() {
       redact: redact.value
     })
   } catch (e) {
-    feedback.value = (e as Error).message
+    setFeedback((e as Error).message, 'error')
   } finally {
     busy.value = false
   }
@@ -88,6 +95,11 @@ function pickLocalFile(side: 'left' | 'right', event: Event) {
   input.value = ''
 }
 
+function toggleRedact() {
+  redact.value = !redact.value
+  if (diffResult.value) void runCompare()
+}
+
 function toggleAccept(key: string) {
   if (acceptedKeys.value.includes(key)) acceptedKeys.value = acceptedKeys.value.filter(k => k !== key)
   else acceptedKeys.value = [...acceptedKeys.value, key]
@@ -100,28 +112,35 @@ function clearAccepted() {
 }
 
 async function saveProject() {
-  if (!projectName.value.trim()) { feedback.value = '请先输入项目模板名称'; return }
+  if (!projectName.value.trim()) {
+    setFeedback('请先输入项目模板名称', 'error')
+    return
+  }
   try {
-  const res = await invoke('save-project', {
-    name: projectName.value.trim(),
-    leftLabel: leftLabel.value,
-    rightLabel: rightLabel.value,
-    leftText: leftText.value,
-    rightText: rightText.value,
-    acceptedKeys: acceptedKeys.value
-  })
-  projects.value = res.projects || []
-  feedback.value = `已保存模板「${projectName.value.trim()}」`
-  } catch (error) { feedback.value = (error as Error).message }
+    const res = await invoke('save-project', {
+      name: projectName.value.trim(),
+      leftLabel: leftLabel.value,
+      rightLabel: rightLabel.value,
+      leftText: leftText.value,
+      rightText: rightText.value,
+      acceptedKeys: acceptedKeys.value
+    })
+    projects.value = res.projects || []
+    setFeedback(`已保存模板「${projectName.value.trim()}」`, 'ok')
+  } catch (error) {
+    setFeedback((error as Error).message, 'error')
+  }
 }
 
 async function deleteProject(name: string) {
   try {
-  const res = await invoke('delete-project', { name })
-  projects.value = res.projects || []
-  if (projectName.value === name) projectName.value = ''
-  feedback.value = `已删除模板「${name}」`
-  } catch (error) { feedback.value = (error as Error).message }
+    const res = await invoke('delete-project', { name })
+    projects.value = res.projects || []
+    if (projectName.value === name) projectName.value = ''
+    setFeedback(`已删除模板「${name}」`, 'ok')
+  } catch (error) {
+    setFeedback((error as Error).message, 'error')
+  }
 }
 
 function loadProject(p: any) {
@@ -136,22 +155,30 @@ function loadProject(p: any) {
 
 async function exportReport() {
   try {
-  const res = await invoke('export', {
-    leftText: leftText.value,
-    rightText: rightText.value,
-    leftLabel: leftLabel.value,
-    rightLabel: rightLabel.value,
-    acceptedKeys: acceptedKeys.value
-  })
-  if (res?.markdown) {
-    await navigator.clipboard.writeText(res.markdown)
-    feedback.value = '脱敏 Markdown 对比报告已复制到剪贴板'
+    const res = await invoke('export', {
+      leftText: leftText.value,
+      rightText: rightText.value,
+      leftLabel: leftLabel.value,
+      rightLabel: rightLabel.value,
+      acceptedKeys: acceptedKeys.value
+    })
+    if (res?.markdown) {
+      await navigator.clipboard.writeText(res.markdown)
+      setFeedback('脱敏 Markdown 对比报告已复制到剪贴板', 'ok')
+    }
+  } catch (error) {
+    setFeedback((error as Error).message, 'error')
   }
-  } catch (error) { feedback.value = (error as Error).message }
 }
 
 function statusText(s: string) {
   return ({ 'missing-right': '右侧缺失', 'missing-left': '左侧缺失', 'type-changed': '类型变化', changed: '值变化', same: '一致' } as Record<string, string>)[s] || s
+}
+
+function statusTone(s: string) {
+  if (s === 'same') return 'ok'
+  if (s.startsWith('missing')) return 'danger'
+  return 'warn'
 }
 
 onMounted(async () => {
@@ -163,7 +190,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="np-shell">
+  <div class="ws-shell">
     <PluginWindowChrome
       plugin-id="cn.opsdeck.config-diff"
       window-id="main"
@@ -172,75 +199,102 @@ onMounted(async () => {
       icon="file"
     />
 
-    <div class="np-subbar">
-      <div class="np-subbar-left">
-        <span class="np-chip-title">项目模板</span>
-        <input v-model="projectName" class="np-input-sm" style="width:180px" placeholder="输入模板名称…" />
-        <button class="desktop-secondary np-btn" @click="saveProject()">保存模板</button>
+    <div class="ws-toolbar">
+      <div class="ws-toolbar-left">
+        <span class="ws-toolbar-label">项目模板</span>
+        <input v-model="projectName" class="ws-input" style="width:190px" placeholder="输入模板名称…" />
+        <button type="button" class="ws-btn" @click="saveProject()">
+          <Icon name="plus" :size="13" />
+          <span>保存模板</span>
+        </button>
       </div>
-      <div class="np-subbar-right">
-        <button class="desktop-secondary np-btn" @click="loadDemo()">载入示例</button>
-        <button class="desktop-secondary np-btn" :disabled="!diffResult" @click="exportReport()">复制脱敏报告</button>
-        <button class="desktop-primary np-btn" :disabled="busy" @click="runCompare()">开始对比</button>
+      <div class="ws-toolbar-right">
+        <button type="button" class="ws-btn" @click="loadDemo()">载入示例</button>
+        <button type="button" class="ws-btn" :disabled="!diffResult" @click="exportReport()">
+          <Icon name="download" :size="13" />
+          <span>复制脱敏报告</span>
+        </button>
+        <button type="button" class="ws-btn primary" :disabled="busy" @click="runCompare()">
+          <Icon name="check" :size="13" />
+          <span>{{ busy ? '对比中…' : '开始对比' }}</span>
+        </button>
       </div>
     </div>
 
-    <main class="np-body">
-      <div v-if="projects.length || acceptedKeys.length" class="np-chip-bar" style="margin-bottom:12px">
+    <main class="ws-body">
+      <div v-if="feedback" class="ws-notice" :class="feedbackTone" role="status">{{ feedback }}</div>
+
+      <section v-if="projects.length || acceptedKeys.length" class="ws-strip">
         <template v-if="projects.length">
-          <span class="np-chip-title">已存模板：</span>
-          <template v-for="p in projects" :key="p.name">
-            <button class="desktop-secondary np-chip-btn" @click="loadProject(p)">{{ p.name }}</button>
-            <button class="desktop-danger np-chip-btn" style="padding:0 6px !important" title="删除模板" @click="deleteProject(p.name)">×</button>
-          </template>
+          <span class="ws-toolbar-label">已存模板</span>
+          <span v-for="p in projects" :key="p.name" class="ws-chip-group">
+            <button type="button" @click="loadProject(p)">{{ p.name }}</button>
+            <button type="button" class="ws-chip-del" title="删除模板" @click="deleteProject(p.name)">×</button>
+          </span>
         </template>
-        <span v-if="acceptedKeys.length" style="margin-left:auto;font-size:12px;color:var(--glass-muted)">
-          已认可 {{ acceptedKeys.length }} 条
-          <button class="desktop-secondary np-chip-btn" style="margin-left:4px" @click="clearAccepted()">清空认可</button>
-        </span>
-      </div>
+        <div v-if="acceptedKeys.length" class="diff-accepted-bar">
+          <span class="ws-tag accent">已认可 {{ acceptedKeys.length }} 条</span>
+          <button type="button" class="ws-btn xs" @click="clearAccepted()">清空认可</button>
+        </div>
+      </section>
 
-      <p v-if="feedback" class="settings-feedback" style="margin-bottom:10px">{{ feedback }}</p>
-
-      <div class="np-split">
-        <section class="np-glass-card" style="padding:12px">
-          <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
-            <input v-model="leftLabel" class="np-pane-title" style="flex:1;margin:0" />
-            <label class="desktop-secondary np-chip-btn" style="display:inline-flex;align-items:center;cursor:pointer">
-              导入文件
+      <div class="ws-grid-2 diff-inputs">
+        <section class="ws-card pad-sm diff-pane">
+          <div class="diff-pane-head">
+            <span class="ws-tag">基准</span>
+            <input v-model="leftLabel" class="ws-input diff-label-input" aria-label="左侧基准环境名称" />
+            <label class="ws-btn sm diff-file-btn">
+              <Icon name="upload" :size="12" />
+              <span>导入文件</span>
               <input type="file" hidden accept=".yml,.yaml,.properties,.json,.env,.conf,.txt" @change="e => pickLocalFile('left', e)" />
             </label>
           </div>
-          <textarea v-model="leftText" class="np-code-area" placeholder="粘贴左侧基准配置或点击右上角导入本地文件（支持 YAML / JSON / Properties / ENV）…"></textarea>
+          <textarea
+            v-model="leftText"
+            class="ws-textarea diff-area"
+            spellcheck="false"
+            placeholder="粘贴左侧基准配置，或点击右上角导入本地文件（支持 YAML / JSON / Properties / ENV）…"
+          ></textarea>
         </section>
-        <section class="np-glass-card" style="padding:12px">
-          <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
-            <input v-model="rightLabel" class="np-pane-title" style="flex:1;margin:0" />
-            <label class="desktop-secondary np-chip-btn" style="display:inline-flex;align-items:center;cursor:pointer">
-              导入文件
+
+        <section class="ws-card pad-sm diff-pane">
+          <div class="diff-pane-head">
+            <span class="ws-tag accent">目标</span>
+            <input v-model="rightLabel" class="ws-input diff-label-input" aria-label="右侧目标环境名称" />
+            <label class="ws-btn sm diff-file-btn">
+              <Icon name="upload" :size="12" />
+              <span>导入文件</span>
               <input type="file" hidden accept=".yml,.yaml,.properties,.json,.env,.conf,.txt" @change="e => pickLocalFile('right', e)" />
             </label>
           </div>
-          <textarea v-model="rightText" class="np-code-area" placeholder="粘贴右侧目标配置或点击右上角导入本地文件…"></textarea>
+          <textarea
+            v-model="rightText"
+            class="ws-textarea diff-area"
+            spellcheck="false"
+            placeholder="粘贴右侧目标配置，或点击右上角导入本地文件…"
+          ></textarea>
         </section>
       </div>
 
-      <section v-if="diffResult" class="np-glass-card" style="margin-top:14px;padding:14px">
-        <div class="np-diff-bar">
-          <div class="np-diff-stats">
-            <span>共 <b>{{ diffResult.summary.total }}</b> 项</span>
-            <span class="tone-err">缺失 <b>{{ diffResult.summary.missingLeft + diffResult.summary.missingRight }}</b></span>
-            <span class="tone-warn">变更 <b>{{ diffResult.summary.changed + diffResult.summary.typeChanged }}</b></span>
-            <span class="tone-ok">一致 <b>{{ diffResult.summary.same }}</b></span>
+      <section v-if="diffResult" class="ws-card pad diff-result-card">
+        <div class="diff-result-head">
+          <div class="diff-stats">
+            <span class="ws-tag">共 <b>{{ diffResult.summary.total }}</b> 项</span>
+            <span class="ws-tag danger">缺失 <b>{{ diffResult.summary.missingLeft + diffResult.summary.missingRight }}</b></span>
+            <span class="ws-tag warn">变更 <b>{{ diffResult.summary.changed + diffResult.summary.typeChanged }}</b></span>
+            <span class="ws-tag ok">一致 <b>{{ diffResult.summary.same }}</b></span>
           </div>
-          <div class="np-toolbar" style="gap:8px">
-            <input v-model.trim="searchKey" class="np-input-sm" placeholder="搜索配置路径…" />
-            <div class="plugin-seg-tabs">
-              <button :aria-selected="viewMode === 'table'" @click="viewMode = 'table'">配置项</button>
-              <button :aria-selected="viewMode === 'text'" @click="viewMode = 'text'">脱敏文本</button>
+          <div class="diff-controls">
+            <input v-model.trim="searchKey" class="ws-input" style="width:170px" placeholder="搜索配置路径…" />
+            <div class="ws-seg sm" role="tablist" aria-label="结果视图">
+              <button type="button" role="tab" :class="{ active: viewMode === 'table' }" :aria-selected="viewMode === 'table'" @click="viewMode = 'table'">配置项</button>
+              <button type="button" role="tab" :class="{ active: viewMode === 'text' }" :aria-selected="viewMode === 'text'" @click="viewMode = 'text'">脱敏文本</button>
             </div>
-            <label class="np-check-inline"><input v-model="redact" type="checkbox" @change="runCompare()" /> 自动脱敏</label>
-            <select v-model="filterStatus" class="np-select-sm">
+            <button type="button" role="switch" class="ws-switch" :class="{ checked: redact }" :aria-checked="redact" @click="toggleRedact()">
+              <span class="ws-switch-track"><span class="ws-switch-knob"></span></span>
+              <span>自动脱敏</span>
+            </button>
+            <select v-model="filterStatus" class="ws-select" style="width:128px" aria-label="差异筛选">
               <option value="pending">待处理差异</option>
               <option value="diff">所有差异</option>
               <option value="accepted">已认可</option>
@@ -251,38 +305,141 @@ onMounted(async () => {
           </div>
         </div>
 
-        <div v-if="viewMode === 'table'" class="np-table-wrap">
-          <table class="np-table">
+        <div v-if="viewMode === 'table'" class="ws-table-wrap diff-table-wrap">
+          <table class="ws-table">
             <thead>
-              <tr><th>配置路径</th><th>状态</th><th>{{ leftLabel }}</th><th>{{ rightLabel }}</th><th>处理</th></tr>
+              <tr>
+                <th>配置路径</th>
+                <th style="width:94px">状态</th>
+                <th>{{ leftLabel }}</th>
+                <th>{{ rightLabel }}</th>
+                <th style="width:96px;text-align:right">处理</th>
+              </tr>
             </thead>
             <tbody>
-              <tr v-for="row in filteredRows" :key="row.key" :class="{ accepted: row.accepted }">
-                <td class="mono">{{ row.key }}</td>
-                <td><span class="np-pill" :data-tone="row.status === 'same' ? 'normal' : row.status.startsWith('missing') ? 'danger' : 'warning'">{{ statusText(row.status) }}</span></td>
-                <td class="mono">{{ row.leftValue || '—' }}</td>
-                <td class="mono">{{ row.rightValue || '—' }}</td>
-                <td>
-                  <button v-if="row.status !== 'same'" class="desktop-secondary np-chip-btn" @click="toggleAccept(row.key)">
+              <tr v-for="row in filteredRows" :key="row.key" :class="{ dimmed: row.accepted }">
+                <td class="ws-mono">{{ row.key }}</td>
+                <td><span class="ws-tag" :class="statusTone(row.status)">{{ statusText(row.status) }}</span></td>
+                <td class="ws-mono">{{ row.leftValue || '—' }}</td>
+                <td class="ws-mono">{{ row.rightValue || '—' }}</td>
+                <td style="text-align:right">
+                  <button v-if="row.status !== 'same'" type="button" class="ws-btn xs" @click="toggleAccept(row.key)">
                     {{ row.accepted ? '取消认可' : '认可差异' }}
                   </button>
                 </td>
+              </tr>
+              <tr v-if="!filteredRows.length">
+                <td colspan="5" style="text-align:center;color:var(--ws-muted);padding:26px 12px">当前筛选条件下暂无匹配配置项</td>
               </tr>
             </tbody>
           </table>
         </div>
 
-        <div v-else class="np-grid-2">
-          <div>
-            <strong style="font-size:12px;color:var(--glass-muted);display:block;margin-bottom:6px">{{ leftLabel }}（脱敏视图）</strong>
-            <pre class="np-pre-box">{{ leftSanitizedText || '暂无匹配项' }}</pre>
+        <div v-else class="ws-grid-2">
+          <div class="diff-pre-col">
+            <span class="ws-muted">{{ leftLabel }}（脱敏视图）</span>
+            <pre class="ws-pre diff-pre">{{ leftSanitizedText || '暂无匹配项' }}</pre>
           </div>
-          <div>
-            <strong style="font-size:12px;color:var(--glass-muted);display:block;margin-bottom:6px">{{ rightLabel }}（脱敏视图）</strong>
-            <pre class="np-pre-box">{{ rightSanitizedText || '暂无匹配项' }}</pre>
+          <div class="diff-pre-col">
+            <span class="ws-muted">{{ rightLabel }}（脱敏视图）</span>
+            <pre class="ws-pre diff-pre">{{ rightSanitizedText || '暂无匹配项' }}</pre>
           </div>
         </div>
+      </section>
+
+      <section v-else class="ws-card ws-empty diff-empty">
+        <span class="ws-empty-icon"><Icon name="file" :size="20" /></span>
+        <strong>准备就绪，开始环境配置差异核查</strong>
+        <small>在上方导入或粘贴测试与生产环境配置，支持敏感密码自动脱敏、模板复用与 Markdown 报告导出；也可直接点击右上角「载入示例」体验。</small>
       </section>
     </main>
   </div>
 </template>
+
+<style scoped>
+.diff-accepted-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.diff-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.diff-pane-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.diff-label-input {
+  flex: 1;
+  min-width: 0;
+  font-weight: 500;
+}
+
+.diff-file-btn {
+  cursor: pointer;
+}
+
+.diff-area {
+  min-height: 236px;
+  flex: 1;
+  font-size: 12px;
+}
+
+.diff-result-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.diff-result-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+}
+
+.diff-stats {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.diff-stats b {
+  font-variant-numeric: tabular-nums;
+}
+
+.diff-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.diff-table-wrap {
+  max-height: 360px;
+}
+
+.diff-pre-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.diff-pre {
+  max-height: 320px;
+}
+
+.diff-empty {
+  flex: 1;
+  min-height: 150px;
+}
+</style>

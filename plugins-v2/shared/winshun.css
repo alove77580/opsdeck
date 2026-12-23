@@ -1,0 +1,766 @@
+/* 作者：Lethe；创建日期：2026-12-23。
+ * 云舵独立插件统一 WinShun 风格样式表：
+ * 与 AI 用量监控（ai-usage）保持一致的深/浅双色令牌、克制细边框卡片、分段标签、按钮、输入框与药丸开关。
+ */
+
+.ws-shell {
+  --ws-bg: #f5f6f8;
+  --ws-card: #ffffff;
+  --ws-card-sub: #f8fafc;
+  --ws-soft: rgba(15, 23, 42, 0.04);
+  --ws-soft-hover: rgba(15, 23, 42, 0.07);
+  --ws-border: rgba(15, 23, 42, 0.09);
+  --ws-border-strong: rgba(15, 23, 42, 0.16);
+  --ws-ink: #0f172a;
+  --ws-muted: #64748b;
+  --ws-subtle: #94a3b8;
+  --ws-accent: #2563eb;
+  --ws-accent-hover: #1d4ed8;
+  --ws-accent-soft: rgba(37, 99, 235, 0.1);
+  --ws-ok: #059669;
+  --ws-ok-soft: rgba(16, 185, 129, 0.1);
+  --ws-ok-border: rgba(16, 185, 129, 0.28);
+  --ws-warn: #d97706;
+  --ws-warn-soft: rgba(245, 158, 11, 0.11);
+  --ws-warn-border: rgba(245, 158, 11, 0.3);
+  --ws-danger: #dc2626;
+  --ws-danger-soft: rgba(239, 68, 68, 0.1);
+  --ws-danger-border: rgba(239, 68, 68, 0.28);
+  --ws-input: #f8fafc;
+  --ws-code-bg: #f8fafc;
+  --ws-font-mono: "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  background: var(--ws-bg);
+  color: var(--ws-ink);
+  color-scheme: light;
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+  font-size: 12.5px;
+}
+
+:root[data-rust-theme=dark] .ws-shell,
+:root[data-theme=dark] .ws-shell {
+  color-scheme: dark;
+  --ws-bg: #17191e;
+  --ws-card: #1f2229;
+  --ws-card-sub: #191c22;
+  --ws-soft: rgba(255, 255, 255, 0.045);
+  --ws-soft-hover: rgba(255, 255, 255, 0.08);
+  --ws-border: rgba(255, 255, 255, 0.085);
+  --ws-border-strong: rgba(255, 255, 255, 0.16);
+  --ws-ink: #f1f5f9;
+  --ws-muted: #9aa4b4;
+  --ws-subtle: #6e7787;
+  --ws-accent: #3b82f6;
+  --ws-accent-hover: #60a5fa;
+  --ws-accent-soft: rgba(59, 130, 246, 0.14);
+  --ws-ok: #10b981;
+  --ws-ok-soft: rgba(16, 185, 129, 0.12);
+  --ws-ok-border: rgba(16, 185, 129, 0.28);
+  --ws-warn: #f59e0b;
+  --ws-warn-soft: rgba(245, 158, 11, 0.12);
+  --ws-warn-border: rgba(245, 158, 11, 0.3);
+  --ws-danger: #f87171;
+  --ws-danger-soft: rgba(239, 68, 68, 0.12);
+  --ws-danger-border: rgba(239, 68, 68, 0.3);
+  --ws-input: rgba(255, 255, 255, 0.05);
+  --ws-code-bg: #14171c;
+}
+
+/* 统一克制标题栏，去掉多余炫光背景，与工具栏自然衔接 */
+.ws-shell .desktop-titlebar.plugin-window-titlebar {
+  background: var(--ws-card);
+  border-bottom: 1px solid var(--ws-border);
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  color: var(--ws-ink);
+  flex-shrink: 0;
+}
+
+.ws-shell .plugin-window-titlebar .plugin-window-sub {
+  color: var(--ws-muted);
+}
+
+.ws-shell .plugin-window-titlebar .title-icon {
+  color: var(--ws-muted);
+}
+
+.ws-shell .plugin-window-titlebar .title-icon:hover {
+  background: var(--ws-soft-hover);
+  color: var(--ws-ink);
+}
+
+.ws-shell .plugin-window-titlebar .title-close:hover {
+  background: #e11d48;
+  color: #fff;
+}
+
+/* 滚动条 */
+.ws-shell ::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.ws-shell ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.ws-shell ::-webkit-scrollbar-thumb {
+  background: rgba(128, 136, 152, 0.28);
+  border-radius: 99px;
+}
+
+.ws-shell ::-webkit-scrollbar-thumb:hover {
+  background: rgba(128, 136, 152, 0.46);
+}
+
+/* 顶部工具栏 */
+.ws-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--ws-border);
+  background: var(--ws-card);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.ws-toolbar-left,
+.ws-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.ws-toolbar-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ws-muted);
+  white-space: nowrap;
+}
+
+/* 主体容器 */
+.ws-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px 20px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ws-body.fixed {
+  overflow: hidden;
+}
+
+/* 卡片 */
+.ws-card {
+  border-radius: 12px;
+  border: 1px solid var(--ws-border);
+  background: var(--ws-card);
+}
+
+.ws-card.pad {
+  padding: 14px 16px;
+}
+
+.ws-card.pad-sm {
+  padding: 12px 14px;
+}
+
+.ws-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 9px 14px;
+  border-radius: 11px;
+  border: 1px solid var(--ws-border);
+  background: var(--ws-card);
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.ws-subpanel {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--ws-border);
+  background: var(--ws-card-sub);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ws-section-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ws-ink);
+}
+
+.ws-section-title small {
+  display: block;
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--ws-muted);
+  margin-top: 2px;
+}
+
+.ws-muted {
+  color: var(--ws-muted);
+  font-size: 11.5px;
+}
+
+.ws-mono {
+  font-family: var(--ws-font-mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+/* 提示条 */
+.ws-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  border: 1px solid var(--ws-border);
+  background: var(--ws-card);
+  color: var(--ws-muted);
+  flex-shrink: 0;
+  white-space: pre-wrap;
+}
+
+.ws-notice.ok {
+  border-color: var(--ws-ok-border);
+  background: var(--ws-ok-soft);
+  color: var(--ws-ok);
+}
+
+.ws-notice.error {
+  border-color: var(--ws-danger-border);
+  background: var(--ws-danger-soft);
+  color: var(--ws-danger);
+}
+
+.ws-notice.info {
+  border-color: rgba(59, 130, 246, 0.25);
+  background: var(--ws-accent-soft);
+  color: var(--ws-ink);
+}
+
+/* 按钮 */
+.ws-shell .ws-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--ws-border);
+  background: var(--ws-soft);
+  color: var(--ws-ink);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 120ms ease;
+}
+
+.ws-shell .ws-btn:hover:not(:disabled) {
+  background: var(--ws-soft-hover);
+  border-color: var(--ws-border-strong);
+}
+
+.ws-shell .ws-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.ws-shell .ws-btn:focus-visible {
+  outline: 2px solid var(--ws-accent);
+  outline-offset: 2px;
+}
+
+.ws-shell .ws-btn.primary {
+  background: var(--ws-accent);
+  border-color: transparent;
+  color: #ffffff;
+}
+
+.ws-shell .ws-btn.primary:hover:not(:disabled) {
+  background: var(--ws-accent-hover);
+}
+
+.ws-shell .ws-btn.active {
+  background: var(--ws-accent-soft);
+  border-color: rgba(59, 130, 246, 0.38);
+  color: var(--ws-accent);
+}
+
+.ws-shell .ws-btn.danger {
+  background: var(--ws-danger-soft);
+  border-color: var(--ws-danger-border);
+  color: var(--ws-danger);
+}
+
+.ws-shell .ws-btn.danger:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.18);
+  border-color: rgba(239, 68, 68, 0.45);
+}
+
+.ws-shell .ws-btn.sm {
+  height: 26px;
+  min-height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  font-size: 11.5px;
+}
+
+.ws-shell .ws-btn.xs {
+  height: 24px;
+  min-height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-size: 11px;
+}
+
+.ws-shell .ws-btn:disabled {
+  opacity: 0.46;
+  cursor: not-allowed;
+}
+
+.ws-shell .ws-danger-link {
+  border: 0;
+  background: transparent;
+  padding: 5px 8px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--ws-danger);
+  cursor: pointer;
+}
+
+.ws-shell .ws-danger-link:hover:not(:disabled) {
+  background: var(--ws-danger-soft);
+}
+
+/* 胶囊组合 */
+.ws-chip-group {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 7px;
+  border: 1px solid var(--ws-border);
+  background: var(--ws-soft);
+  overflow: hidden;
+}
+
+.ws-shell .ws-chip-group button {
+  height: 24px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  color: var(--ws-ink);
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ws-shell .ws-chip-group button:hover {
+  background: var(--ws-soft-hover);
+}
+
+.ws-shell .ws-chip-group .ws-chip-del {
+  padding: 0 6px;
+  border-left: 1px solid var(--ws-border);
+  color: var(--ws-muted);
+}
+
+.ws-shell .ws-chip-group .ws-chip-del:hover {
+  background: var(--ws-danger-soft);
+  color: var(--ws-danger);
+}
+
+/* 分段标签 */
+.ws-seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9px;
+  border: 1px solid var(--ws-border);
+  background: var(--ws-soft);
+  flex-shrink: 0;
+}
+
+.ws-shell .ws-seg button {
+  height: 26px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ws-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.ws-shell .ws-seg.sm button {
+  height: 24px;
+  padding: 0 10px;
+  font-size: 11.5px;
+}
+
+.ws-shell .ws-seg button:hover:not(.active) {
+  color: var(--ws-ink);
+}
+
+.ws-shell .ws-seg button.active {
+  background: var(--ws-card);
+  border-color: var(--ws-border);
+  color: var(--ws-ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+/* 输入控件 */
+.ws-shell .ws-input,
+.ws-shell .ws-select,
+.ws-shell .ws-textarea {
+  height: 30px;
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--ws-border);
+  background: var(--ws-input);
+  color: var(--ws-ink);
+  font-size: 12px;
+  outline: none;
+  box-shadow: none;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.ws-shell .ws-input:hover:not(:disabled):not(:focus),
+.ws-shell .ws-select:hover:not(:disabled):not(:focus),
+.ws-shell .ws-textarea:hover:not(:disabled):not(:focus) {
+  border-color: var(--ws-border-strong);
+}
+
+.ws-shell .ws-input:focus,
+.ws-shell .ws-select:focus,
+.ws-shell .ws-textarea:focus {
+  border-color: var(--ws-accent);
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.18);
+}
+
+.ws-shell .ws-select option {
+  background: var(--ws-card);
+  color: var(--ws-ink);
+}
+
+.ws-shell .ws-textarea {
+  height: auto;
+  padding: 10px 12px;
+  line-height: 1.55;
+  font-family: var(--ws-font-mono);
+  background: var(--ws-code-bg);
+  resize: vertical;
+}
+
+.ws-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.ws-field label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ws-muted);
+}
+
+/* WinShun 药丸开关 */
+.ws-shell .ws-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ws-muted);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ws-shell .ws-switch.checked {
+  color: var(--ws-ink);
+}
+
+.ws-switch-track {
+  position: relative;
+  width: 34px;
+  height: 18px;
+  border-radius: 99px;
+  background: rgba(128, 136, 152, 0.24);
+  border: 1px solid rgba(128, 136, 152, 0.34);
+  transition: background-color 160ms ease, border-color 160ms ease;
+  flex-shrink: 0;
+}
+
+.ws-switch.checked .ws-switch-track {
+  background: var(--ws-accent);
+  border-color: var(--ws-accent);
+}
+
+.ws-switch-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ws-switch.checked .ws-switch-knob {
+  transform: translateX(16px);
+}
+
+/* 状态徽标 / 标签 */
+.ws-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  color: var(--ws-muted);
+  background: var(--ws-soft);
+  border: 1px solid var(--ws-border);
+}
+
+.ws-tag.accent {
+  color: var(--ws-accent);
+  background: var(--ws-accent-soft);
+  border-color: rgba(59, 130, 246, 0.25);
+}
+
+.ws-tag.ok {
+  color: var(--ws-ok);
+  background: var(--ws-ok-soft);
+  border-color: var(--ws-ok-border);
+}
+
+.ws-tag.warn {
+  color: var(--ws-warn);
+  background: var(--ws-warn-soft);
+  border-color: var(--ws-warn-border);
+}
+
+.ws-tag.danger {
+  color: var(--ws-danger);
+  background: var(--ws-danger-soft);
+  border-color: var(--ws-danger-border);
+}
+
+.ws-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ws-subtle);
+  flex-shrink: 0;
+}
+
+.ws-dot.ok {
+  background: var(--ws-ok);
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18);
+}
+
+/* 表格 */
+.ws-table-wrap {
+  border-radius: 10px;
+  border: 1px solid var(--ws-border);
+  overflow: auto;
+  background: var(--ws-card);
+}
+
+.ws-shell .ws-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 12px;
+}
+
+.ws-shell .ws-table th {
+  background: var(--ws-card-sub);
+  color: var(--ws-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 9px 12px;
+  height: 34px;
+  border-bottom: 1px solid var(--ws-border);
+  white-space: nowrap;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.ws-shell .ws-table td {
+  padding: 8px 12px;
+  height: 38px;
+  border-bottom: 1px solid var(--ws-border);
+  vertical-align: middle;
+  color: var(--ws-ink);
+  overflow-wrap: anywhere;
+}
+
+.ws-shell .ws-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.ws-shell .ws-table tbody tr:hover td {
+  background: var(--ws-soft);
+}
+
+.ws-shell .ws-table tbody tr.dimmed td {
+  opacity: 0.56;
+}
+
+/* 代码预览块 */
+.ws-pre {
+  margin: 0;
+  padding: 12px;
+  border-radius: 9px;
+  border: 1px solid var(--ws-border);
+  background: var(--ws-code-bg);
+  color: var(--ws-ink);
+  font-family: var(--ws-font-mono);
+  font-size: 11.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow: auto;
+}
+
+/* 列表选择项 */
+.ws-shell .ws-list-item {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  text-align: left;
+  gap: 3px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--ws-border);
+  background: var(--ws-soft);
+  color: var(--ws-ink);
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.ws-shell .ws-list-item:hover {
+  background: var(--ws-soft-hover);
+  border-color: var(--ws-border-strong);
+}
+
+.ws-shell .ws-list-item.active {
+  background: var(--ws-accent-soft);
+  border-color: rgba(59, 130, 246, 0.4);
+}
+
+/* 空态 */
+.ws-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 28px 20px;
+  text-align: center;
+  color: var(--ws-muted);
+}
+
+.ws-empty-icon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 11px;
+  background: var(--ws-accent-soft);
+  color: var(--ws-accent);
+}
+
+.ws-empty strong {
+  color: var(--ws-ink);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.ws-empty small {
+  font-size: 12px;
+  max-width: 420px;
+  line-height: 1.55;
+}
+
+/* 模态框 */
+.ws-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: grid;
+  place-items: center;
+  background: rgba(9, 12, 18, 0.56);
+  backdrop-filter: blur(4px);
+  padding: 20px;
+}
+
+.ws-modal {
+  width: min(860px, 94vw);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+  border-radius: 14px;
+  border: 1px solid var(--ws-border-strong);
+  background: var(--ws-card);
+  color: var(--ws-ink);
+  box-shadow: 0 20px 56px rgba(0, 0, 0, 0.36);
+}
+
+.ws-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 760px) {
+  .ws-grid-2 {
+    grid-template-columns: 1fr;
+  }
+}

@@ -1,9 +1,12 @@
 <script setup lang="ts">
 // 作者：Lethe；创建日期：2026-12-12。
-// 独立插件液态玻璃界面：日志聚合排障（免登录直连宿主会话、实时轮询、Trace 追踪、异常聚类、详情侧栏与本地文件导入）
+// 2026-12-23：统一为 WinShun 风格界面（免登录直连宿主会话、实时轮询、Trace 追踪、异常聚类、详情侧栏与本地文件导入）。
 import { onMounted, onUnmounted, ref } from 'vue'
+import Icon from '../../shared/Icon.vue'
 import PluginWindowChrome from '../../shared/PluginWindowChrome.vue'
+import '../../shared/winshun.css'
 import { invoke } from './engine'
+
 const host = (window as any).opsdeckPlugin
 
 const servers = ref<any[]>([])
@@ -20,17 +23,25 @@ const autoFollow = ref(false)
 const selectedRow = ref<any>(null)
 const busy = ref(false)
 const statusText = ref('')
+const statusTone = ref<'info' | 'ok' | 'error'>('info')
 const result = ref<any>({ rows: [], total: 0, errors: 0, groups: [], retained: 0, dropped: 0 })
 let followTimer: ReturnType<typeof setInterval> | undefined
 
+function setStatus(text: string, tone: 'info' | 'ok' | 'error' = 'info') {
+  statusText.value = text
+  statusTone.value = tone
+}
 
-async function sessionFetch(path: string) { const res = await host.session.get(path); return new Response(res.body, { status: res.status }) }
+async function sessionFetch(path: string) {
+  const res = await host.session.get(path)
+  return new Response(res.body, { status: res.status })
+}
 
 async function loadServers() {
   try {
     const res = await sessionFetch('/api/servers')
     if (!res.ok) {
-      statusText.value = '请先在云舵主窗口登录后即可直连服务器日志（当前也可导入本地日志文件或粘贴排障）'
+      setStatus('请先在云舵主窗口登录后即可直连服务器日志（当前也可导入本地日志文件或粘贴排障）', 'info')
       return
     }
     const data = await res.json()
@@ -40,7 +51,7 @@ async function loadServers() {
       await loadContainers()
     }
   } catch {
-    statusText.value = '等待主窗口连接服务…'
+    setStatus('等待主窗口连接服务…', 'info')
   }
 }
 
@@ -51,7 +62,7 @@ async function loadContainers() {
   try {
     const res = await sessionFetch(`/api/servers/${encodeURIComponent(selectedServerId.value)}/discovery`)
     if (!res.ok) {
-      statusText.value = `读取容器列表失败（HTTP ${res.status}）`
+      setStatus(`读取容器列表失败（HTTP ${res.status}）`, 'error')
       return
     }
     const data = await res.json()
@@ -60,19 +71,19 @@ async function loadContainers() {
     if (list.length) {
       const running = list.find((c: any) => c?.state === 'running') || list[0]
       selectedContainer.value = running.name || running.id || ''
-      statusText.value = `已加载 ${list.length} 个容器，点击「拉取并聚合」即可读取日志`
+      setStatus(`已加载 ${list.length} 个容器，点击「拉取并聚合」即可读取日志`, 'ok')
     } else {
-      statusText.value = '该服务器暂无已发现的容器快照，请先在云舵主窗口打开该服务器触发资源发现，再点击「刷新容器」'
+      setStatus('该服务器暂无已发现的容器快照，请先在云舵主窗口打开该服务器触发资源发现，再点击「刷新容器」', 'info')
     }
   } catch (e) {
-    statusText.value = (e as Error).message || '读取容器列表失败'
+    setStatus((e as Error).message || '读取容器列表失败', 'error')
   }
 }
 
 async function pullContainerLogs() {
   if (!selectedServerId.value || !selectedContainer.value || busy.value) return
   busy.value = true
-  statusText.value = `正在拉取 ${selectedContainer.value} 最近日志…`
+  setStatus(`正在拉取 ${selectedContainer.value} 最近日志…`, 'info')
   try {
     const url = `/api/servers/${encodeURIComponent(selectedServerId.value)}/logs?container=${encodeURIComponent(selectedContainer.value)}&once=1&tail=300`
     const res = await sessionFetch(url)
@@ -90,9 +101,9 @@ async function pullContainerLogs() {
       service: selectedContainer.value,
       text
     })
-    statusText.value = `已聚合 ${selectedContainer.value} 日志，当前共保留 ${result.value.retained} 条`
+    setStatus(`已聚合 ${selectedContainer.value} 日志，当前共保留 ${result.value.retained} 条`, 'ok')
   } catch (e) {
-    statusText.value = (e as Error).message
+    setStatus((e as Error).message, 'error')
   } finally {
     busy.value = false
   }
@@ -121,7 +132,7 @@ function pickLocalLogFile(event: Event) {
       service: file.name,
       text
     })
-    statusText.value = `已导入本地日志「${file.name}」，当前共 ${result.value.retained} 条`
+    setStatus(`已导入本地日志「${file.name}」，当前共 ${result.value.retained} 条`, 'ok')
   }
   reader.readAsText(file)
   input.value = ''
@@ -136,7 +147,7 @@ async function ingestLocal() {
   })
   localPaste.value = ''
   showPaste.value = false
-  statusText.value = `已导入本地日志，当前共 ${result.value.retained} 条`
+  setStatus(`已导入本地日志，当前共 ${result.value.retained} 条`, 'ok')
 }
 
 async function runQuery() {
@@ -167,7 +178,7 @@ async function clearLogs() {
   activeGroup.value = ''
   selectedRow.value = null
   result.value = await invoke('clear')
-  statusText.value = '已清空日志缓冲'
+  setStatus('已清空日志缓冲', 'info')
 }
 
 async function exportLogs() {
@@ -179,8 +190,16 @@ async function exportLogs() {
   })
   if (res?.text) {
     await navigator.clipboard?.writeText(res.text).catch(() => {})
-    statusText.value = '脱敏日志结果已复制到剪贴板'
+    setStatus('脱敏日志结果已复制到剪贴板', 'ok')
   }
+}
+
+function levelClass(lvl: string) {
+  const v = String(lvl || '').toUpperCase()
+  if (v === 'FATAL' || v === 'ERROR') return 'danger'
+  if (v === 'WARN') return 'warn'
+  if (v === 'INFO') return 'accent'
+  return ''
 }
 
 onMounted(async () => {
@@ -191,7 +210,7 @@ onUnmounted(() => clearInterval(followTimer))
 </script>
 
 <template>
-  <div class="np-shell">
+  <div class="ws-shell">
     <PluginWindowChrome
       plugin-id="cn.opsdeck.log-insight"
       window-id="main"
@@ -200,42 +219,52 @@ onUnmounted(() => clearInterval(followTimer))
       icon="history"
     />
 
-    <div class="np-subbar">
-      <div class="np-subbar-left">
-        <select v-model="selectedServerId" class="np-select-sm" @change="loadContainers()">
+    <div class="ws-toolbar">
+      <div class="ws-toolbar-left">
+        <select v-model="selectedServerId" class="ws-select" style="min-width:140px" aria-label="选择服务器" @change="loadContainers()">
           <option value="">选择服务器…</option>
           <option v-for="s in servers" :key="s.id" :value="String(s.id)">{{ s.name }}</option>
         </select>
-        <select v-model="selectedContainer" class="np-select-sm">
+        <select v-model="selectedContainer" class="ws-select" style="min-width:170px;max-width:250px" aria-label="选择容器">
           <option value="">{{ containers.length ? '选择容器…' : '暂无可选容器' }}</option>
           <option v-for="c in containers" :key="c.name || c.id" :value="c.name || c.id">
             {{ c.name || c.id }}{{ c.state ? `（${c.state === 'running' ? '运行中' : c.state === 'exited' ? '已停止' : c.state}）` : '' }}
           </option>
         </select>
-        <button class="desktop-secondary np-btn" :disabled="!selectedServerId" title="重新加载当前服务器容器列表" @click="loadContainers()">刷新容器</button>
-        <button class="desktop-primary np-btn" :disabled="busy || !selectedContainer" @click="pullContainerLogs()">拉取并聚合</button>
-        <button class="desktop-secondary np-btn" :disabled="!selectedContainer" @click="toggleAutoFollow()">
-          {{ autoFollow ? '停止跟随' : '实时跟随' }}
+        <button type="button" class="ws-btn" :disabled="!selectedServerId" title="重新加载当前服务器容器列表" @click="loadContainers()">
+          <Icon name="refresh" :size="13" />
+          <span>刷新容器</span>
+        </button>
+        <button type="button" class="ws-btn primary" :disabled="busy || !selectedContainer" @click="pullContainerLogs()">
+          <span>{{ busy ? '拉取中…' : '拉取并聚合' }}</span>
+        </button>
+        <button type="button" class="ws-btn" :class="{ active: autoFollow }" :disabled="!selectedContainer" @click="toggleAutoFollow()">
+          <span v-if="autoFollow" class="ws-dot ok"></span>
+          <span>{{ autoFollow ? '停止跟随' : '实时跟随' }}</span>
         </button>
       </div>
-      <div class="np-subbar-right">
-        <label class="desktop-secondary np-btn" style="display:inline-flex;align-items:center;cursor:pointer">
-          导入文件
+      <div class="ws-toolbar-right">
+        <label class="ws-btn log-file-btn">
+          <Icon name="upload" :size="13" />
+          <span>导入文件</span>
           <input type="file" hidden accept=".log,.txt,.json" @change="pickLocalLogFile" />
         </label>
-        <button class="desktop-secondary np-btn" @click="showPaste = !showPaste">粘贴日志</button>
-        <button class="desktop-secondary np-btn" @click="exportLogs()">复制脱敏结果</button>
-        <button class="desktop-danger np-btn" @click="clearLogs()">清空</button>
+        <button type="button" class="ws-btn" :class="{ active: showPaste }" @click="showPaste = !showPaste">粘贴日志</button>
+        <button type="button" class="ws-btn" @click="exportLogs()">
+          <Icon name="download" :size="13" />
+          <span>复制脱敏结果</span>
+        </button>
+        <button type="button" class="ws-btn danger" @click="clearLogs()">清空</button>
       </div>
     </div>
 
-    <main class="np-body" style="display:flex;flex-direction:column;gap:12px">
-      <p v-if="statusText" class="settings-feedback" style="margin:0">{{ statusText }}</p>
+    <main class="ws-body fixed">
+      <div v-if="statusText" class="ws-notice" :class="statusTone" role="status">{{ statusText }}</div>
 
-      <div class="np-filter-bar" style="margin:0">
-        <input v-model="queryText" class="np-input-sm" style="flex:1;min-width:160px" placeholder="关键词检索…" @keyup.enter="runQuery()" />
-        <input v-model="traceFilter" class="np-input-sm" style="width:200px" placeholder="Trace ID 追踪…" @keyup.enter="runQuery()" />
-        <select v-model="levelFilter" class="np-select-sm" @change="runQuery()">
+      <section class="ws-strip log-filter-bar">
+        <input v-model="queryText" class="ws-input" style="flex:1;min-width:160px" placeholder="关键词检索（回车筛选）…" @keyup.enter="runQuery()" />
+        <input v-model="traceFilter" class="ws-input" style="width:210px" placeholder="Trace ID 追踪…" @keyup.enter="runQuery()" />
+        <select v-model="levelFilter" class="ws-select" style="width:120px" aria-label="日志级别" @change="runQuery()">
           <option value="">全部级别</option>
           <option value="FATAL">FATAL</option>
           <option value="ERROR">ERROR</option>
@@ -243,80 +272,310 @@ onUnmounted(() => clearInterval(followTimer))
           <option value="INFO">INFO</option>
           <option value="DEBUG">DEBUG</option>
         </select>
-        <button class="desktop-secondary np-btn" @click="runQuery()">筛选</button>
-        <button class="desktop-secondary np-btn" @click="resetFilters()">重置</button>
-      </div>
+        <button type="button" class="ws-btn" @click="runQuery()">筛选</button>
+        <button type="button" class="ws-btn" @click="resetFilters()">重置</button>
+      </section>
 
-      <section v-if="showPaste" class="np-glass-card" style="padding:12px">
-        <textarea v-model="localPaste" class="np-code-area" style="min-height:100px" placeholder="粘贴本地日志内容，将自动脱敏、合并异常堆栈并提取 Trace ID…"></textarea>
-        <div class="settings-button-row" style="margin-top:8px">
-          <button class="desktop-primary np-btn" @click="ingestLocal()">导入解析</button>
-          <button class="desktop-secondary np-btn" @click="showPaste = false">取消</button>
+      <section v-if="showPaste" class="ws-card pad-sm log-paste-card">
+        <textarea v-model="localPaste" class="ws-textarea" style="min-height:96px;width:100%" placeholder="粘贴本地日志内容，将自动脱敏、合并异常堆栈并提取 Trace ID…"></textarea>
+        <div class="log-paste-actions">
+          <button type="button" class="ws-btn" @click="showPaste = false">取消</button>
+          <button type="button" class="ws-btn primary" @click="ingestLocal()">导入解析</button>
         </div>
       </section>
 
-      <div class="np-log-layout" :style="selectedRow ? 'grid-template-columns:240px minmax(0,1fr) 340px' : ''">
-        <aside class="np-glass-card np-error-groups" style="padding:12px">
-          <div class="np-card-top">
+      <div class="log-layout" :class="{ 'has-detail': Boolean(selectedRow) }">
+        <!-- 左侧异常指纹聚类 -->
+        <aside class="ws-card pad-sm log-side">
+          <div class="log-card-head">
             <strong>异常指纹聚类</strong>
-            <span class="np-pill" data-tone="danger">{{ result.errors || 0 }} 错误</span>
+            <span class="ws-tag danger">{{ result.errors || 0 }} 错误</span>
           </div>
-          <button v-if="activeGroup" class="desktop-secondary np-chip-btn" style="margin-bottom:8px" @click="activeGroup = ''; runQuery()">显示全部异常</button>
-          <div class="np-group-list">
+          <button v-if="activeGroup" type="button" class="ws-btn sm" style="align-self:flex-start" @click="activeGroup = ''; runQuery()">
+            显示全部异常
+          </button>
+          <div class="log-group-list">
             <button
               v-for="g in result.groups || []"
               :key="g.id"
-              class="np-group-item"
+              type="button"
+              class="ws-list-item log-group-btn"
               :class="{ active: activeGroup === g.id }"
               @click="activeGroup = g.id; runQuery()"
             >
-              <span class="np-group-count">{{ g.count }}</span>
-              <span class="np-group-title">{{ g.title }}</span>
+              <span class="log-group-count">{{ g.count }}</span>
+              <span class="log-group-title">{{ g.title }}</span>
             </button>
-            <p v-if="!(result.groups || []).length" class="settings-origin">暂无异常聚合记录</p>
+            <div v-if="!(result.groups || []).length" class="ws-empty log-side-empty">
+              <small>暂无异常聚合记录</small>
+            </div>
           </div>
         </aside>
 
-        <section class="np-glass-card np-log-stream" style="padding:12px;display:flex;flex-direction:column">
-          <div class="np-card-top" style="margin-bottom:8px">
-            <span>共匹配 <b>{{ result.total }}</b> 条（已保留 {{ result.retained }} 条）· 点击任意日志查看详情</span>
+        <!-- 中间日志流 -->
+        <section class="ws-card pad-sm log-main">
+          <div class="log-card-head">
+            <span class="ws-muted">共匹配 <b style="color:var(--ws-ink)">{{ result.total }}</b> 条（已保留 {{ result.retained }} 条）· 点击任意日志查看详情</span>
+            <span v-if="traceFilter" class="ws-tag accent">Trace: {{ traceFilter }}</span>
           </div>
-          <div class="np-log-rows" style="max-height:none">
-            <div
+          <div class="log-stream-list">
+            <button
               v-for="row in result.rows || []"
               :key="row.id"
-              class="np-log-row"
-              :data-level="row.level"
-              style="cursor:pointer"
+              type="button"
+              class="log-row"
+              :class="[levelClass(row.level), { active: selectedRow?.id === row.id }]"
               @click="selectedRow = row"
             >
-              <span class="np-log-svc">{{ row.service }}</span>
-              <span class="np-log-lvl">{{ row.level }}</span>
-              <span v-if="row.trace" class="np-log-trace">trace: {{ row.trace }}</span>
-              <pre>{{ row.text }}</pre>
+              <div class="log-row-meta">
+                <span class="ws-tag">{{ row.service }}</span>
+                <span class="ws-tag" :class="levelClass(row.level)">{{ row.level }}</span>
+                <span v-if="row.trace" class="ws-tag accent">trace: {{ row.trace }}</span>
+              </div>
+              <pre class="log-row-text">{{ row.text }}</pre>
+            </button>
+            <div v-if="!(result.rows || []).length" class="ws-empty log-stream-empty">
+              <span class="ws-empty-icon"><Icon name="terminal" :size="20" /></span>
+              <strong>暂无日志内容</strong>
+              <small>在顶栏选择服务器与容器点击「拉取并聚合」，或点击「导入文件 / 粘贴日志」开始排障。</small>
             </div>
-            <p v-if="!(result.rows || []).length" class="settings-origin" style="padding:24px;text-align:center">
-              在顶栏选择服务器与容器点击「拉取」，或点击「导入文件 / 粘贴日志」开始排障。
-            </p>
           </div>
         </section>
 
-        <aside v-if="selectedRow" class="np-glass-card" style="padding:12px;display:flex;flex-direction:column;gap:10px;overflow:auto">
-          <div style="display:flex;align-items:center;justify-content:space-between">
-            <strong style="font-size:13px">日志详情</strong>
-            <button class="desktop-secondary np-chip-btn" @click="selectedRow = null">关闭</button>
+        <!-- 右侧日志详情 -->
+        <aside v-if="selectedRow" class="ws-card pad-sm log-detail">
+          <div class="log-card-head">
+            <strong>日志详情</strong>
+            <button type="button" class="ws-btn xs" @click="selectedRow = null">关闭</button>
           </div>
-          <div style="font-size:12px;color:var(--glass-muted);display:flex;flex-direction:column;gap:4px">
-            <span>服务：<b>{{ selectedRow.service }}</b></span>
-            <span>级别：<b>{{ selectedRow.level }}</b></span>
-            <span v-if="selectedRow.trace">Trace ID：<code>{{ selectedRow.trace }}</code></span>
-          </div>
-          <button v-if="selectedRow.trace" class="desktop-primary np-btn" @click="followTrace(selectedRow.trace)">
-            按此 Trace ID 追查全链路
+          <dl class="log-kv">
+            <div><dt>服务</dt><dd>{{ selectedRow.service }}</dd></div>
+            <div><dt>级别</dt><dd><span class="ws-tag" :class="levelClass(selectedRow.level)">{{ selectedRow.level }}</span></dd></div>
+            <div v-if="selectedRow.trace"><dt>Trace ID</dt><dd class="ws-mono">{{ selectedRow.trace }}</dd></div>
+          </dl>
+          <button v-if="selectedRow.trace" type="button" class="ws-btn primary" @click="followTrace(selectedRow.trace)">
+            <Icon name="link" :size="13" />
+            <span>按此 Trace ID 追查全链路</span>
           </button>
-          <pre class="np-pre-box" style="max-height:none;flex:1">{{ selectedRow.text }}</pre>
+          <pre class="ws-pre log-detail-pre">{{ selectedRow.text }}</pre>
         </aside>
       </div>
     </main>
   </div>
 </template>
+
+<style scoped>
+.log-file-btn {
+  cursor: pointer;
+}
+
+.log-filter-bar {
+  flex-wrap: wrap;
+}
+
+.log-paste-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.log-paste-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.log-layout {
+  display: grid;
+  grid-template-columns: 248px minmax(0, 1fr);
+  gap: 12px;
+  flex: 1;
+  min-height: 0;
+}
+
+.log-layout.has-detail {
+  grid-template-columns: 232px minmax(0, 1fr) 320px;
+}
+
+@media (max-width: 980px) {
+  .log-layout,
+  .log-layout.has-detail {
+    grid-template-columns: 1fr;
+    overflow: auto;
+  }
+}
+
+.log-side,
+.log-main,
+.log-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.log-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.log-card-head strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.log-group-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.log-group-btn {
+  flex-direction: row !important;
+  align-items: flex-start !important;
+  gap: 8px !important;
+}
+
+.log-group-count {
+  min-width: 24px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 6px;
+  display: inline-grid;
+  place-items: center;
+  background: var(--ws-danger-soft);
+  color: var(--ws-danger);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.log-group-title {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ws-ink);
+  overflow-wrap: anywhere;
+}
+
+.log-side-empty {
+  padding: 20px 8px;
+}
+
+.log-stream-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.log-row {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  text-align: left;
+  gap: 6px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--ws-border);
+  border-left: 3px solid var(--ws-border-strong);
+  background: var(--ws-card-sub);
+  color: var(--ws-ink);
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.log-row:hover {
+  background: var(--ws-soft-hover);
+}
+
+.log-row.active {
+  background: var(--ws-accent-soft);
+  border-color: rgba(59, 130, 246, 0.42);
+  border-left-color: var(--ws-accent);
+}
+
+.log-row.danger {
+  border-left-color: var(--ws-danger);
+}
+
+.log-row.warn {
+  border-left-color: var(--ws-warn);
+}
+
+.log-row.accent {
+  border-left-color: var(--ws-accent);
+}
+
+.log-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.log-row-text {
+  margin: 0;
+  font-family: var(--ws-font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--ws-ink);
+}
+
+.log-stream-empty {
+  flex: 1;
+  min-height: 200px;
+}
+
+.log-kv {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--ws-border);
+  background: var(--ws-card-sub);
+}
+
+.log-kv div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.log-kv dt {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--ws-muted);
+  flex-shrink: 0;
+}
+
+.log-kv dd {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ws-ink);
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.log-detail-pre {
+  flex: 1;
+  min-height: 0;
+}
+</style>
