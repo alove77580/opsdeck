@@ -25,6 +25,39 @@ function opsdeckOfficialEntry(): Plugin {
       }
       return null
     },
+    transformIndexHtml: {
+      order: 'post',
+      handler(html, ctx) {
+        const marker = '<!--__OPSDECK_OFFICIAL_PRELOAD__-->'
+        if (!officialEnabled || !ctx.bundle) return html.replace(marker, '')
+        // 收集 OfficialShell 入口及其同步依赖 JS/CSS，让官网访问在第 2 轮并行下载，避免串行等待 index.js 执行。
+        const normalizedTarget = officialShellPath.toLowerCase()
+        const chunks = Object.values(ctx.bundle).filter(item => item.type === 'chunk')
+        const entry = chunks.find(item => item.facadeModuleId && normalizePath(item.facadeModuleId).toLowerCase() === normalizedTarget)
+          || chunks.find(item => item.name === 'OfficialShell')
+          || chunks.find(item => item.fileName.includes('OfficialShell-') && item.fileName.endsWith('.js'))
+        if (!entry) return html.replace(marker, '')
+        const jsSet = new Set<string>()
+        const cssSet = new Set<string>()
+        const visited = new Set<string>()
+        const walk = (fileName: string) => {
+          if (visited.has(fileName)) return
+          visited.add(fileName)
+          const chunk = ctx.bundle?.[fileName]
+          if (!chunk || chunk.type !== 'chunk') return
+          jsSet.add(`/${chunk.fileName}`)
+          chunk.viteMetadata?.importedCss?.forEach(css => cssSet.add(`/${css}`))
+          for (const dep of chunk.imports) walk(dep)
+        }
+        walk(entry.fileName)
+        const existingHrefs = new Set(Array.from(html.matchAll(/(?:href|src)="([^"]+)"/g), match => match[1]))
+        const jsList = Array.from(jsSet).filter(href => !existingHrefs.has(href))
+        const cssList = Array.from(cssSet).filter(href => !existingHrefs.has(href))
+        if (!jsList.length && !cssList.length) return html.replace(marker, '')
+        const script = `<script>if(window.__ydOfficialBoot){(function(d,j,c){c.forEach(function(h){var l=d.createElement('link');l.rel='stylesheet';l.crossOrigin='';l.href=h;d.head.appendChild(l)});j.forEach(function(h){var l=d.createElement('link');l.rel='modulepreload';l.crossOrigin='';l.href=h;d.head.appendChild(l)})})(document,${JSON.stringify(jsList)},${JSON.stringify(cssList)})}</script>`
+        return html.includes(marker) ? html.replace(marker, script) : html.replace('</head>', `${script}\n  </head>`)
+      },
+    },
   }
 }
 

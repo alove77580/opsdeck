@@ -2,15 +2,17 @@
 import { createApp, defineAsyncComponent, defineComponent, h, onMounted, onUnmounted, ref } from 'vue'
 // 性能模式需在首屏渲染前生效，避免先播放一轮动画。
 import './performanceMode'
-const App = defineAsyncComponent(() => import('./App.vue'))
-const OfficialShell = defineAsyncComponent(() => import('virtual:official-shell'))
 import { desktopEnvironment } from './desktopDownload.mjs'
-import './style.css'
-import './login.css'
-import './opsdeck.css'
-import './ui-effects.css'
-import './glass/glass.css'
-import './glass/glass.js'
+
+// 仅在真正进入工作台或桌面助手时才加载工作台全量 CSS 与液态玻璃脚本，避免阻塞官网首屏。
+let workspaceStylesPromise: Promise<unknown> | undefined
+function loadWorkspaceStyles() {
+  if (!workspaceStylesPromise) workspaceStylesPromise = import('./workspaceStyles')
+  return workspaceStylesPromise
+}
+
+const App = defineAsyncComponent(() => Promise.all([loadWorkspaceStyles(), import('./App.vue')]).then(([, mod]) => mod.default))
+const OfficialShell = defineAsyncComponent(() => import('virtual:official-shell'))
 
 function shouldEnterWebApp() {
   if (!__OPSDECK_OFFICIAL_ENABLED__) return true
@@ -48,7 +50,9 @@ const WebEntryRoot = defineComponent({
 })
 
 if (window.opsdeckAssistant && ['pet', 'chat'].includes(window.opsdeckAssistant.role)) {
-  void import('./DesktopAssistant.vue').then(({ default: DesktopAssistant }) => createApp(DesktopAssistant).mount('#app'))
+  void Promise.all([loadWorkspaceStyles(), import('./DesktopAssistant.vue')]).then(([, { default: DesktopAssistant }]) => {
+    createApp(DesktopAssistant).mount('#app')
+  })
 } else {
   createApp(WebEntryRoot).mount('#app')
 }

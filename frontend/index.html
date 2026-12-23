@@ -3,10 +3,63 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#123e37" />
+    <meta name="theme-color" content="#0d0f14" />
     <title>云舵 · 统一运维工作台</title>
-    <link rel="icon" type="image/svg+xml" href="/yunduo-icon.svg" />
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='64' y2='64' gradientUnits='userSpaceOnUse'%3E%3Cstop stop-color='%231e3a8a'/%3E%3Cstop offset='.5' stop-color='%231d6bff'/%3E%3Cstop offset='1' stop-color='%232dd4bf'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='2' y='2' width='60' height='60' rx='16' fill='url(%23g)'/%3E%3Ccircle cx='32' cy='31' r='13' fill='none' stroke='%23fff' stroke-width='4'/%3E%3Cpath d='M32 10v8M32 44v8M11 31h8M45 31h8M17 16l6 6M47 16l-6 6M17 46l6-6M47 46l-6-6' stroke='%23fff' stroke-width='3.6' stroke-linecap='round'/%3E%3Cpath d='M32 22l3 6 6 3-6 3-3 6-3-6-6-3 6-3z' fill='%23fff'/%3E%3C/svg%3E" />
     <meta name="application-name" content="autoship" />
+    <style>
+      *,*::before,*::after{box-sizing:border-box}
+      html,body{margin:0;padding:0;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif}
+      html[data-yd-boot="dark"],html[data-yd-boot="dark"] body{background:#0d0f14;color:#e8eaf0}
+      html[data-yd-boot="light"],html[data-yd-boot="light"] body{background:#f7f7f4;color:#141821}
+      .yd-boot-shell{display:none}
+      html[data-yd-boot] .yd-boot-shell{
+        position:relative;min-height:100vh;display:flex;flex-direction:column;align-items:center;
+        padding:18px 20px 48px;overflow:hidden
+      }
+      .yd-boot-nav{
+        width:min(760px,100%);height:52px;border-radius:999px;
+        border:1px solid rgba(148,163,184,.18);background:rgba(148,163,184,.08);
+        display:flex;align-items:center;justify-content:space-between;padding:0 18px
+      }
+      .yd-boot-brand{display:flex;align-items:center;gap:10px;font-size:15px;font-weight:700;letter-spacing:.2px}
+      .yd-boot-dot{
+        width:28px;height:28px;border-radius:9px;
+        background:linear-gradient(135deg,#2563eb,#0ea5e9 65%,#2dd4bf);
+        box-shadow:0 6px 20px rgba(37,99,235,.32)
+      }
+      .yd-boot-pill{width:76px;height:28px;border-radius:999px;background:rgba(148,163,184,.16)}
+      .yd-boot-hero{
+        margin-top:86px;width:min(680px,100%);display:flex;flex-direction:column;align-items:center;gap:16px;text-align:center
+      }
+      .yd-boot-badge{width:148px;height:28px;border-radius:999px;background:rgba(148,163,184,.14)}
+      .yd-boot-line{height:18px;border-radius:10px;background:rgba(148,163,184,.14);animation:yd-boot-pulse 1.4s ease-in-out infinite}
+      .yd-boot-line.h1{width:min(360px,84%);height:40px;border-radius:12px}
+      .yd-boot-line.h2{width:min(280px,68%);height:36px;border-radius:12px}
+      .yd-boot-line.lead{width:min(420px,90%);height:14px;margin-top:6px}
+      .yd-boot-ctas{display:flex;gap:12px;margin-top:12px;flex-wrap:wrap;justify-content:center}
+      .yd-boot-btn{width:148px;height:44px;border-radius:999px;background:rgba(37,99,235,.28)}
+      .yd-boot-btn.ghost{width:132px;background:rgba(148,163,184,.14)}
+      @keyframes yd-boot-pulse{0%,100%{opacity:.55}50%{opacity:.95}}
+    </style>
+    <script>
+      (function () {
+        try {
+          var p = (location.pathname || '/').replace(/\/$/, '') || '/';
+          var officialOnly = /^\/invite\/[^/]+$/.test(p) || p === '/desktop/authorize';
+          var wsMeta = document.querySelector('meta[name="opsdeck-workspace-only"]');
+          var isDesktop = /OpsDeckDesktop\/|Electron\//i.test(navigator.userAgent || '');
+          var isWeb = !officialOnly && ((wsMeta && wsMeta.getAttribute('content') === 'true') || isDesktop || p.indexOf('/web') === 0 || p.indexOf('/app') === 0 || /[?&](log|server|view|tab|workspace|task)=/.test(location.search));
+          if (isWeb || window.opsdeckAssistant) return;
+          var t = localStorage.getItem('opsdeck.landing.theme') === 'light' ? 'light' : 'dark';
+          document.documentElement.setAttribute('data-yd-boot', t);
+          var mc = document.querySelector('meta[name="theme-color"]');
+          if (mc) mc.setAttribute('content', t === 'light' ? '#f7f7f4' : '#0d0f14');
+          window.__ydOfficialBoot = true;
+        } catch (e) {}
+      })();
+    </script>
+    <!--__OPSDECK_OFFICIAL_PRELOAD__-->
   </head>
-  <body><div id="app"></div><script type="module" src="/src/main.ts"></script></body>
+  <body><div id="app"><div class="yd-boot-shell" aria-hidden="true"><div class="yd-boot-nav"><div class="yd-boot-brand"><span class="yd-boot-dot"></span><span>云舵</span></div><div class="yd-boot-pill"></div></div><div class="yd-boot-hero"><div class="yd-boot-badge"></div><div class="yd-boot-line h1"></div><div class="yd-boot-line h2"></div><div class="yd-boot-line lead"></div><div class="yd-boot-ctas"><div class="yd-boot-btn"></div><div class="yd-boot-btn ghost"></div></div></div></div></div><script type="module" src="/src/main.ts"></script></body>
 </html>

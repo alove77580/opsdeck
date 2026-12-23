@@ -1436,6 +1436,11 @@ func (a *App) frontend(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		} else if strings.HasPrefix(r.URL.Path, "/live2d/") {
 			w.Header().Set("Cache-Control", "public, max-age=2592000, immutable")
+		} else {
+			ext := strings.ToLower(filepath.Ext(filename))
+			if ext == ".svg" || ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" || ext == ".ico" {
+				w.Header().Set("Cache-Control", "public, max-age=86400")
+			}
 		}
 		http.ServeFile(w, r, filename)
 		return
