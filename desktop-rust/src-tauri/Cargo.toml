@@ -1,6 +1,6 @@
 [package]
 name = "opsdeck-rust-desktop"
-version = "0.2.39"
+version = "0.2.40"
 edition = "2021"
 authors = ["Lethe"]
 description = "云舵 · 部署与运维工作台"
