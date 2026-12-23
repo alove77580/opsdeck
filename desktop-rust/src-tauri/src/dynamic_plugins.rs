@@ -1417,6 +1417,8 @@ async fn host_call(server: &WindowServer, body: &Value) -> Result<Value, String>
                         "chatgpt-account-id",
                         "originator",
                         "version",
+                        "cache-control",
+                        "pragma",
                     ]
                     .contains(&lower.as_str())
                     {

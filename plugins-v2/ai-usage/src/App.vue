@@ -792,7 +792,7 @@ onUnmounted(() => {
                 <strong>{{ snap?.proxy?.protocol && snap.proxy.protocol !== 'direct' ? `${snap.proxy.protocol.toUpperCase()} · ${snap.proxy.host}:${snap.proxy.port}` : proxyBadge }}</strong>
               </div>
               <div v-if="summaryStats" class="ws-ai-ov-item">
-                <small>窗口统计</small>
+                <small>{{ summaryStats.scope ? `${summaryStats.scope}统计` : '窗口统计' }}</small>
                 <strong>{{ summaryStats.requests ?? 0 }} 次 · {{ fmtTokens(summaryStats.tokens) }} · ${{ Number(summaryStats.cost || 0).toFixed(2) }}</strong>
               </div>
               <div v-else-if="creditsSummary" class="ws-ai-ov-item">

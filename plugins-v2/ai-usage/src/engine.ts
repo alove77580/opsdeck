@@ -290,9 +290,19 @@ function parseSub2ApiUsage(body: any, primaryGroup: PrimaryGroupMode) {
   const fiveHour = fiveRaw || (windows[0] ? { percent: windows[0].percent, resetsAt: windows[0].resetsAt, cost: windows[0].cost, requests: windows[0].requests, tokens: windows[0].tokens } : null)
   const sevenDay = sevenRaw || (windows[1] ? { percent: windows[1].percent, resetsAt: windows[1].resetsAt, cost: windows[1].cost, requests: windows[1].requests, tokens: windows[1].tokens } : null)
   const primaryPair = pickPrimaryPair(windows, primaryGroup)
-  const totalRequests = [fiveRaw?.requests, sevenRaw?.requests].find(v => v != null) ?? null
-  const totalCost = [fiveRaw?.cost, sevenRaw?.cost].find(v => v != null) ?? null
-  const totalTokens = [fiveRaw?.tokens, sevenRaw?.tokens].find(v => v != null) ?? null
+  const pickMetric = (sevenVal: any, fiveVal: any): number | null => {
+    const nums = [sevenVal, fiveVal]
+      .filter(v => v != null && v !== '' && Number.isFinite(Number(v)))
+      .map(v => Number(v))
+    if (!nums.length) return null
+    return Math.max(...nums)
+  }
+  const totalRequests = pickMetric(sevenRaw?.requests, fiveRaw?.requests)
+  const totalCost = pickMetric(sevenRaw?.cost, fiveRaw?.cost)
+  const totalTokens = pickMetric(sevenRaw?.tokens, fiveRaw?.tokens)
+  const hasSevenStat = [sevenRaw?.requests, sevenRaw?.cost, sevenRaw?.tokens].some(v => v != null && Number.isFinite(Number(v)) && Number(v) > 0)
+  const hasFiveStat = [fiveRaw?.requests, fiveRaw?.cost, fiveRaw?.tokens].some(v => v != null && Number.isFinite(Number(v)) && Number(v) > 0)
+  const scope = hasSevenStat ? '7天' : hasFiveStat ? '5小时' : (sevenRaw?.requests != null || sevenRaw?.cost != null ? '7天' : fiveRaw?.requests != null || fiveRaw?.cost != null ? '5小时' : '')
 
   return {
     fiveHour,
@@ -301,7 +311,7 @@ function parseSub2ApiUsage(body: any, primaryGroup: PrimaryGroupMode) {
     primaryPair,
     credits: aiCredits,
     plan: body?.is_forbidden ? `已受限${body.forbidden_reason ? ` · ${body.forbidden_reason}` : ''}` : (body?.source === 'active' ? '活跃' : ''),
-    summary: { requests: totalRequests, cost: totalCost, tokens: totalTokens }
+    summary: { requests: totalRequests, cost: totalCost, tokens: totalTokens, scope }
   }
 }
 
@@ -439,7 +449,22 @@ async function snapshot() {
 async function requestUrl(url: string, headers: Record<string, string>, proxy: ProxySettings, proxyPwd?: string) {
   await applyProxy(proxy, proxyPwd)
   await host().http.configure(new URL(url).origin)
-  const response = await host().http.get(url, headers)
+  const noCacheHeaders = {
+    'Cache-Control': 'no-cache, no-store, must-revalidate',
+    Pragma: 'no-cache',
+    ...headers
+  }
+  let response: any
+  try {
+    response = await host().http.get(url, noCacheHeaders)
+  } catch (e) {
+    // 兼容尚未升级请求头白名单的旧版客户端：仅在宿主明确拒绝新请求头时回退重试。
+    if (String((e as Error)?.message || '').includes('请求头未授权')) {
+      response = await host().http.get(url, headers)
+    } else {
+      throw e
+    }
+  }
   if (response.status < 200 || response.status >= 300) {
     throw Error(({
       401: '认证凭据无效或已过期，请重新配置',
@@ -519,8 +544,9 @@ async function fetchByProvider(cfg: Awaited<ReturnType<typeof config>>, secretKe
     return parseCodexOAuthUsage(body)
   }
   const base = urlOf(cfg.baseUrl, true)
+  // 绕过 Sub2API 服务端缓存（OpenAI 被动快照 / Antigravity 3 分钟 / Anthropic 10 分钟）与前置反代缓存。
   const body = await requestUrl(
-    `${base}/api/v1/admin/accounts/${cfg.accountId}/usage`,
+    `${base}/api/v1/admin/accounts/${cfg.accountId}/usage?source=active&force=true&_t=${Date.now()}`,
     { 'x-api-key': secretKey, Accept: 'application/json' },
     cfg.proxy,
     proxyPwd
@@ -544,10 +570,7 @@ async function refresh() {
       const data = await fetchByProvider(cfg, key)
       if (JSON.stringify(await config()) !== JSON.stringify(cfg)) return publish()
       const max = Math.max(0, ...data.windows.map(w => w.percent ?? 0))
-      const changed = JSON.stringify(previous.data || null) !== JSON.stringify(data) || Boolean(previous.error) || !previous.updatedAt
-      if (changed) {
-        await host().storage.set('state', { data, updatedAt: Date.now(), error: '' })
-      }
+      await host().storage.set('state', { data, updatedAt: Date.now(), error: '' })
       if (cfg.alertEnabled && max >= cfg.alertThreshold) {
         const alert = `${cfg.provider}:${cfg.accountId}:${Math.floor(max / 5)}:${data.windows[0]?.resetsAt || ''}`
         if (await host().storage.get('last-alert') !== alert) {
@@ -594,7 +617,7 @@ export async function invoke(command: string, v: any = {}): Promise<any> {
     if (!secret) throw Error(provider === 'sub2api' ? '请输入管理员密钥' : '请输入 OAuth Access Token')
     if (provider === 'sub2api') {
       const base = urlOf(v.baseUrl, true)
-      const body = await requestUrl(`${base}/api/v1/admin/accounts?page=1&page_size=50`, { 'x-api-key': secret, Accept: 'application/json' }, proxy, suppliedProxyPwd)
+      const body = await requestUrl(`${base}/api/v1/admin/accounts?page=1&page_size=50&_t=${Date.now()}`, { 'x-api-key': secret, Accept: 'application/json' }, proxy, suppliedProxyPwd)
       const list = Array.isArray(body) ? body : body.items || body.accounts || body.list
       if (!Array.isArray(list)) throw Error('账号列表格式无法识别')
       return {
