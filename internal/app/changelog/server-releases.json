@@ -1,0 +1,118 @@
+[
+  {
+    "version": "0.2.82",
+    "date": "2026-12-23",
+    "summary": [
+      "升级前端构建与安全依赖修复漏洞，优化首屏样式加载并补充静态资源缓存策略。"
+    ],
+    "items": [
+      {
+        "category": "fix",
+        "title": "升级前端依赖修复安全审计漏洞",
+        "description": "将 vite 升级至 7.3.8、dompurify 升级至 3.5.2，消除已知安全审计风险。"
+      },
+      {
+        "category": "performance",
+        "title": "剥离工作台样式并增加骨架预加载",
+        "description": "优化前端入口与 Vite 分包构建，并配合服务端静态资源响应头改善首屏加载速度。"
+      }
+    ],
+    "fnosItems": [
+      {
+        "category": "upgrade",
+        "title": "同步内置服务端 v0.2.82",
+        "description": "本次未涉及飞牛 .fpk 打包模板与脚本改动，仅随服务端同步重新打包 x86 / arm 原生安装包。"
+      }
+    ]
+  },
+  {
+    "version": "0.2.81",
+    "date": "2026-12-22",
+    "summary": [
+      "新增免登录更新日志接口并支持四端筛选，升级服务端、飞牛 fpk 与中继发布日志生成逻辑。"
+    ],
+    "items": [
+      {
+        "category": "feature",
+        "title": "新增免登录更新日志接口",
+        "description": "新增 /api/public/changelog 读取 GitHub Releases，支持按桌面端、服务端、飞牛 fpk 与中继四端分类并缓存。"
+      },
+      {
+        "category": "feature",
+        "title": "按模块路径生成并拆分更新日志",
+        "description": "服务端发布正文改为优先读取精修记录或按真实模块提交生成，并将飞牛 fnOS 分段单独解析为独立条目。"
+      }
+    ],
+    "fnosItems": [
+      {
+        "category": "upgrade",
+        "title": "接入独立飞牛更新日志分段",
+        "description": "飞牛 .fpk 随服务端发版时，更新日志支持从独立「飞牛 fnOS (.fpk)」分段提取真实变更。"
+      }
+    ]
+  },
+  {
+    "version": "0.2.79",
+    "date": "2026-12-21",
+    "summary": [
+      "首次支持飞牛 fnOS 双架构原生 .fpk 打包与分发，并新增开源社区接口。"
+    ],
+    "items": [
+      {
+        "category": "feature",
+        "title": "支持飞牛 fnOS .fpk 分发与版本查询",
+        "description": "服务端版本元数据与分发逻辑新增识别 x86 / arm 原生 .fpk 安装包下载信息。"
+      },
+      {
+        "category": "feature",
+        "title": "新增社区接口与单元测试",
+        "description": "新增 internal/app/community.go 社区数据接口及对应测试。"
+      }
+    ],
+    "fnosItems": [
+      {
+        "category": "feature",
+        "title": "新增飞牛 fnOS 原生 .fpk 打包模板",
+        "description": "新增 deploy/fnos 模板与 scripts/build-fnos-fpk.cjs，支持构建 x86 / arm 双架构原生安装包（含安装向导、配置回调与服务启停脚本）。"
+      },
+      {
+        "category": "feature",
+        "title": "并入 GitHub 自动发布流水线",
+        "description": "服务端发布工作流同步生成并上传双架构 .fpk 附件。"
+      }
+    ]
+  },
+  {
+    "version": "0.2.78",
+    "date": "2026-12-21",
+    "summary": [
+      "修复 Web 工作台顶部栏快捷搜索按钮在窄屏下的排版换行问题。"
+    ],
+    "items": [
+      {
+        "category": "fix",
+        "title": "修复窄屏顶部栏搜索按钮换行",
+        "description": "调整顶部栏快捷搜索按钮布局样式，避免窄屏下被挤压换行。"
+      }
+    ]
+  },
+  {
+    "version": "0.2.77",
+    "date": "2026-12-21",
+    "summary": [
+      "完善项目协作权益边界、事务锁顺序与租户成员隔离。"
+    ],
+    "items": [
+      {
+        "category": "fix",
+        "title": "修复项目协作事务锁顺序与快照一致性",
+        "description": "优化项目、工作项、审批、评论与汇报关系接口中的并发锁顺序和租户成员权限边界校验。"
+      },
+      {
+        "category": "feature",
+        "title": "同步工作区权益校验接口",
+        "description": "补齐开源版项目协作权益校验桩，保持与服务端主干接口一致。"
+      }
+    ]
+  }
+]

@@ -1,5 +1,82 @@
 [
   {
+    "version": "0.2.40",
+    "date": "2026-12-23",
+    "summary": [
+      "重构插件市场与托盘视觉交互，新增插件宿主代理请求与 Windows 文件对话框高分屏适配。"
+    ],
+    "items": [
+      {
+        "category": "feature",
+        "title": "插件市场与托盘界面升级",
+        "description": "升级插件市场布局，支持精选概览、分类筛选、骨架加载与详情操作，并统一托盘菜单与插件状态卡片展示。"
+      },
+      {
+        "category": "feature",
+        "title": "插件宿主代理支持与贴边尺寸优化",
+        "description": "桌面插件宿主新增 HTTP/HTTPS/SOCKS5 代理配置解析与客户端请求支持，并将贴边折叠态适配为双圆环实时百分比展示。"
+      },
+      {
+        "category": "fix",
+        "title": "Windows 文件选择框高分屏适配",
+        "description": "为系统文件选择对话框启用 DPI 感知与视觉样式，避免高分屏环境下文字和控件发虚。"
+      }
+    ]
+  },
+  {
+    "version": "0.2.39",
+    "date": "2026-12-22",
+    "summary": [
+      "重构桌面设置中心与标题栏快捷交互，支持设置检索、静默自动下载更新，并优化托盘提醒与构建速度。"
+    ],
+    "items": [
+      {
+        "category": "feature",
+        "title": "全新桌面设置中心与检索",
+        "description": "重构通用、外观、通知、连接、性能、存储、更新与关于分区，新增关键词检索、前后浏览导航、主题选择器与分段控件。"
+      },
+      {
+        "category": "feature",
+        "title": "静默自动下载更新与标题栏快捷入口",
+        "description": "新增静默自动下载更新开关与已下载状态提示，标题栏支持快速切换官方/自建服务模式及打开已安装插件。"
+      },
+      {
+        "category": "fix",
+        "title": "托盘红点闪烁与窗口缩放统一",
+        "description": "改用带右上角提醒红点的托盘图标进行状态提示，避免 Windows 渲染全透明图标时出现黑块；主窗与插件市场统一固定缩放比例 1.0。"
+      },
+      {
+        "category": "performance",
+        "title": "Release 构建改用 ThinLTO",
+        "description": "将桌面端 Rust 发布配置调整为 ThinLTO（codegen-units = 16），缩短编译与打包耗时。"
+      }
+    ]
+  },
+  {
+    "version": "0.2.38",
+    "date": "2026-12-21",
+    "summary": [
+      "补齐助手静态形象资源，统一桌面更新说明数据源，并修复窄屏顶部栏快捷搜索按钮换行。"
+    ],
+    "items": [
+      {
+        "category": "feature",
+        "title": "补齐助手静态形象资源",
+        "description": "新增海风与鲸鱼娘 assistant 静态形象资源及原始许可说明。"
+      },
+      {
+        "category": "feature",
+        "title": "统一桌面更新说明数据源",
+        "description": "将内置更新历史拆分为独立 desktop-releases.json，供桌面端弹窗、签名清单与 GitHub 发布正文共用。"
+      },
+      {
+        "category": "fix",
+        "title": "修复窄屏顶部栏搜索按钮换行",
+        "description": "调整顶部栏布局样式，避免窄屏下快捷搜索按钮被挤压换行。"
+      }
+    ]
+  },
+  {
     "version": "0.2.37",
     "date": "2026-12-21",
     "summary": [

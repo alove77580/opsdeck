@@ -123,3 +123,25 @@ func TestNormalizeServerReleaseSplitsFnosSection(t *testing.T) {
 		t.Fatalf("fnos entry with dedicated section should not repeat server summary: %+v", f.Summary)
 	}
 }
+
+func TestNormalizeDesktopReleaseSkipsFooterAndUnescapesMarkdown(t *testing.T) {
+	raw := []githubPublicRelease{
+		{
+			Tag:         "desktop-v0.2.39",
+			Name:        "desktop-v0.2.39",
+			PublishedAt: "2026-12-22T06:39:27Z",
+			Body:        "## v0.2.39 · 2026-12-22\n\n重构桌面设置中心 \\(支持检索\\)。\n\n### 性能\n\n- **Release 构建改用 ThinLTO**：将配置调整为 ThinLTO \\(codegen-units = 16\\)。\n\nRust 桌面客户端，包含 Windows x64 和 macOS Intel / Apple 芯片通用包。Mac 使用手动安装。",
+		},
+	}
+
+	got := normalizePublicReleases("alove77580/opsdeck", raw)
+	if len(got) != 1 {
+		t.Fatalf("expected 1 entry, got %d", len(got))
+	}
+	if len(got[0].Summary) != 1 || got[0].Summary[0] != "重构桌面设置中心 (支持检索)。" {
+		t.Fatalf("unexpected summary: %+v", got[0].Summary)
+	}
+	if len(got[0].Items) != 1 || got[0].Items[0].Description != "将配置调整为 ThinLTO (codegen-units = 16)。" {
+		t.Fatalf("unexpected items: %+v", got[0].Items)
+	}
+}

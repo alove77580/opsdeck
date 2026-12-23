@@ -21,9 +21,11 @@ const SERVER_PATHSPECS = [
   'frontend',
   'go.mod',
   'go.sum',
-  'Dockerfile',
-  'entrypoint.sh',
+  'deploy/Dockerfile',
+  'deploy/entrypoint.sh',
   'scripts/server-release.cjs',
+  ':!internal/app/changelog/server-releases.json',
+  ':!internal/app/changelog/relay-releases.json',
   ':!deploy/fnos',
   ':!internal/relay',
   ':!cmd/opsdeck-relay',
@@ -120,6 +122,39 @@ function loadCuratedServerRelease(root, version) {
   }
 }
 
+function loadCuratedRelayRelease(root, { date, head } = {}) {
+  const file = path.join(root, 'internal/app/changelog/relay-releases.json');
+  if (!fs.existsSync(file)) return null;
+  try {
+    const list = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!Array.isArray(list)) return null;
+    const matched = list.find(item => item && Array.isArray(item.items) && item.items.length
+      && ((head && item.commit && head.startsWith(item.commit)) || (date && item.date === date)));
+    return matched || null;
+  } catch {
+    return null;
+  }
+}
+
+function upsertServerRelease(root, release) {
+  if (!release || !/^\d+\.\d+\.\d+$/.test(release.version) || !/^\d{4}-\d{2}-\d{2}$/.test(release.date)
+    || !Array.isArray(release.items) || !release.items.length) {
+    throw new Error('服务端结构化更新说明格式无效');
+  }
+  const file = path.join(root, 'internal/app/changelog/server-releases.json');
+  let history = [];
+  if (fs.existsSync(file)) {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!Array.isArray(parsed)) throw new Error('服务端更新说明必须为数组');
+    history = parsed.filter(item => item && item.version !== release.version);
+  }
+  history.push(release);
+  history.sort((a, b) => compareVersion(b.version, a.version));
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(history, null, 2) + '\n', 'utf8');
+  return file;
+}
+
 function buildServerReleaseContent({
   root,
   version,
@@ -130,14 +165,20 @@ function buildServerReleaseContent({
 }) {
   const date = publishedAt.slice(0, 10);
   const currentTag = `server-v${version}${channel === 'beta' && !version.includes('-') ? '-beta' : ''}`;
-  const baseTag = previousTag(git, 'server-v', version, currentTag);
+  const curated = loadCuratedServerRelease(root, version);
+  const hasCuratedFnos = Boolean(curated && Array.isArray(curated.fnosItems) && curated.fnosItems.length);
+  const needsGit = !curated || (hasFnos && !hasCuratedFnos);
+  const baseTag = needsGit ? previousTag(git, 'server-v', version, currentTag) : '';
   const range = baseTag ? `${baseTag}..HEAD` : 'HEAD';
 
-  const curated = loadCuratedServerRelease(root, version);
   const serverItems = curated
     ? curated.items
     : collectGitItems(git, range, SERVER_PATHSPECS);
-  const fnosItems = hasFnos ? collectGitItems(git, range, FNOS_PATHSPECS, 16) : [];
+  const fnosItems = hasFnos
+    ? (hasCuratedFnos
+        ? curated.fnosItems
+        : collectGitItems(git, range, FNOS_PATHSPECS, 16))
+    : [];
 
   const lines = [`## v${version} · ${date}`, ''];
   if (curated && Array.isArray(curated.summary) && curated.summary.length) {
@@ -205,12 +246,18 @@ function buildRelayReleaseContent({
   if (since && /^[a-f0-9]{7,40}$/i.test(since)) {
     range = `${since}..HEAD`;
   }
-  let items = collectGitItems(git, range, RELAY_PATHSPECS, 20);
-  if (!items.length && range !== 'HEAD') {
+  const curated = loadCuratedRelayRelease(root, { date, head });
+  let items = curated ? curated.items : collectGitItems(git, range, RELAY_PATHSPECS, 20);
+  if (!curated && !items.length && range !== 'HEAD') {
     items = collectGitItems(git, 'HEAD', RELAY_PATHSPECS, 8);
   }
 
-  const lines = [`## relay-${date} · ${head}`, '', `云舵端到端 TLS 透传中继节点（Linux amd64 / arm64），构建日期 ${date}。`, ''];
+  const lines = [`## relay-${date} · ${head}`, ''];
+  if (curated && Array.isArray(curated.summary) && curated.summary.length) {
+    lines.push(...curated.summary.map(escapeMarkdown), '');
+  } else {
+    lines.push(`云舵端到端 TLS 透传中继节点（Linux amd64 / arm64），构建日期 ${date}。`, '');
+  }
   if (items.length) {
     lines.push(...renderCategorizedItems(items));
   } else {
@@ -255,6 +302,11 @@ if (require.main === module) {
 }
 
 module.exports = {
+  CATEGORIES,
+  isNoiseSubject,
+  loadCuratedServerRelease,
+  loadCuratedRelayRelease,
+  upsertServerRelease,
   buildServerReleaseContent,
   buildRelayReleaseContent,
   collectGitItems,

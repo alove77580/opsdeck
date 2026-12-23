@@ -1,0 +1,37 @@
+[
+  {
+    "id": "relay-relay-latest",
+    "version": "2026-12-21",
+    "date": "2026-12-21",
+    "summary": [
+      "中继发布流水线接入按真实改动生成更新日志。"
+    ],
+    "items": [
+      {
+        "category": "upgrade",
+        "title": "发布流程接入结构化更新日志",
+        "description": "relay-release.yml 改用 component-release-notes.cjs 生成发布说明；本次未涉及 opsdeck-relay 二进制源码变更。"
+      }
+    ]
+  },
+  {
+    "id": "relay-2026-12-18",
+    "version": "2026-12-18",
+    "date": "2026-12-18",
+    "summary": [
+      "首次发布云舵官方端到端 TLS 透传中继节点（Linux amd64 / arm64）。"
+    ],
+    "items": [
+      {
+        "category": "feature",
+        "title": "官方多中继池与端到端 TLS 透传",
+        "description": "实现 opsdeck-relay 静态二进制与多节点自动发现、客户端自动择优及 Linux 双架构自动构建流水线。"
+      },
+      {
+        "category": "fix",
+        "title": "自动探测公网 IP 与高位端口加固",
+        "description": "安装脚本与中继二进制自动探测真实公网 IP，并加固客户端高位端口中继透传。"
+      }
+    ]
+  }
+]

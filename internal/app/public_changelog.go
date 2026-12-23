@@ -63,7 +63,14 @@ var (
 	changelogVersionLine    = regexp.MustCompile(`^v?\d+\.\d+\.\d+`)
 	changelogBulletBold     = regexp.MustCompile(`^[-*]\s+\*\*([^*]+)\*\*\s*[:：\-]?\s*(.*)$`)
 	changelogBulletPlain    = regexp.MustCompile(`^[-*]\s+(.+)$`)
+	changelogMarkdownEscape = regexp.MustCompile(`\\([\\` + "`" + `*{}\[\]()<>#+!|_])`)
 )
+
+const desktopPlatformFooterLine = "Rust 桌面客户端，包含 Windows x64 和 macOS Intel / Apple 芯片通用包。Mac 使用手动安装。"
+
+func unescapeChangelogMarkdown(text string) string {
+	return changelogMarkdownEscape.ReplaceAllString(text, "$1")
+}
 
 func (a *App) publicChangelogRepoAndMirrors() (string, []string) {
 	s := a.distributionState()
@@ -123,8 +130,8 @@ func parseScopedReleaseBody(body string) (summary []string, serverItems []public
 		}
 		var item *publicChangelogItem
 		if m := changelogBulletBold.FindStringSubmatch(line); m != nil {
-			title := strings.TrimSpace(m[1])
-			desc := strings.TrimSpace(m[2])
+			title := unescapeChangelogMarkdown(strings.TrimSpace(m[1]))
+			desc := unescapeChangelogMarkdown(strings.TrimSpace(m[2]))
 			cat := currentCategory
 			if currentSection == "fnos" {
 				if parts := strings.SplitN(title, "·", 2); len(parts) == 2 {
@@ -134,7 +141,7 @@ func parseScopedReleaseBody(body string) (summary []string, serverItems []public
 			}
 			item = &publicChangelogItem{Category: cat, Title: title, Description: desc}
 		} else if m := changelogBulletPlain.FindStringSubmatch(line); m != nil {
-			text := strings.TrimSpace(m[1])
+			text := unescapeChangelogMarkdown(strings.TrimSpace(m[1]))
 			if text != "" {
 				item = &publicChangelogItem{Category: currentCategory, Title: text, Description: ""}
 			}
@@ -147,7 +154,11 @@ func parseScopedReleaseBody(body string) (summary []string, serverItems []public
 			}
 			continue
 		}
-		summary = append(summary, line)
+		// 跳过桌面端固定包说明页脚，避免被误提取为卡片顶部摘要。
+		if line == desktopPlatformFooterLine {
+			continue
+		}
+		summary = append(summary, unescapeChangelogMarkdown(line))
 	}
 	return summary, serverItems, fnosItems
 }

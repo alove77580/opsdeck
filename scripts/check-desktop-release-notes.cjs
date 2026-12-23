@@ -9,6 +9,7 @@ const crypto = require('node:crypto');
 const vm = require('node:vm');
 const { spawnSync } = require('node:child_process');
 const notes = require('./desktop-release-notes.cjs');
+const componentNotes = require('./component-release-notes.cjs');
 const security = require('./update-security.cjs');
 const { sign } = require('./publish-github-release.cjs');
 const root = path.resolve(__dirname, '..');
@@ -33,15 +34,45 @@ function payloadFor(content, mac = false) {
 
 async function main() {
   check('精修记录生成结构化、纯文本与 Markdown 三种结果', () => {
+    const history = JSON.parse(fs.readFileSync(path.join(root, 'desktop-rust/src/desktop-releases.json')));
+    const target37 = history.find(item => item.version === '0.2.37');
+    assert.ok(target37);
     const content = notes.loadReleaseContent({ root, version: '0.2.37', git: () => { throw Error('精修命中后不应读取 Git'); } });
-    assert.deepEqual(content.current, JSON.parse(fs.readFileSync(path.join(root, 'desktop-rust/src/desktop-releases.json')))[0]);
+    assert.deepEqual(content.current, target37);
     assert.equal(content.releases.length, 12);
     assert.ok(content.releaseNotes.includes('主题与托盘显示更稳定'));
     assert.ok(content.releaseBody.includes('### 修复'));
     assert.ok(content.releaseBody.endsWith(notes.PLATFORM_NOTE));
     assert.ok(!content.releaseNotes.includes('"category"'));
+    for (const ver of ['0.2.38', '0.2.39', '0.2.40']) {
+      const entry = notes.loadReleaseContent({ root, version: ver, git: () => { throw Error(`${ver} 应命中精修记录`); } });
+      assert.equal(entry.current.version, ver);
+      assert.ok(!entry.releaseBody.includes('请在发布页面查看版本信息'));
+    }
     const text = fs.readFileSync(path.join(root, 'desktop-rust/src/desktopReleases.ts'), 'utf8');
     assert.ok(text.includes("import releaseHistory from './desktop-releases.json'"));
+  });
+  check('服务端、飞牛 fpk 与中继精修记录优先命中', () => {
+    for (const ver of ['0.2.77', '0.2.78', '0.2.79', '0.2.81', '0.2.82']) {
+      const server = componentNotes.buildServerReleaseContent({
+        root,
+        version: ver,
+        hasFnos: ['0.2.79', '0.2.81', '0.2.82'].includes(ver),
+        git: () => { throw Error(`server ${ver} 精修命中后不应读取 Git`); },
+      });
+      assert.ok(!server.releaseBody.includes('未检测到服务端源码提交'));
+      if (['0.2.79', '0.2.81', '0.2.82'].includes(ver)) {
+        assert.ok(server.releaseBody.includes('### 飞牛 fnOS (.fpk)'));
+        assert.ok(!server.releaseBody.includes('飞牛打包脚本与配置本次无独立变更'));
+      }
+    }
+    const relay = componentNotes.buildRelayReleaseContent({
+      root,
+      publishedAt: '2026-12-21T09:00:00Z',
+      git: () => 'ad6f986',
+    });
+    assert.ok(relay.releaseBody.includes('发布流程接入结构化更新日志'));
+    assert.ok(!relay.releaseBody.includes('未检测到中继目录独立功能提交'));
   });
   check('旧历史完整迁移', () => {
     const before = spawnSync('git', ['show', 'HEAD:desktop-rust/src/desktopReleases.ts'], { cwd: root, encoding: 'utf8', windowsHide: true });

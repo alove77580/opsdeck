@@ -33,14 +33,14 @@ function classify(subject, body = '') {
   return 'upgrade';
 }
 
-function fromGit(version, date, git, currentTag = `desktop-v${version}`) {
+function fromGit(version, date, git, currentTag = `desktop-v${version}`, pathspecs = []) {
   // 只选择 HEAD 可达且不高于当前版本的标签，排除本次标签，允许同版本抢先版作为稳定版基线。
   const tags = git(['tag', '--merged', 'HEAD', '--list', 'desktop-v*']).split(/\r?\n/)
     .map(tag => ({ tag, version: tag.match(/^desktop-v(\d+\.\d+\.\d+)(?:-beta(?:[.-]\d+)?)?$/)?.[1] }))
     .filter(tag => tag.version && tag.tag !== currentTag && compareVersion(tag.version, version) <= 0)
     .sort((a, b) => compareVersion(b.version, a.version));
   const range = tags.length ? `${tags[0].tag}..HEAD` : 'HEAD';
-  const raw = git(['log', '--no-merges', '-n', '100', '--format=%s%x1f%b%x1e', range, '--']);
+  const raw = git(['log', '--no-merges', '-n', '100', '--format=%s%x1f%b%x1e', range, '--', ...pathspecs]);
   const seen = new Set(), items = [];
   for (const entry of raw.split('\x1e')) {
     const [rawSubject, body = ''] = entry.trim().split('\x1f');
@@ -87,11 +87,27 @@ function markdown(release) {
   return lines.join('\n');
 }
 
-function loadReleaseContent({ root, version, channel = 'stable', publishedAt = new Date().toISOString(), git = gitReader(root) }) {
+function loadHistory(root) {
   const file = path.join(root, 'desktop-rust/src/desktop-releases.json');
   const history = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : [];
   if (!Array.isArray(history)) throw Error('桌面更新说明必须为数组');
   history.forEach(validateRelease);
+  return history;
+}
+
+function upsertDesktopRelease(root, release) {
+  validateRelease(release);
+  const file = path.join(root, 'desktop-rust/src/desktop-releases.json');
+  const history = loadHistory(root).filter(item => item.version !== release.version);
+  history.push(release);
+  history.sort((a, b) => compareVersion(b.version, a.version));
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(history, null, 2) + '\n', 'utf8');
+  return file;
+}
+
+function loadReleaseContent({ root, version, channel = 'stable', publishedAt = new Date().toISOString(), git = gitReader(root) }) {
+  const history = loadHistory(root);
   const current = history.find(item => item.version === version)
     || fromGit(version, publishedAt.slice(0, 10), git, `desktop-v${version}${channel === 'beta' ? '-beta' : ''}`);
   const releases = [current, ...history.filter(item => compareVersion(item.version, version) < 0)
@@ -118,4 +134,4 @@ function fitPayload(payload) {
   return fitted;
 }
 
-module.exports = { PLATFORM_NOTE, gitReader, classify, fromGit, plainNotes, markdown, loadReleaseContent, payloadBase64Length, fitPayload, validateRelease };
+module.exports = { CATEGORIES, PLATFORM_NOTE, gitReader, classify, fromGit, plainNotes, markdown, loadHistory, upsertDesktopRelease, loadReleaseContent, payloadBase64Length, fitPayload, validateRelease };
