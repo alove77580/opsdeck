@@ -3,7 +3,7 @@
   "name": "环境配置对比",
   "description": "对比 YAML、JSON、Properties 和 ENV 配置，保存模板与认可规则，导出脱敏报告。",
   "author": "云舵官方",
-  "version": "2.1.3",
+  "version": "2.1.4",
   "apiVersion": 2,
   "dataVersion": 1,
   "engines": {
@@ -26,7 +26,7 @@
   "files": [
     "dist"
   ],
-  "releaseNotes": "独立静态插件：界面与对比逻辑随插件包更新，无需重新安装桌面主体。",
+  "releaseNotes": "同步公共图标组件（新增 chevron-left 图标），本插件功能无变化。",
   "contributes": {
     "windows": [
       {
