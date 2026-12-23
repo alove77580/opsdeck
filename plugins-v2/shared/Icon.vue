@@ -40,6 +40,7 @@ const paths: Record<string, string> = {
   cpu: 'M7 7h10v10H7z M10 10h4v4h-4z M10 3v4 M14 3v4 M10 17v4 M14 17v4 M3 10h4 M3 14h4 M17 10h4 M17 14h4',
   'panel-left': 'M3 4h18v16H3z M9 4v16',
   'chevron-down': 'M6 9l6 6 6-6',
+  'chevron-left': 'M15 6l-6 6 6 6',
   'chevron-right': 'M9 6l6 6-6 6',
   file: 'M14 2H6v20h12V8z M14 2v6h4 M8 13h8 M8 17h5',
   // 2026-11-04：登录页输入框前置图标。

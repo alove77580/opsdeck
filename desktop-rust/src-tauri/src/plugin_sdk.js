@@ -18,6 +18,6 @@
     notifications: Object.freeze({ show: (title, body) => call('notifications.show', { title, body }) }),
     background: Object.freeze({ status: () => call('background.status', {}) }),
     localSystem: Object.freeze(Object.fromEntries(['paths', 'stat', 'read', 'list', 'mkdir', 'write', 'remove', 'rename', 'exec'].map(method => [method, value => call('localSystem.' + method, value || {})]))),
-    http: Object.freeze({ get: (url, headers = {}) => call('http.request', { url, headers }), configure: origin => call('http.configure', { origin }) })
+    http: Object.freeze({ get: (url, headers = {}) => call('http.request', { url, headers }), configure: origin => call('http.configure', { origin }), configureProxy: proxy => call('http.configureProxy', proxy || {}) })
   }) });
 })();

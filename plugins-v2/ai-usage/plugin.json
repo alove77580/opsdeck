@@ -3,7 +3,7 @@
   "name": "AI 用量",
   "description": "AI 用量独立插件，界面与业务逻辑随插件包更新。",
   "author": "云舵官方",
-  "version": "2.1.2",
+  "version": "2.1.3",
   "apiVersion": 2,
   "dataVersion": 1,
   "engines": {
@@ -31,15 +31,15 @@
   "files": [
     "dist"
   ],
-  "releaseNotes": "迁出桌面主体，使用通用 SDK 独立运行。",
+  "releaseNotes": "新增 Antigravity 多窗口解析（G·5h/G·周/C·5h/C·周）、Claude/Codex 官方账号查询、HTTP/HTTPS/SOCKS5/SOCKS5H 代理协议支持，并收紧主窗高度消除底部空白。",
   "contributes": {
     "windows": [
       {
         "id": "usage",
         "title": "云舵 · AI 用量",
         "page": "dist/index.html",
-        "width": 860,
-        "height": 560,
+        "width": 820,
+        "height": 456,
         "floating": false
       },
       {
@@ -47,7 +47,7 @@
         "title": "云舵 · AI 用量",
         "page": "dist/index.html",
         "width": 760,
-        "height": 620,
+        "height": 660,
         "floating": false
       },
       {

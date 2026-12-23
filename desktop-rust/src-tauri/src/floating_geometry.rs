@@ -77,12 +77,16 @@ impl Rect {
     }
 
     pub fn tab(self, area: Self, edge: Edge, scale: f64) -> Self {
-        let narrow = (28.0 * scale).round() as i32;
-        let long = (80.0 * scale).round() as i32;
         let vertical = matches!(edge, Edge::Left | Edge::Right);
+        // 贴边缩小后展示精致迷你双圆环（5h / 7d 实时百分比），兼顾紧凑与高辨识度。
+        let (width_logical, height_logical) = if vertical {
+            (58.0, 118.0)
+        } else {
+            (176.0, 38.0)
+        };
         Self {
-            width: if vertical { narrow } else { long },
-            height: if vertical { long } else { narrow },
+            width: (width_logical * scale).round() as i32,
+            height: (height_logical * scale).round() as i32,
             ..self
         }
         .fit(area)

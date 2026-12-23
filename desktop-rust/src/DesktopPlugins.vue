@@ -1,7 +1,10 @@
 <script setup lang="ts">
 // 作者：Lethe；创建日期：2026-12-11。
+// 2026-12-22：按 WinShun 中性质感重构插件市场（专属图标徽章、滑动分段筛选、双列卡片、单焦点按钮、商店级详情弹窗与丝滑过渡）。
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import Icon from './Icon.vue'
+import SettingsSegmented from './SettingsSegmented.vue'
+import SettingsToggle from './SettingsToggle.vue'
 import { desktopAction } from './desktopClient'
 
 const props = defineProps<{
@@ -10,19 +13,19 @@ const props = defineProps<{
   initialChannel?: 'stable' | 'beta' | ''
 }>()
 
-const permissionLabels: Record<string, string> = {
-  windows: '独立窗口',
-  tray: '托盘展示',
-  settings: '设置入口',
-  secrets: '本机加密凭据',
-  storage: '插件数据',
-  http: '网络请求',
-  notifications: '系统通知',
-  audio: '插件提示音',
-  confirm: '操作确认',
-  localSystem: '本机文件与进程操作',
-  background: '后台常驻',
-  session: '宿主已登录会话（只读）'
+const permissionMeta: Record<string, { label: string; icon: string }> = {
+  windows: { label: '独立窗口', icon: 'grid' },
+  tray: { label: '托盘展示', icon: 'activity' },
+  settings: { label: '设置入口', icon: 'settings' },
+  secrets: { label: '加密凭据', icon: 'lock' },
+  storage: { label: '插件数据', icon: 'hard-drive' },
+  http: { label: '网络请求', icon: 'globe' },
+  notifications: { label: '系统通知', icon: 'bell' },
+  audio: { label: '提示音效', icon: 'volume' },
+  confirm: { label: '操作确认', icon: 'check' },
+  localSystem: { label: '本机文件/进程', icon: 'terminal' },
+  background: { label: '后台常驻', icon: 'zap' },
+  session: { label: '只读会话', icon: 'shield' }
 }
 
 interface PluginItem {
@@ -60,14 +63,32 @@ const center = ref<{
 const tab = ref<'market' | 'installed'>('market')
 const query = ref('')
 const filter = ref<'all' | 'updates'>('all')
+const loading = ref(true)
 const pending = ref(false)
 const statusText = ref('')
+const statusIsError = ref(false)
+const searchInputRef = ref<HTMLInputElement | null>(null)
 const detailItem = ref<PluginItem | null>(null)
 const uninstallItem = ref<PluginItem | null>(null)
 const clearDataOnUninstall = ref(false)
+let statusTimer: ReturnType<typeof setTimeout> | undefined
 
 const installedCount = computed(() => center.value.plugins.filter(p => p.installedVersion).length)
 const updatesCount = computed(() => center.value.plugins.filter(p => p.updateAvailable).length)
+const totalCount = computed(() => center.value.plugins.length)
+
+const tabOptions = computed<Array<{ value: 'market' | 'installed'; label: string }>>(() => [
+  { value: 'market', label: '市场' },
+  { value: 'installed', label: installedCount.value ? `已安装 ${installedCount.value}` : '已安装' }
+])
+const channelOptions: Array<{ value: 'stable' | 'beta'; label: string }> = [
+  { value: 'stable', label: '稳定版' },
+  { value: 'beta', label: '测试版' }
+]
+const filterOptions = computed<Array<{ value: 'all' | 'updates'; label: string }>>(() => [
+  { value: 'all', label: '全部' },
+  { value: 'updates', label: updatesCount.value ? `可更新 ${updatesCount.value}` : '可更新' }
+])
 
 const visiblePlugins = computed(() => {
   const kw = query.value.trim().toLowerCase()
@@ -75,23 +96,37 @@ const visiblePlugins = computed(() => {
     if (tab.value === 'installed' && !item.installedVersion) return false
     if (filter.value === 'updates' && !item.updateAvailable) return false
     if (!kw) return true
-    const hay = `${item.manifest?.name || ''} ${item.manifest?.description || ''} ${item.id}`.toLowerCase()
+    const hay = `${item.manifest?.name || ''} ${item.manifest?.description || ''} ${item.manifest?.author || ''} ${item.id}`.toLowerCase()
     return hay.includes(kw)
   })
 })
 
+const showHero = computed(() => tab.value === 'market' && !query.value.trim() && filter.value === 'all' && !loading.value && center.value.plugins.length > 0)
+const showSkeleton = computed(() => loading.value && !center.value.plugins.length)
+
+function pluginVisual(item: PluginItem): { icon: string; tone: string } {
+  const id = (item.id || '').toLowerCase()
+  if (id.includes('ai-usage')) return { icon: 'sparkles', tone: 'indigo' }
+  if (id.includes('config-diff')) return { icon: 'file', tone: 'cyan' }
+  if (id.includes('log-insight')) return { icon: 'history', tone: 'amber' }
+  if (id.includes('nginx')) return { icon: 'globe', tone: 'emerald' }
+  return { icon: 'box', tone: 'slate' }
+}
+
 function statusLabel(item: PluginItem) {
-  if (!item.installedVersion) return '未安装'
+  if (!item.installedVersion) return ''
+  if (item.error) return '异常'
+  if (item.updateAvailable) return '可更新'
   if (!item.enabled) return '已停用'
-  if (item.running) return item.background ? '后台常驻' : '运行中'
-  if (item.error) return '运行异常'
-  return '已启用 · 按需启动'
+  if (item.running) return item.background ? '后台中' : '运行中'
+  return '已启用'
 }
 
 function statusTone(item: PluginItem) {
   if (!item.installedVersion) return 'idle'
-  if (!item.enabled) return 'muted'
   if (item.error) return 'err'
+  if (item.updateAvailable) return 'accent'
+  if (!item.enabled) return 'muted'
   if (item.running) return 'ok'
   return 'info'
 }
@@ -108,9 +143,35 @@ function settingsWindowId(item: PluginItem) {
   return mf?.contributes?.settings || ''
 }
 
+function operationPercent(item: PluginItem) {
+  const op = center.value.operation
+  if (!op || op.id !== item.id || !op.total) return 0
+  return Math.min(100, Math.max(0, Math.round((op.downloaded / op.total) * 100)))
+}
+
+function setStatus(text: string, isError = false, autoClear = true) {
+  clearTimeout(statusTimer)
+  statusText.value = text
+  statusIsError.value = isError
+  if (text && autoClear && !isError) {
+    statusTimer = setTimeout(() => {
+      if (statusText.value === text) statusText.value = ''
+    }, 3200)
+  }
+}
+
+function onCardPointerMove(event: PointerEvent) {
+  const el = event.currentTarget as HTMLElement | null
+  if (!el) return
+  const rect = el.getBoundingClientRect()
+  el.style.setProperty('--mx', `${event.clientX - rect.left}px`)
+  el.style.setProperty('--my', `${event.clientY - rect.top}px`)
+}
+
 function loadPreviewFallback() {
   center.value = { busy: false, marketError: '', operation: null, channel: 'stable', nodeAvailable: true, plugins: [] }
-  statusText.value = '请在云舵客户端连接签名插件市场'
+  loading.value = false
+  setStatus('请在云舵客户端中连接签名插件市场', false, false)
 }
 
 let pluginStateSeq = 0
@@ -128,10 +189,10 @@ async function callPlugin(action: string, extra: Record<string, any> = {}) {
     requestedChannel = extra.channel
   }
   pending.value = true
-  statusText.value = ''
+  if (action === 'refresh' || action === 'channel') loading.value = true
+  setStatus('')
   try {
     const result = await desktopAction('plugins', { action, ...extra })
-    // 只接受最新请求的状态回写，防止旧的 list/refresh/channel 响应覆盖当前通道与详情。
     if (reqSeq !== pluginStateSeq) return
     if (result?.plugins) {
       center.value = result
@@ -140,13 +201,21 @@ async function callPlugin(action: string, extra: Record<string, any> = {}) {
         if (refreshed) detailItem.value = refreshed
       }
     }
-    if (action !== 'list') statusText.value = '操作已完成'
+    if (action === 'refresh') setStatus('插件市场已同步')
+    else if (action === 'install') setStatus('插件已就绪')
+    else if (action === 'uninstall') setStatus('插件已卸载')
+    else if (action === 'enable') setStatus('已启用插件')
+    else if (action === 'disable') setStatus('已停用插件')
+    else if (action !== 'list' && action !== 'open' && action !== 'open-dir') setStatus('已保存')
   } catch (err) {
     if (reqSeq !== pluginStateSeq) return
-    statusText.value = (err as Error).message || '插件操作失败'
+    setStatus((err as Error).message || '插件操作失败', true, false)
   } finally {
     if (chSeq > 0 && chSeq === channelReqSeq) requestedChannel = null
-    if (reqSeq === pluginStateSeq) pending.value = false
+    if (reqSeq === pluginStateSeq) {
+      pending.value = false
+      loading.value = false
+    }
   }
 }
 
@@ -166,17 +235,40 @@ async function importLocalPlugin() {
     await callPlugin('install-local', { path })
     const newlyInstalled = center.value.plugins.find(p => p.installedVersion && !prevIds.has(p.id))
     if (newlyInstalled) {
-      statusText.value = `已从本地包导入 ${newlyInstalled.manifest?.name || newlyInstalled.id} v${newlyInstalled.installedVersion}`
+      setStatus(`已导入 ${newlyInstalled.manifest?.name || newlyInstalled.id} v${newlyInstalled.installedVersion}`)
       tab.value = 'installed'
       detailItem.value = newlyInstalled
     }
   } catch (err) {
-    statusText.value = (err as Error).message || '本地导入失败'
+    setStatus((err as Error).message || '本地导入失败', true, false)
   }
 }
 
 async function installFromDetail(item: PluginItem) {
   await callPlugin('install', { id: item.id })
+}
+
+function handlePrimaryAction(item: PluginItem) {
+  if (!item.installedVersion || item.updateAvailable) {
+    void callPlugin('install', { id: item.id })
+    return
+  }
+  if (!item.enabled) {
+    void callPlugin('enable', { id: item.id })
+    return
+  }
+  const win = primaryWindowId(item) || settingsWindowId(item)
+  if (win) void callPlugin('open', { id: item.id, window: win })
+  else detailItem.value = item
+}
+
+function primaryActionLabel(item: PluginItem) {
+  if (center.value.operation?.id === item.id) return `${operationPercent(item) || '…'}%`
+  if (!item.installedVersion) return '获取'
+  if (item.updateAvailable) return '更新'
+  if (!item.enabled) return '启用'
+  if (primaryWindowId(item)) return '打开'
+  return '详情'
 }
 
 let openPluginSeq = 0
@@ -205,7 +297,7 @@ async function openPluginById(id: string, channel?: string) {
       tab.value = 'market'
       detailItem.value = retry
     } else {
-      statusText.value = `未在当前通道找到插件：${targetId}`
+      setStatus(`未在当前通道找到插件：${targetId}`, true, false)
     }
   }
 }
@@ -213,7 +305,6 @@ async function openPluginById(id: string, channel?: string) {
 function handleExternalOpenPlugin(event: Event) {
   const detail = (event as CustomEvent<{ id?: string; channel?: string }>).detail
   if (detail?.id) {
-    // 立刻使更早的初始化/异步深链目标失效，同时清掉后端缓存避免重复弹出。
     if (props.native) void desktopAction('take-pending-market-plugin').catch(() => {})
     void openPluginById(detail.id, detail.channel)
   }
@@ -222,6 +313,13 @@ function handleExternalOpenPlugin(event: Event) {
 function askUninstall(item: PluginItem) {
   clearDataOnUninstall.value = false
   uninstallItem.value = item
+}
+
+function startUninstallFromDetail() {
+  if (!detailItem.value) return
+  const target = detailItem.value
+  detailItem.value = null
+  askUninstall(target)
 }
 
 async function confirmUninstall() {
@@ -237,17 +335,16 @@ async function syncPlugins() {
   if (props.native && !center.value.plugins.length) {
     await callPlugin('refresh')
   }
-  // 初始化期间若已收到新的实时深链事件，不再回退使用旧的 initialPluginId。
   if (initSeq !== openPluginSeq) return
   let targetId = props.initialPluginId || ''
   let targetChannel = props.initialChannel || ''
   if (props.native) {
     try {
-      const pending = await desktopAction<{ target?: { id?: string; channel?: string } | null }>('take-pending-market-plugin')
+      const pendingTarget = await desktopAction<{ target?: { id?: string; channel?: string } | null }>('take-pending-market-plugin')
       if (initSeq !== openPluginSeq) return
-      if (pending?.target?.id) {
-        targetId = pending.target.id
-        targetChannel = pending.target.channel === 'stable' || pending.target.channel === 'beta' ? pending.target.channel : ''
+      if (pendingTarget?.target?.id) {
+        targetId = pendingTarget.target.id
+        targetChannel = pendingTarget.target.channel === 'stable' || pendingTarget.target.channel === 'beta' ? pendingTarget.target.channel : ''
       }
     } catch { /* 忽略非原生预览或旧状态 */ }
   }
@@ -257,192 +354,1329 @@ async function syncPlugins() {
   }
 }
 
+function onKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape') {
+    if (uninstallItem.value) { uninstallItem.value = null; return }
+    if (detailItem.value) { detailItem.value = null; return }
+  }
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
+    event.preventDefault()
+    searchInputRef.value?.focus()
+    searchInputRef.value?.select()
+  }
+}
+
 watch(() => props.native, (ready) => {
   if (ready) void syncPlugins()
 })
 
 onMounted(() => {
   window.addEventListener('yunduo:open-plugin-detail', handleExternalOpenPlugin)
+  window.addEventListener('keydown', onKeydown)
   void syncPlugins()
 })
 
 onUnmounted(() => {
+  clearTimeout(statusTimer)
   window.removeEventListener('yunduo:open-plugin-detail', handleExternalOpenPlugin)
+  window.removeEventListener('keydown', onKeydown)
 })
 </script>
 
 <template>
-  <div class="plugin-center">
-    <div class="settings-section-heading first">
-      <h3>插件市场</h3>
-      <div style="display:flex;align-items:center;gap:8px">
-        <button class="desktop-secondary" :disabled="pending || center.busy" @click="importLocalPlugin()">
+  <div class="pm-shell">
+    <!-- 顶部标题栏 -->
+    <header class="pm-header">
+      <div class="pm-header-title">
+        <h1>插件市场</h1>
+        <span v-if="totalCount" class="pm-count-chip">{{ totalCount }}</span>
+      </div>
+      <div class="pm-header-actions">
+        <button
+          type="button"
+          class="pm-ghost-btn"
+          :disabled="pending || center.busy"
+          title="导入本地 .opsp 插件包"
+          @click="importLocalPlugin()"
+        >
           <Icon name="upload" :size="14" />
           <span>本地安装</span>
         </button>
-        <button class="desktop-secondary" :disabled="pending || center.busy" @click="callPlugin('refresh')">
+        <button
+          type="button"
+          class="pm-ghost-btn"
+          :class="{ spinning: pending || center.busy }"
+          :disabled="pending || center.busy"
+          title="刷新市场列表"
+          @click="callPlugin('refresh')"
+        >
           <Icon name="refresh" :size="14" />
-          <span>刷新市场</span>
+          <span>刷新</span>
         </button>
       </div>
-    </div>
-    <p class="settings-origin">独立插件通过签名市场安装和更新。已迁出的插件无需重新安装桌面主体；后台常驻按插件能力提供。</p>
+    </header>
 
-    <div class="plugin-toolbar">
-      <div class="plugin-seg-tabs" role="tablist" aria-label="插件视图">
-        <button role="tab" :aria-selected="tab === 'market'" @click="tab = 'market'">市场</button>
-        <button role="tab" :aria-selected="tab === 'installed'" @click="tab = 'installed'">
-          已安装 <span class="plugin-tab-count">{{ installedCount }}</span>
-        </button>
-      </div>
-      <div class="plugin-filters">
-        <input v-model="query" type="search" placeholder="搜索插件名称或介绍…" aria-label="搜索插件">
-        <select :value="center.channel" :disabled="pending || center.busy" aria-label="发布通道" @change="callPlugin('channel', { channel: ($event.target as HTMLSelectElement).value })">
-          <option value="stable">稳定版</option>
-          <option value="beta">测试版</option>
-        </select>
-        <select v-model="filter" aria-label="筛选插件">
-          <option value="all">全部插件</option>
-          <option value="updates">可更新{{ updatesCount ? ` (${updatesCount})` : '' }}</option>
-        </select>
-      </div>
-    </div>
-
-    <p v-if="center.marketError" class="settings-feedback" role="status">{{ center.marketError }}</p>
-    <p v-if="statusText" class="settings-origin" style="margin:8px 0 0" role="status">{{ statusText }}</p>
-
-    <div class="plugin-grid">
-      <article v-for="item in visiblePlugins" :key="item.id" class="plugin-card">
-        <div class="plugin-card-head">
-          <span class="plugin-avatar">{{ (item.manifest?.name || item.id).trim().slice(0, 1) }}</span>
-          <div class="plugin-card-title">
-            <strong>{{ item.manifest?.name || item.id }}</strong>
-            <small>{{ item.manifest?.author || '云舵官方' }} · {{ item.installedVersion ? `已安装 v${item.installedVersion}` : `v${item.manifest?.version || '—'}` }}</small>
-          </div>
-          <span class="plugin-status-pill" :data-tone="statusTone(item)">{{ statusLabel(item) }}</span>
-        </div>
-
-        <p class="plugin-desc">{{ item.manifest?.description || '暂无介绍' }}</p>
-
-        <button v-if="item.installDir" type="button" class="plugin-install-path" :title="`点击打开目录：${item.installDir}`" @click="callPlugin('open-dir', { id: item.id })">
-          <Icon name="folder" :size="13" />
-          <span>{{ item.installDir }}</span>
-        </button>
-
-        <div v-if="item.updateAvailable" class="plugin-update-banner">
-          可更新至 v{{ item.manifest?.version }}
-        </div>
-        <p v-if="center.operation?.id === item.id" class="settings-origin">
-          {{ center.operation.phase }}{{ center.operation.total ? ` · ${Math.min(100, Math.round(center.operation.downloaded / center.operation.total * 100))}%` : '' }}
-        </p>
-        <p v-if="!item.compatible" class="plugin-err-text">此版本与当前系统或客户端不兼容。</p>
-        <p v-if="item.revoked" class="plugin-err-text">市场版本已撤回，暂停下载安装。</p>
-        <p v-if="item.error" class="plugin-err-text">{{ item.error }}</p>
-
-        <label v-if="tab === 'installed' && item.installedVersion" class="plugin-bg-row">
-          <span>
-            <strong>允许后台常驻</strong>
-            <small>{{ item.backgroundRecommended ? '此插件提供后台刷新与提醒，建议开启。' : '关闭后按需启动，节省内存占用。' }}</small>
-          </span>
+    <!-- 一体式工具条（全部左右分段切换，无下拉框） -->
+    <div class="pm-toolbar">
+      <SettingsSegmented
+        v-model="tab"
+        :options="tabOptions"
+        aria-label="插件视图"
+      />
+      <div class="pm-toolbar-right">
+        <div class="pm-search">
+          <Icon name="search" :size="13" class="pm-search-icon" />
           <input
-            type="checkbox"
-            :checked="item.background"
-            :disabled="pending || center.busy"
-            @change="callPlugin('background', { id: item.id, background: ($event.target as HTMLInputElement).checked })"
+            ref="searchInputRef"
+            v-model="query"
+            type="text"
+            spellcheck="false"
+            placeholder="搜索插件…"
+            aria-label="搜索插件"
           >
-        </label>
-
-        <div class="plugin-card-actions">
           <button
-            v-if="!item.installedVersion || item.updateAvailable"
-            class="desktop-primary plugin-btn-sm"
-            :disabled="pending || center.busy || !item.compatible || item.revoked"
-            @click="callPlugin('install', { id: item.id })"
+            v-if="query"
+            type="button"
+            class="pm-search-clear"
+            aria-label="清空搜索"
+            @click="query = ''; searchInputRef?.focus()"
           >
-            {{ item.installedVersion ? '更新插件' : '下载安装' }}
+            <Icon name="close" :size="11" />
           </button>
-          <template v-if="item.installedVersion">
+          <kbd v-else class="pm-search-kbd">Ctrl+F</kbd>
+        </div>
+        <SettingsSegmented
+          :model-value="center.channel"
+          :options="channelOptions"
+          :disabled="pending || center.busy"
+          aria-label="发布通道"
+          @change="(v: string) => callPlugin('channel', { channel: v })"
+        />
+        <SettingsSegmented
+          v-model="filter"
+          :options="filterOptions"
+          aria-label="筛选插件"
+        />
+      </div>
+    </div>
+
+    <!-- 状态提示条 -->
+    <Transition name="pm-fade">
+      <div v-if="center.marketError" class="pm-banner error" role="alert">
+        <Icon name="shield" :size="14" />
+        <span>{{ center.marketError }}</span>
+      </div>
+    </Transition>
+
+    <!-- 轻量精选摘要条 -->
+    <Transition name="pm-fade">
+      <section v-if="showHero" class="pm-hero" :class="{ 'has-updates': updatesCount > 0 }">
+        <div class="pm-hero-left">
+          <span class="pm-hero-badge">
+            <Icon :name="updatesCount > 0 ? 'download' : 'sparkles'" :size="14" />
+          </span>
+          <div class="pm-hero-copy">
+            <strong>{{ updatesCount > 0 ? `有 ${updatesCount} 个插件可升级` : '签名插件生态 · 独立更新' }}</strong>
+            <small>{{ updatesCount > 0 ? '点击右侧查看待更新列表，升级过程保留原有配置与密钥。' : `当前 ${center.channel === 'beta' ? '测试版' : '稳定版'}通道 · 已安装 ${installedCount} / ${totalCount} 个扩展，按需启动更省内存。` }}</small>
+          </div>
+        </div>
+        <button
+          v-if="updatesCount > 0"
+          type="button"
+          class="pm-btn-primary"
+          @click="filter = 'updates'"
+        >
+          查看可更新
+        </button>
+        <button
+          v-else-if="installedCount > 0"
+          type="button"
+          class="pm-ghost-btn"
+          @click="tab = 'installed'"
+        >
+          管理已安装
+        </button>
+      </section>
+    </Transition>
+
+    <!-- 骨架屏加载态 -->
+    <div v-if="showSkeleton" class="pm-grid" aria-busy="true">
+      <div v-for="n in 4" :key="n" class="pm-card pm-skeleton">
+        <div class="pm-card-head">
+          <span class="pm-sk-icon"></span>
+          <div class="pm-sk-lines">
+            <i class="w-40"></i>
+            <i class="w-25"></i>
+          </div>
+        </div>
+        <div class="pm-sk-body">
+          <i class="w-90"></i>
+          <i class="w-65"></i>
+        </div>
+        <div class="pm-sk-foot">
+          <i class="w-20"></i>
+          <i class="w-22 btn"></i>
+        </div>
+      </div>
+    </div>
+
+    <!-- 插件双列网格 -->
+    <TransitionGroup v-else-if="visiblePlugins.length" name="pm-list" tag="div" class="pm-grid">
+      <article
+        v-for="item in visiblePlugins"
+        :key="item.id"
+        class="pm-card"
+        :class="{ 'is-disabled': item.installedVersion && !item.enabled, 'is-update': item.updateAvailable }"
+        @pointermove="onCardPointerMove"
+      >
+        <div class="pm-card-head">
+          <span class="pm-icon-badge" :data-tone="pluginVisual(item).tone">
+            <Icon :name="pluginVisual(item).icon" :size="19" />
+          </span>
+          <div class="pm-card-meta">
+            <strong class="pm-card-name">{{ item.manifest?.name || item.id }}</strong>
+            <small class="pm-card-sub">
+              <span>{{ item.manifest?.author || '云舵官方' }}</span>
+              <span class="pm-dot">·</span>
+              <span class="pm-ver">{{ item.installedVersion ? `v${item.installedVersion}` : `v${item.manifest?.version || '—'}` }}</span>
+              <template v-if="item.updateAvailable">
+                <span class="pm-arrow">→</span>
+                <span class="pm-ver-new">v{{ item.manifest?.version }}</span>
+              </template>
+            </small>
+          </div>
+          <span v-if="statusLabel(item)" class="pm-status" :data-tone="statusTone(item)">
+            <i></i>{{ statusLabel(item) }}
+          </span>
+        </div>
+
+        <p class="pm-card-desc">{{ item.manifest?.description || '暂无插件简介' }}</p>
+
+        <div v-if="center.operation?.id === item.id" class="pm-progress">
+          <div class="pm-progress-track">
+            <span class="pm-progress-fill" :style="{ width: `${operationPercent(item)}%` }"></span>
+          </div>
+          <small>{{ center.operation.phase }}<template v-if="center.operation.total"> · {{ operationPercent(item) }}%</template></small>
+        </div>
+
+        <p v-if="!item.compatible" class="pm-inline-warn">与当前系统或客户端版本不兼容</p>
+        <p v-else-if="item.revoked" class="pm-inline-warn">市场版本已撤回，暂不可下载</p>
+        <p v-else-if="item.error" class="pm-inline-warn">{{ item.error }}</p>
+
+        <!-- 已安装视图专属：后台常驻药丸开关 -->
+        <div v-if="tab === 'installed' && item.installedVersion" class="pm-bg-bar">
+          <div class="pm-bg-copy">
+            <strong>后台常驻</strong>
+            <small>{{ item.backgroundRecommended ? '推荐开启以保持提醒与刷新' : '关闭后按需启动更省内存' }}</small>
+          </div>
+          <SettingsToggle
+            :model-value="item.background"
+            :disabled="pending || center.busy"
+            :aria-label="`${item.manifest?.name || item.id}后台常驻`"
+            @change="(val: boolean) => callPlugin('background', { id: item.id, background: val })"
+          />
+        </div>
+
+        <footer class="pm-card-foot">
+          <div class="pm-foot-left">
+            <button type="button" class="pm-link-btn" @click="detailItem = item">详情</button>
             <button
-              v-if="item.enabled && primaryWindowId(item)"
-              class="desktop-secondary plugin-btn-sm"
-              :disabled="pending || center.busy"
-              @click="callPlugin('open', { id: item.id, window: primaryWindowId(item) })"
-            >
-              打开
-            </button>
-            <button
-              v-if="item.enabled && settingsWindowId(item)"
-              class="desktop-secondary plugin-btn-sm"
+              v-if="item.installedVersion && item.enabled && settingsWindowId(item)"
+              type="button"
+              class="pm-icon-mini"
+              title="插件设置"
+              :aria-label="`${item.manifest?.name || item.id}设置`"
               :disabled="pending || center.busy"
               @click="callPlugin('open', { id: item.id, window: settingsWindowId(item) })"
             >
-              设置
+              <Icon name="settings" :size="13" />
             </button>
             <button
-              class="desktop-secondary plugin-btn-sm"
+              v-if="item.installedVersion && item.enabled"
+              type="button"
+              class="pm-link-btn subtle"
               :disabled="pending || center.busy"
-              @click="callPlugin(item.enabled ? 'disable' : 'enable', { id: item.id })"
+              @click="callPlugin('disable', { id: item.id })"
             >
-              {{ item.enabled ? '停用' : '启用' }}
+              停用
             </button>
-          </template>
-          <button class="desktop-secondary plugin-btn-sm" @click="detailItem = item">详情与管理</button>
-        </div>
-      </article>
+          </div>
 
-      <p v-if="!visiblePlugins.length" class="settings-origin" style="padding:18px 4px">
-        {{ center.marketError ? '市场暂不可用，已安装插件仍可管理。' : '没有符合条件的插件。' }}
-      </p>
-    </div>
-
-    <!-- 插件详情浮层 -->
-    <div v-if="detailItem" class="desktop-confirm-overlay" @click.self="detailItem = null">
-      <div class="desktop-confirm-panel" role="dialog" aria-modal="true">
-        <span class="edition-label">插件详情</span>
-        <h2>{{ detailItem.manifest?.name || detailItem.id }}</h2>
-        <p>{{ detailItem.manifest?.description || '暂无介绍' }}</p>
-        <dl class="about-meta-list" style="margin-bottom:18px">
-          <div><dt>插件编号</dt><dd>{{ detailItem.id }}</dd></div>
-          <div><dt>作者</dt><dd>{{ detailItem.manifest?.author || '云舵官方' }}</dd></div>
-          <div><dt>市场版本</dt><dd>v{{ detailItem.manifest?.version || '—' }}</dd></div>
-          <div v-if="detailItem.installedVersion"><dt>本机版本</dt><dd>v{{ detailItem.installedVersion }}</dd></div>
-          <div v-if="detailItem.installDir"><dt>安装目录</dt><dd style="word-break:break-all">{{ detailItem.installDir }}</dd></div>
-          <div><dt>请求能力</dt><dd>{{ (detailItem.manifest?.permissions || []).map((p: string) => permissionLabels[p] || p).join('、') || '无' }}</dd></div>
-        </dl>
-        <p v-if="detailItem.manifest?.releaseNotes" class="settings-origin" style="margin-bottom:18px">
-          <strong>更新说明：</strong>{{ detailItem.manifest.releaseNotes }}
-        </p>
-        <footer>
-          <button v-if="detailItem.installedVersion" class="desktop-secondary plugin-danger-btn" @click="const target = detailItem; detailItem = null; askUninstall(target)">卸载</button>
-          <button v-if="detailItem.installDir" class="desktop-secondary" @click="callPlugin('open-dir', { id: detailItem.id })">打开插件目录</button>
           <button
-            v-if="!detailItem.installedVersion || detailItem.updateAvailable"
-            class="desktop-primary"
-            :disabled="pending || center.busy || !detailItem.compatible || detailItem.revoked"
-            @click="installFromDetail(detailItem)"
+            type="button"
+            class="pm-btn-primary"
+            :class="{ soft: item.installedVersion && !item.updateAvailable && item.enabled }"
+            :disabled="pending || center.busy || (!item.installedVersion && (!item.compatible || item.revoked)) || (item.updateAvailable && (!item.compatible || item.revoked))"
+            @click="handlePrimaryAction(item)"
           >
-            {{ detailItem.installedVersion ? '更新插件' : '下载安装' }}
+            {{ primaryActionLabel(item) }}
           </button>
-          <button :class="!detailItem.installedVersion || detailItem.updateAvailable ? 'desktop-secondary' : 'desktop-primary'" @click="detailItem = null">关闭</button>
         </footer>
+      </article>
+    </TransitionGroup>
+
+    <!-- 空状态 -->
+    <div v-else class="pm-empty">
+      <span class="pm-empty-icon">
+        <Icon :name="filter === 'updates' ? 'check' : query ? 'search' : 'package'" :size="22" />
+      </span>
+      <strong>{{ filter === 'updates' ? '所有插件均为最新版本' : query ? '未找到匹配插件' : center.marketError ? '市场暂不可用' : '暂无可用插件' }}</strong>
+      <small>{{ filter === 'updates' ? '切换至「全部」可浏览或管理所有扩展。' : query ? `没有与「${query}」相关的插件。` : center.marketError ? '已安装插件仍可正常打开与管理。' : '点击右上角「刷新」重新拉取市场目录。' }}</small>
+      <div class="pm-empty-actions">
+        <button v-if="query" type="button" class="pm-ghost-btn" @click="query = ''">清空搜索</button>
+        <button v-else-if="filter === 'updates'" type="button" class="pm-ghost-btn" @click="filter = 'all'">查看全部</button>
+        <button v-else type="button" class="pm-ghost-btn" :disabled="pending || center.busy" @click="callPlugin('refresh')">重新同步</button>
       </div>
     </div>
 
-    <!-- 卸载确认浮层 -->
-    <div v-if="uninstallItem" class="desktop-confirm-overlay" @click.self="uninstallItem = null">
-      <div class="desktop-confirm-panel" role="dialog" aria-modal="true">
-        <span class="edition-label">卸载插件</span>
-        <h2>卸载 {{ uninstallItem.manifest?.name || uninstallItem.id }}？</h2>
-        <p>插件程序将被移除。保留配置后，重新安装可继续使用原有规则与数据。</p>
-        <label class="storage-migrate-row" style="margin-bottom:20px">
-          <input v-model="clearDataOnUninstall" type="checkbox">
-          <span>同时清除本机配置与密钥数据</span>
-        </label>
-        <footer>
-          <button class="desktop-secondary" @click="uninstallItem = null">取消</button>
-          <button class="desktop-primary" @click="confirmUninstall()">确认卸载</button>
-        </footer>
+    <!-- 轻量居中状态胶囊提示 -->
+    <Transition name="pm-toast">
+      <div v-if="statusText" class="pm-toast" :class="{ error: statusIsError }" role="status">
+        <i class="pm-toast-dot"></i>
+        <span>{{ statusText }}</span>
       </div>
-    </div>
+    </Transition>
+
+    <!-- 商店级插件详情弹窗 -->
+    <Transition name="pm-modal">
+      <div v-if="detailItem" class="pm-overlay" @click.self="detailItem = null">
+        <div class="pm-modal" role="dialog" aria-modal="true" :aria-label="detailItem.manifest?.name || detailItem.id">
+          <button type="button" class="pm-modal-close" aria-label="关闭详情" @click="detailItem = null">
+            <Icon name="close" :size="14" />
+          </button>
+
+          <div class="pm-detail-hero">
+            <span class="pm-icon-badge lg" :data-tone="pluginVisual(detailItem).tone">
+              <Icon :name="pluginVisual(detailItem).icon" :size="24" />
+            </span>
+            <div class="pm-detail-title">
+              <h2>{{ detailItem.manifest?.name || detailItem.id }}</h2>
+              <p>{{ detailItem.manifest?.author || '云舵官方' }} · v{{ detailItem.manifest?.version || '—' }}<template v-if="detailItem.installedVersion"> · 已装 v{{ detailItem.installedVersion }}</template></p>
+            </div>
+            <button
+              type="button"
+              class="pm-btn-primary"
+              :disabled="pending || center.busy || ((!detailItem.installedVersion || detailItem.updateAvailable) && (!detailItem.compatible || detailItem.revoked))"
+              @click="(!detailItem.installedVersion || detailItem.updateAvailable) ? installFromDetail(detailItem) : handlePrimaryAction(detailItem)"
+            >
+              {{ primaryActionLabel(detailItem) }}
+            </button>
+          </div>
+
+          <p class="pm-detail-desc">{{ detailItem.manifest?.description || '暂无详细介绍' }}</p>
+
+          <div v-if="detailItem.manifest?.releaseNotes" class="pm-detail-notes">
+            <strong>更新说明</strong>
+            <p>{{ detailItem.manifest.releaseNotes }}</p>
+          </div>
+
+          <div v-if="(detailItem.manifest?.permissions || []).length" class="pm-detail-block">
+            <span class="pm-block-label">请求能力</span>
+            <div class="pm-perm-list">
+              <span
+                v-for="perm in (detailItem.manifest?.permissions || [])"
+                :key="perm"
+                class="pm-perm-chip"
+              >
+                <Icon :name="permissionMeta[perm]?.icon || 'shield'" :size="12" />
+                <span>{{ permissionMeta[perm]?.label || perm }}</span>
+              </span>
+            </div>
+          </div>
+
+          <dl class="pm-meta-grid">
+            <div><dt>插件编号</dt><dd>{{ detailItem.id }}</dd></div>
+            <div><dt>发布通道</dt><dd>{{ center.channel === 'beta' ? '测试版' : '稳定版' }}</dd></div>
+            <div v-if="detailItem.installDir" class="full">
+              <dt>安装目录</dt>
+              <dd class="pm-path-dd">
+                <span :title="detailItem.installDir">{{ detailItem.installDir }}</span>
+                <button type="button" class="pm-icon-mini" title="打开目录" @click="callPlugin('open-dir', { id: detailItem.id })">
+                  <Icon name="folder" :size="13" />
+                </button>
+              </dd>
+            </div>
+          </dl>
+
+          <footer class="pm-modal-foot">
+            <button
+              v-if="detailItem.installedVersion"
+              type="button"
+              class="pm-danger-link"
+              @click="startUninstallFromDetail()"
+            >
+              卸载插件
+            </button>
+            <span v-else></span>
+            <button type="button" class="pm-ghost-btn" @click="detailItem = null">关闭</button>
+          </footer>
+        </div>
+      </div>
+    </Transition>
+
+    <!-- 卸载确认弹窗 -->
+    <Transition name="pm-modal">
+      <div v-if="uninstallItem" class="pm-overlay" @click.self="uninstallItem = null">
+        <div class="pm-modal sm" role="dialog" aria-modal="true">
+          <h2 class="pm-confirm-title">卸载 {{ uninstallItem.manifest?.name || uninstallItem.id }}？</h2>
+          <p class="pm-detail-desc">插件程序将被移除；保留配置后，重新安装可继续使用原有规则与数据。</p>
+          <div class="pm-bg-bar compact">
+            <div class="pm-bg-copy">
+              <strong>同时清除本机数据</strong>
+              <small>包含插件配置与本地加密密钥</small>
+            </div>
+            <SettingsToggle v-model="clearDataOnUninstall" aria-label="同时清除本机数据" />
+          </div>
+          <footer class="pm-modal-foot">
+            <button type="button" class="pm-ghost-btn" @click="uninstallItem = null">取消</button>
+            <button type="button" class="pm-btn-danger" @click="confirmUninstall()">确认卸载</button>
+          </footer>
+        </div>
+      </div>
+    </Transition>
   </div>
 </template>
+
+<style scoped>
+/* ===== WinShun 插件市场局部设计变量 ===== */
+.pm-shell {
+  --pm-card-bg: #ffffff;
+  --pm-card-hover: #fbfcfe;
+  --pm-surface-soft: rgba(15, 23, 42, 0.035);
+  --pm-border: rgba(15, 23, 42, 0.09);
+  --pm-border-strong: rgba(15, 23, 42, 0.16);
+  --pm-ink: #0f172a;
+  --pm-muted: #64748b;
+  --pm-subtle: #94a3b8;
+  --pm-accent: #2563eb;
+  --pm-accent-hover: #1d4ed8;
+  --pm-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+  --pm-shadow-hover: 0 10px 26px rgba(15, 23, 42, 0.09);
+  --pm-spotlight: rgba(37, 99, 235, 0.055);
+  --pm-modal-bg: #ffffff;
+  --pm-kbd-bg: rgba(15, 23, 42, 0.06);
+
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: 980px;
+  margin: 0 auto;
+  color: var(--pm-ink);
+}
+
+:global(:root[data-rust-theme=dark] .pm-shell) {
+  --pm-card-bg: rgba(31, 33, 40, 0.88);
+  --pm-card-hover: rgba(37, 40, 48, 0.94);
+  --pm-surface-soft: rgba(255, 255, 255, 0.04);
+  --pm-border: rgba(255, 255, 255, 0.085);
+  --pm-border-strong: rgba(255, 255, 255, 0.16);
+  --pm-ink: #f1f5f9;
+  --pm-muted: #9aa4b4;
+  --pm-subtle: #6e7787;
+  --pm-accent: #3b82f6;
+  --pm-accent-hover: #60a5fa;
+  --pm-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+  --pm-shadow-hover: 0 12px 30px rgba(0, 0, 0, 0.36);
+  --pm-spotlight: rgba(96, 165, 250, 0.08);
+  --pm-modal-bg: #1e2027;
+  --pm-kbd-bg: rgba(255, 255, 255, 0.08);
+}
+
+/* ===== 顶部标题栏 ===== */
+.pm-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.pm-header-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.pm-header-title h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: var(--pm-ink);
+}
+.pm-count-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 99px;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: var(--pm-kbd-bg);
+  color: var(--pm-muted);
+}
+.pm-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ===== 一体式工具条 ===== */
+.pm-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.pm-toolbar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 搜索框（彻底重置全局 input 样式，暗色对比清晰） */
+.pm-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 210px;
+  height: 34px;
+  padding: 0 8px 0 10px;
+  border-radius: 9px;
+  border: 1px solid var(--pm-border);
+  background: var(--pm-surface-soft);
+  transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
+}
+.pm-search:hover {
+  border-color: var(--pm-border-strong);
+}
+.pm-search:focus-within {
+  border-color: var(--pm-accent);
+  background: var(--pm-card-bg);
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.18);
+}
+.pm-search-icon {
+  color: var(--pm-subtle);
+  flex-shrink: 0;
+  margin-right: 7px;
+}
+.pm-search input {
+  flex: 1;
+  min-width: 0;
+  height: 100% !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  outline: none !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: var(--pm-ink) !important;
+  font-size: 12.5px;
+}
+.pm-search input::placeholder {
+  color: var(--pm-subtle);
+}
+.pm-search-kbd {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--pm-kbd-bg);
+  color: var(--pm-muted);
+  font-family: inherit;
+  font-size: 10px;
+  line-height: 16px;
+}
+.pm-search-clear {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--pm-kbd-bg);
+  color: var(--pm-muted);
+  cursor: pointer;
+}
+.pm-search-clear:hover {
+  color: var(--pm-ink);
+}
+
+/* ===== 轻量提示条 / 精选横幅 ===== */
+.pm-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(239, 68, 68, 0.28);
+  background: rgba(239, 68, 68, 0.08);
+  color: #f87171;
+  font-size: 12.5px;
+}
+:global(:root:not([data-rust-theme=dark]) .pm-banner.error) {
+  color: #b91c1c;
+}
+
+.pm-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 18px;
+  border-radius: 14px;
+  border: 1px solid var(--pm-border);
+  background: linear-gradient(120deg, var(--pm-card-bg) 0%, var(--pm-surface-soft) 100%);
+  box-shadow: var(--pm-shadow);
+}
+.pm-hero.has-updates {
+  border-color: rgba(59, 130, 246, 0.34);
+  background: linear-gradient(120deg, rgba(59, 130, 246, 0.11) 0%, var(--pm-card-bg) 70%);
+}
+.pm-hero-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.pm-hero-badge {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  flex-shrink: 0;
+  background: rgba(59, 130, 246, 0.14);
+  color: var(--pm-accent);
+}
+.pm-hero-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.pm-hero-copy strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--pm-ink);
+}
+.pm-hero-copy small {
+  font-size: 12px;
+  color: var(--pm-muted);
+}
+
+/* ===== 双列插件卡片网格 ===== */
+.pm-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+@media (max-width: 760px) {
+  .pm-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.pm-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--pm-border);
+  background: var(--pm-card-bg);
+  box-shadow: var(--pm-shadow);
+  overflow: hidden;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease, background-color 180ms ease, box-shadow 180ms ease;
+}
+.pm-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(240px circle at var(--mx, 50%) var(--my, 50%), var(--pm-spotlight), transparent 68%);
+  transition: opacity 220ms ease;
+}
+.pm-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--pm-border-strong);
+  background: var(--pm-card-hover);
+  box-shadow: var(--pm-shadow-hover);
+}
+.pm-card:hover::before {
+  opacity: 1;
+}
+.pm-card.is-update {
+  border-color: rgba(59, 130, 246, 0.3);
+}
+.pm-card.is-disabled {
+  opacity: 0.82;
+}
+
+.pm-card-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.pm-icon-badge {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 11px;
+  flex-shrink: 0;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+.pm-icon-badge.lg {
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
+}
+.pm-icon-badge[data-tone="indigo"] {
+  background: linear-gradient(145deg, rgba(99, 102, 241, 0.24), rgba(59, 130, 246, 0.16));
+  color: #6366f1;
+}
+.pm-icon-badge[data-tone="cyan"] {
+  background: linear-gradient(145deg, rgba(6, 182, 212, 0.24), rgba(59, 130, 246, 0.14));
+  color: #0891b2;
+}
+.pm-icon-badge[data-tone="amber"] {
+  background: linear-gradient(145deg, rgba(245, 158, 11, 0.22), rgba(249, 115, 22, 0.14));
+  color: #d97706;
+}
+.pm-icon-badge[data-tone="emerald"] {
+  background: linear-gradient(145deg, rgba(16, 185, 129, 0.22), rgba(20, 184, 166, 0.14));
+  color: #059669;
+}
+.pm-icon-badge[data-tone="slate"] {
+  background: linear-gradient(145deg, rgba(100, 116, 139, 0.2), rgba(71, 85, 105, 0.12));
+  color: #475569;
+}
+:global(:root[data-rust-theme=dark] .pm-icon-badge[data-tone="indigo"]) { color: #a5b4fc; }
+:global(:root[data-rust-theme=dark] .pm-icon-badge[data-tone="cyan"]) { color: #67e8f9; }
+:global(:root[data-rust-theme=dark] .pm-icon-badge[data-tone="amber"]) { color: #fcd34d; }
+:global(:root[data-rust-theme=dark] .pm-icon-badge[data-tone="emerald"]) { color: #6ee7b7; }
+:global(:root[data-rust-theme=dark] .pm-icon-badge[data-tone="slate"]) { color: #cbd5e1; }
+
+.pm-card-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.pm-card-name {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--pm-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pm-card-sub {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--pm-muted);
+  font-variant-numeric: tabular-nums;
+}
+.pm-dot { opacity: 0.5; }
+.pm-arrow { opacity: 0.55; }
+.pm-ver-new {
+  color: var(--pm-accent);
+  font-weight: 600;
+}
+
+.pm-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 99px;
+  font-size: 11px;
+  font-weight: 500;
+  flex-shrink: 0;
+  background: var(--pm-surface-soft);
+  color: var(--pm-muted);
+  border: 1px solid var(--pm-border);
+}
+.pm-status i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.pm-status[data-tone="ok"] { color: #10b981; border-color: rgba(16, 185, 129, 0.28); background: rgba(16, 185, 129, 0.1); }
+.pm-status[data-tone="accent"] { color: var(--pm-accent); border-color: rgba(59, 130, 246, 0.3); background: rgba(59, 130, 246, 0.12); }
+.pm-status[data-tone="err"] { color: #ef4444; border-color: rgba(239, 68, 68, 0.28); background: rgba(239, 68, 68, 0.1); }
+.pm-status[data-tone="muted"] { opacity: 0.72; }
+
+.pm-card-desc {
+  position: relative;
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--pm-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  min-height: 39px;
+}
+
+.pm-progress {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.pm-progress-track {
+  height: 4px;
+  border-radius: 99px;
+  overflow: hidden;
+  background: var(--pm-kbd-bg);
+}
+.pm-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--pm-accent);
+  transition: width 220ms ease;
+}
+.pm-progress small {
+  font-size: 11px;
+  color: var(--pm-muted);
+}
+
+.pm-inline-warn {
+  position: relative;
+  margin: 0;
+  font-size: 11.5px;
+  color: #f87171;
+}
+:global(:root:not([data-rust-theme=dark]) .pm-inline-warn) {
+  color: #dc2626;
+}
+
+.pm-bg-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--pm-border);
+  background: var(--pm-surface-soft);
+}
+.pm-bg-bar.compact {
+  margin-bottom: 18px;
+}
+.pm-bg-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.pm-bg-copy strong {
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--pm-ink);
+}
+.pm-bg-copy small {
+  font-size: 11px;
+  color: var(--pm-muted);
+}
+
+/* 卡片底部：左次右主 */
+.pm-card-foot {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--pm-border);
+}
+.pm-foot-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* ===== 统一按钮体系 ===== */
+.pm-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 15px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: var(--pm-accent);
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, transform 120ms ease, opacity 140ms ease;
+}
+.pm-btn-primary:hover:not(:disabled) {
+  background: var(--pm-accent-hover);
+}
+.pm-btn-primary:active:not(:disabled) {
+  transform: scale(0.97);
+}
+.pm-btn-primary.soft {
+  background: var(--pm-surface-soft);
+  border-color: var(--pm-border-strong);
+  color: var(--pm-ink);
+}
+.pm-btn-primary.soft:hover:not(:disabled) {
+  background: var(--pm-kbd-bg);
+}
+.pm-btn-primary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.pm-ghost-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid var(--pm-border);
+  background: var(--pm-surface-soft);
+  color: var(--pm-ink);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.pm-ghost-btn:hover:not(:disabled) {
+  border-color: var(--pm-border-strong);
+  background: var(--pm-kbd-bg);
+}
+.pm-ghost-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+.pm-ghost-btn.spinning svg {
+  animation: pm-spin 900ms linear infinite;
+}
+
+.pm-link-btn {
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--pm-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.pm-link-btn:hover:not(:disabled) {
+  background: var(--pm-surface-soft);
+  color: var(--pm-ink);
+}
+.pm-link-btn.subtle {
+  color: var(--pm-subtle);
+}
+
+.pm-icon-mini {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--pm-muted);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.pm-icon-mini:hover:not(:disabled) {
+  background: var(--pm-surface-soft);
+  color: var(--pm-ink);
+}
+
+.pm-danger-link {
+  border: 0;
+  background: transparent;
+  padding: 6px 8px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  color: #f87171;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+.pm-danger-link:hover {
+  background: rgba(239, 68, 68, 0.12);
+}
+.pm-btn-danger {
+  height: 30px;
+  padding: 0 15px;
+  border-radius: 8px;
+  border: 0;
+  background: #ef4444;
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+.pm-btn-danger:hover {
+  background: #dc2626;
+}
+
+/* ===== 骨架屏 ===== */
+.pm-skeleton {
+  pointer-events: none;
+}
+.pm-sk-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 11px;
+  background: var(--pm-kbd-bg);
+  animation: pm-pulse 1.4s ease-in-out infinite;
+}
+.pm-sk-lines,
+.pm-sk-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+}
+.pm-sk-foot {
+  display: flex;
+  justify-content: space-between;
+  padding-top: 10px;
+  border-top: 1px solid var(--pm-border);
+}
+.pm-skeleton i {
+  display: block;
+  height: 11px;
+  border-radius: 6px;
+  background: var(--pm-kbd-bg);
+  animation: pm-pulse 1.4s ease-in-out infinite;
+}
+.pm-skeleton i.btn { height: 28px; border-radius: 8px; }
+.pm-skeleton i.w-20 { width: 20%; }
+.pm-skeleton i.w-22 { width: 22%; }
+.pm-skeleton i.w-25 { width: 32%; }
+.pm-skeleton i.w-40 { width: 48%; }
+.pm-skeleton i.w-65 { width: 65%; }
+.pm-skeleton i.w-90 { width: 90%; }
+
+/* ===== 空状态 ===== */
+.pm-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 56px 24px;
+  border-radius: 14px;
+  border: 1px dashed var(--pm-border-strong);
+  background: var(--pm-surface-soft);
+  text-align: center;
+}
+.pm-empty-icon {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  border-radius: 13px;
+  background: var(--pm-kbd-bg);
+  color: var(--pm-muted);
+  margin-bottom: 4px;
+}
+.pm-empty strong {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--pm-ink);
+}
+.pm-empty small {
+  font-size: 12.5px;
+  color: var(--pm-muted);
+}
+.pm-empty-actions {
+  margin-top: 8px;
+}
+
+/* ===== 轻量 Toast ===== */
+.pm-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  z-index: 60;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--pm-border-strong);
+  background: var(--pm-modal-bg);
+  color: var(--pm-ink);
+  font-size: 12.5px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+}
+.pm-toast-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #10b981;
+}
+.pm-toast.error .pm-toast-dot {
+  background: #ef4444;
+}
+
+/* ===== 详情与确认弹窗 ===== */
+.pm-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(9, 12, 18, 0.56);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+.pm-modal {
+  position: relative;
+  width: min(520px, 100%);
+  padding: 24px;
+  border-radius: 16px;
+  border: 1px solid var(--pm-border-strong);
+  background: var(--pm-modal-bg);
+  color: var(--pm-ink);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.42);
+}
+.pm-modal.sm {
+  width: min(400px, 100%);
+}
+.pm-modal-close {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--pm-muted);
+  cursor: pointer;
+}
+.pm-modal-close:hover {
+  background: var(--pm-surface-soft);
+  color: var(--pm-ink);
+}
+.pm-detail-hero {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding-right: 32px;
+  margin-bottom: 16px;
+}
+.pm-detail-title {
+  flex: 1;
+  min-width: 0;
+}
+.pm-detail-title h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 650;
+  color: var(--pm-ink);
+}
+.pm-detail-title p {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: var(--pm-muted);
+  font-variant-numeric: tabular-nums;
+}
+.pm-confirm-title {
+  margin: 0 0 8px;
+  font-size: 16.5px;
+  font-weight: 650;
+  color: var(--pm-ink);
+}
+.pm-detail-desc {
+  margin: 0 0 16px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--pm-muted);
+}
+.pm-detail-notes {
+  padding: 11px 13px;
+  margin-bottom: 16px;
+  border-radius: 10px;
+  border: 1px solid var(--pm-border);
+  background: var(--pm-surface-soft);
+}
+.pm-detail-notes strong {
+  display: block;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--pm-ink);
+  margin-bottom: 3px;
+}
+.pm-detail-notes p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--pm-muted);
+}
+.pm-detail-block {
+  margin-bottom: 16px;
+}
+.pm-block-label {
+  display: block;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--pm-muted);
+  margin-bottom: 8px;
+}
+.pm-perm-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pm-perm-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 99px;
+  border: 1px solid var(--pm-border);
+  background: var(--pm-surface-soft);
+  color: var(--pm-ink);
+  font-size: 11.5px;
+}
+.pm-meta-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px 14px;
+  margin: 0 0 18px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--pm-border);
+  background: var(--pm-surface-soft);
+}
+.pm-meta-grid > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.pm-meta-grid > div.full {
+  grid-column: 1 / -1;
+}
+.pm-meta-grid dt {
+  font-size: 11px;
+  color: var(--pm-subtle);
+}
+.pm-meta-grid dd {
+  margin: 0;
+  font-size: 12px;
+  color: var(--pm-ink);
+  word-break: break-all;
+}
+.pm-path-dd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.pm-path-dd span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pm-modal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+/* ===== 动效 ===== */
+.pm-fade-enter-active,
+.pm-fade-leave-active {
+  transition: opacity 180ms ease, transform 180ms ease;
+}
+.pm-fade-enter-from,
+.pm-fade-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+.pm-list-enter-active,
+.pm-list-leave-active {
+  transition: opacity 200ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.pm-list-enter-from,
+.pm-list-leave-to {
+  opacity: 0;
+  transform: translateY(6px) scale(0.985);
+}
+.pm-list-move {
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pm-modal-enter-active,
+.pm-modal-leave-active {
+  transition: opacity 180ms ease;
+}
+.pm-modal-enter-active .pm-modal,
+.pm-modal-leave-active .pm-modal {
+  transition: transform 210ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+}
+.pm-modal-enter-from,
+.pm-modal-leave-to {
+  opacity: 0;
+}
+.pm-modal-enter-from .pm-modal,
+.pm-modal-leave-to .pm-modal {
+  opacity: 0;
+  transform: translateY(8px) scale(0.965);
+}
+
+.pm-toast-enter-active,
+.pm-toast-leave-active {
+  transition: opacity 180ms ease, transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.pm-toast-enter-from,
+.pm-toast-leave-to {
+  opacity: 0;
+  transform: translate(-50%, 8px);
+}
+
+@keyframes pm-spin {
+  to { transform: rotate(360deg); }
+}
+@keyframes pm-pulse {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 0.85; }
+}
+</style>

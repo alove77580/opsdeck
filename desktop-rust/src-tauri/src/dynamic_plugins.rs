@@ -149,6 +149,83 @@ fn no_links(root: &Path, path: &Path) -> Result<(), String> {
     }
     Ok(())
 }
+/// 插件可配置的出站代理设置（仅写入插件自身隔离数据目录，用于 HTTP/HTTPS/SOCKS5/SOCKS5H 协议请求）。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct PluginProxyConfig {
+    protocol: String,
+    host: String,
+    port: u16,
+    #[serde(default)]
+    username: String,
+    #[serde(default)]
+    password: String,
+}
+
+fn parse_proxy_config(value: &Value) -> Result<Option<PluginProxyConfig>, String> {
+    let protocol = value["protocol"]
+        .as_str()
+        .unwrap_or("direct")
+        .trim()
+        .to_ascii_lowercase();
+    if protocol.is_empty() || protocol == "direct" {
+        return Ok(None);
+    }
+    if !["http", "https", "socks5", "socks5h"].contains(&protocol.as_str()) {
+        return Err("代理协议仅支持 direct、http、https、socks5 或 socks5h".into());
+    }
+    let host = value["host"].as_str().unwrap_or("").trim().to_owned();
+    if host.is_empty()
+        || host.len() > 253
+        || host
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || "/?#@\\".contains(c))
+    {
+        return Err("代理主机地址无效".into());
+    }
+    let port_num = value["port"].as_u64().ok_or("代理端口无效")?;
+    if port_num == 0 || port_num > 65535 {
+        return Err("代理端口必须在 1-65535 之间".into());
+    }
+    let username = value["username"].as_str().unwrap_or("").trim().to_owned();
+    let password = value["password"].as_str().unwrap_or("").to_owned();
+    if username.len() > 256 || password.len() > 512 {
+        return Err("代理认证信息过长".into());
+    }
+    Ok(Some(PluginProxyConfig {
+        protocol,
+        host,
+        port: port_num as u16,
+        username,
+        password,
+    }))
+}
+
+fn build_plugin_http_client(
+    default_client: &reqwest::Client,
+    proxy: Option<&PluginProxyConfig>,
+) -> Result<reqwest::Client, String> {
+    let Some(cfg) = proxy else {
+        return Ok(default_client.clone());
+    };
+    let host = if cfg.host.contains(':') && !cfg.host.starts_with('[') {
+        format!("[{}]", cfg.host)
+    } else {
+        cfg.host.clone()
+    };
+    let proxy_url = format!("{}://{}:{}", cfg.protocol, host, cfg.port);
+    let mut proxy_builder =
+        reqwest::Proxy::all(&proxy_url).map_err(|_| "代理地址格式无效，请检查协议、主机与端口")?;
+    if !cfg.username.is_empty() {
+        proxy_builder = proxy_builder.basic_auth(&cfg.username, &cfg.password);
+    }
+    reqwest::Client::builder()
+        .proxy(proxy_builder)
+        .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "创建代理客户端失败，请检查代理配置".into())
+}
+
 async fn download_bytes(
     client: &reqwest::Client,
     url: &str,
@@ -1270,6 +1347,25 @@ async fn host_call(server: &WindowServer, body: &Value) -> Result<Value, String>
             }
             Ok(Value::Null)
         }
+        "http.configureProxy" => {
+            if !server.manifest.configurable_http {
+                return Err("插件未声明可配置网络来源".into());
+            }
+            let parsed = parse_proxy_config(value)?;
+            let _op = runtime.operation.lock().await;
+            let file = runtime.data(id).join("http-proxy.json");
+            no_links(&runtime.root, &file)?;
+            if let Some(cfg) = parsed {
+                // 在保存前提前校验能否构造代理客户端。
+                let _ = build_plugin_http_client(&runtime.client, Some(&cfg))?;
+                fs::create_dir_all(file.parent().ok_or("插件存储路径缺少父目录")?)
+                    .map_err(|_| "创建代理配置目录失败")?;
+                json_write(&file, &cfg)?;
+            } else if file.exists() {
+                let _ = fs::remove_file(&file);
+            }
+            Ok(Value::Null)
+        }
         "http.request" => {
             let url = url::Url::parse(value["url"].as_str().ok_or("缺少请求地址")?)
                 .map_err(|_| "请求地址无效")?;
@@ -1295,21 +1391,53 @@ async fn host_call(server: &WindowServer, body: &Value) -> Result<Value, String>
             {
                 return Err("网络来源未授权".into());
             }
-            let mut request = runtime.client.get(url);
+            let proxy_cfg = if server.manifest.configurable_http {
+                let proxy_file = runtime.data(id).join("http-proxy.json");
+                no_links(&runtime.root, &proxy_file)?;
+                fs::read(&proxy_file)
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<PluginProxyConfig>(&b).ok())
+            } else {
+                None
+            };
+            let client = build_plugin_http_client(&runtime.client, proxy_cfg.as_ref())?;
+            let mut request = client.get(url);
             if let Some(headers) = value["headers"].as_object() {
-                if headers.len() > 10 {
+                if headers.len() > 12 {
                     return Err("请求头过多".into());
                 }
                 for (name, v) in headers {
-                    if !["accept", "x-api-key", "authorization"]
-                        .contains(&name.to_ascii_lowercase().as_str())
+                    let lower = name.to_ascii_lowercase();
+                    if ![
+                        "accept",
+                        "x-api-key",
+                        "authorization",
+                        "anthropic-beta",
+                        "user-agent",
+                        "chatgpt-account-id",
+                        "originator",
+                        "version",
+                    ]
+                    .contains(&lower.as_str())
                     {
                         return Err("请求头未授权".into());
                     }
                     request = request.header(name, v.as_str().ok_or("请求头格式无效")?);
                 }
             }
-            let response = request.send().await.map_err(|_| "网络请求失败")?;
+            let response = request.send().await.map_err(|err| {
+                if proxy_cfg.is_some() {
+                    if err.is_timeout() {
+                        "经代理请求超时，请检查代理地址与连通性"
+                    } else {
+                        "经代理请求失败，请检查代理协议、主机与端口"
+                    }
+                } else if err.is_timeout() {
+                    "网络请求超时，请检查目标服务或代理设置"
+                } else {
+                    "网络请求失败，请检查网络或代理设置"
+                }
+            })?;
             if response.status().is_redirection() {
                 return Err("插件请求禁止重定向".into());
             }

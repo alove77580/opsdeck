@@ -121,12 +121,12 @@ async function run(action: string) {
 }
 
 const primaryItems = [
-  { action: 'open', label: '打开云舵工作台', icon: 'compass', tone: 'blue' },
-  { action: 'assistant', label: '打开小柚聊天', icon: 'sparkles', tone: 'violet' },
-  { action: 'inbox', label: '我的通知', icon: 'bell', tone: 'amber', badge: 'unread' },
-  { action: 'plugin-market', label: '插件市场', icon: 'package', tone: 'indigo', badge: 'updates' },
-  { action: 'settings', label: '桌面设置', icon: 'settings', tone: 'slate' },
-  { action: 'check-update', label: '检查软件更新', icon: 'refresh', tone: 'emerald' }
+  { action: 'open', label: '打开云舵工作台', icon: 'compass' },
+  { action: 'assistant', label: '打开小柚聊天', icon: 'sparkles' },
+  { action: 'inbox', label: '我的通知', icon: 'bell', badge: 'unread' },
+  { action: 'plugin-market', label: '插件市场', icon: 'package', badge: 'updates' },
+  { action: 'settings', label: '桌面设置', icon: 'settings' },
+  { action: 'check-update', label: '检查软件更新', icon: 'refresh' }
 ] as const
 
 async function runPluginCard(card: any) {
@@ -213,19 +213,31 @@ onUnmounted(() => {
 
     <section v-if="pluginCards.length" class="tray-plugin-cards" aria-label="插件状态卡片">
       <button v-for="card in pluginCards" :key="card.id" class="tray-usage" :title="`${card.title} · ${card.detail}`" @click="runPluginCard(card)">
-        <template v-if="card.metrics?.length">
-          <span v-for="m in card.metrics" :key="m.label" class="tray-classic-track">
-            <span
-              class="tray-classic-fill"
-              :data-tone="m.percent == null ? 'unknown' : m.percent >= 90 ? 'danger' : m.percent >= 75 ? 'warning' : 'normal'"
-              :style="{ width: `${Math.min(100, Math.max(0, Number(m.percent) || 0))}%` }"
-            ></span>
-            <span class="tray-classic-label">
-              {{ m.label }}　{{ m.percent == null ? '暂无数据' : `已用 ${Math.round(m.percent * 10) / 10}%` }}{{ card.status ? ` · ${card.status}` : '' }}
+        <div class="tray-usage-head">
+          <span class="tray-usage-title">{{ card.title || '用量概览' }}</span>
+          <span v-if="card.status" class="tray-usage-status">{{ card.status }}</span>
+        </div>
+        <div v-if="card.metrics?.length" class="tray-metrics-grid" :class="{ multi: card.metrics.length > 2 }">
+          <div v-for="m in card.metrics" :key="m.label" class="tray-metric">
+            <div class="tray-metric-row">
+              <span class="tray-metric-label">{{ m.shortLabel || m.label }}</span>
+              <strong
+                class="tray-metric-val"
+                :data-tone="m.percent == null ? 'unknown' : m.percent >= 90 ? 'danger' : m.percent >= 75 ? 'warning' : 'normal'"
+              >
+                {{ m.percent == null ? '—' : `${Math.round(m.percent * 10) / 10}%` }}
+              </strong>
+            </div>
+            <span class="tray-bar-track">
+              <span
+                class="tray-bar-fill"
+                :data-tone="m.percent == null ? 'unknown' : m.percent >= 90 ? 'danger' : m.percent >= 75 ? 'warning' : 'normal'"
+                :style="{ width: `${Math.min(100, Math.max(0, Number(m.percent) || 0))}%` }"
+              ></span>
             </span>
-          </span>
-        </template>
-        <small v-else>{{ card.title }} · {{ card.detail }}</small>
+          </div>
+        </div>
+        <small v-else class="tray-usage-detail">{{ card.detail }}</small>
       </button>
     </section>
 
@@ -237,25 +249,25 @@ onUnmounted(() => {
         :disabled="pending"
         @click="run(item.action)"
       >
-        <span class="tray-item-icon" :data-tone="item.tone"><Icon :name="item.icon" :size="15" /></span>
+        <Icon :name="item.icon" :size="15" class="tray-item-svg" />
         <span class="tray-item-label">{{ item.label }}</span>
         <span v-if="'badge' in item && item.badge === 'unread' && unreadCount > 0" class="tray-badge">{{ unreadCount > 99 ? '99+' : unreadCount }}</span>
         <span v-else-if="'badge' in item && item.badge === 'updates' && pluginUpdatesCount > 0" class="tray-badge">{{ pluginUpdatesCount }}</span>
-        <Icon v-else name="arrow" :size="13" class="tray-chevron" />
+        <Icon v-else name="arrow" :size="12" class="tray-chevron" />
       </button>
     </nav>
 
     <section class="tray-control-card" aria-label="连接与提醒控制">
       <button class="tray-quiet-row" :disabled="pending" @click="run('quiet')">
-        <span class="tray-item-icon" data-tone="indigo"><Icon name="bell" :size="14" /></span>
+        <Icon name="bell" :size="14" class="tray-item-svg" />
         <span class="tray-item-label">定时免打扰</span>
-        <i class="account-switch" :class="{ on: state?.desktop?.preferences?.quietEnabled }"></i>
+        <i class="tray-switch" :class="{ on: state?.desktop?.preferences?.quietEnabled }"></i>
       </button>
 
       <button class="tray-quiet-row" :disabled="pending || isOfficialProfile" :title="isOfficialProfile ? '官方云端模式自动锁定开启本机直连加速' : '切换本机直连加速'" @click="run('local-accelerate')">
-        <span class="tray-item-icon" data-tone="emerald"><Icon name="activity" :size="14" /></span>
+        <Icon name="activity" :size="14" class="tray-item-svg" />
         <span class="tray-item-label">{{ isOfficialProfile ? '本机直连加速（官方锁定）' : '本机直连加速' }}</span>
-        <i class="account-switch" :class="{ on: localAccelerate }"></i>
+        <i class="tray-switch" :class="{ on: localAccelerate }"></i>
       </button>
 
       <div v-if="!isOfficialProfile" class="tray-route-block">

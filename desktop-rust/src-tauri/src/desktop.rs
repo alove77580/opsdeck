@@ -1286,7 +1286,9 @@ fn pick_file(title: &str, kind: &str) -> Result<Option<String>, String> {
         };
         let script = format!(
             "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;\
+try{{Add-Type -MemberDefinition '[DllImport(\"user32.dll\")]public static extern bool SetProcessDpiAwarenessContext(System.IntPtr v);[DllImport(\"user32.dll\")]public static extern bool SetProcessDPIAware();' -Name 'DpiHelper' -Namespace 'Win32' -ErrorAction SilentlyContinue;if(-not [Win32.DpiHelper]::SetProcessDpiAwarenessContext([System.IntPtr](-4))){{[void][Win32.DpiHelper]::SetProcessDPIAware()}}}}catch{{}};\
 Add-Type -AssemblyName System.Windows.Forms;\
+[System.Windows.Forms.Application]::EnableVisualStyles();\
 $d=New-Object System.Windows.Forms.OpenFileDialog;\
 $d.Title='{safe_title}';\
 $d.Filter='{filter}';\
