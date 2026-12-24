@@ -244,6 +244,7 @@ fn decide_route(method: &str, path: &str, local_accelerate: bool) -> RouteTarget
                     || sub == "log-files"
                     || sub == "containers"
                     || sub.starts_with("containers/")
+                    || sub == "container-networks"
                     || sub == "container-stats"
                     || sub == "container-control"
                     || sub == "container-build-repair"
@@ -288,7 +289,8 @@ fn is_local_task_producing_path(method: &str, path: &str) -> bool {
             if !server_id.is_empty()
                 && matches!(
                     sub,
-                    "compose-release"
+                    "containers"
+                        | "compose-release"
                         | "jar-batch-release"
                         | "container-control"
                         | "container-build-repair"
@@ -404,13 +406,15 @@ fn local_access_checks(
             ("GET", "files") => "terminal.files.view",
             ("POST", "files") if value("action") == "read" => "terminal.files.view",
             ("POST", "files") => "terminal.files.write",
-            ("GET", "logs" | "log-files" | "container-stats" | "docker-cleanup") => {
-                "container.view"
-            }
+            (
+                "GET",
+                "logs" | "log-files" | "container-stats" | "container-networks" | "docker-cleanup",
+            ) => "container.view",
             ("POST", "container-control") => "container.control",
             (
                 "POST",
-                "container-build-repair"
+                "containers"
+                | "container-build-repair"
                 | "compose-release"
                 | "jar-batch-release"
                 | "jar-reuse-check",

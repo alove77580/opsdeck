@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"path"
 	"path/filepath"
@@ -56,7 +57,6 @@ type dockerNetworkInfo struct {
 var (
 	createImageRefPattern    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,255}$`)
 	createEnvKeyPattern      = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
-	createHostIPPattern      = regexp.MustCompile(`^[0-9a-fA-F.:]{0,45}$`)
 	createBusinessImageRe    = regexp.MustCompile(`(?:^|/)autoship-(?:release|backup|script-backup)/`)
 	createNetworkNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 )
@@ -69,6 +69,11 @@ func splitJVMArgs(raw string) ([]string, error) {
 	}
 	if strings.ContainsAny(raw, "\x00\r\n$`|&;<>") {
 		return nil, errors.New("JVM 参数不能包含换行或 $、`、|、&、;、<、> 等字符")
+	}
+	if strings.IndexFunc(raw, func(ch rune) bool {
+		return unicode.IsControl(ch) && ch != '\t' || ch == '\u2028' || ch == '\u2029'
+	}) >= 0 {
+		return nil, errors.New("JVM 参数不能包含控制字符或 Unicode 换行分隔符")
 	}
 	var args []string
 	var current strings.Builder
@@ -101,6 +106,11 @@ func splitJVMArgs(raw string) ([]string, error) {
 	}
 	if inToken {
 		args = append(args, current.String())
+	}
+	for _, arg := range args {
+		if arg == "" || arg == "-jar" {
+			return nil, errors.New("JVM 参数不能包含空参数或另一个 -jar 入口")
+		}
 	}
 	if len(args) > 40 {
 		return nil, errors.New("JVM 参数数量不能超过 40 项")
@@ -139,6 +149,11 @@ func normalizeCreateContainerRequest(in *createContainerRequest) ([]string, erro
 	if !strings.HasPrefix(in.ImageJarPath, "/") || !strings.HasSuffix(in.ImageJarPath, ".jar") || path.Clean(in.ImageJarPath) != in.ImageJarPath || strings.ContainsAny(in.ImageJarPath, " \t\x00\r\n$\"'\\") {
 		return nil, errors.New("镜像内 JAR 路径必须是以 / 开头且以 .jar 结尾的规范绝对路径")
 	}
+	for _, ch := range in.ImageJarPath {
+		if unicode.IsControl(ch) || unicode.IsSpace(ch) {
+			return nil, errors.New("镜像内 JAR 路径不能包含空白或控制字符")
+		}
+	}
 	in.Network = strings.TrimSpace(in.Network)
 	if in.Network == "" {
 		in.Network = "bridge"
@@ -159,16 +174,21 @@ func normalizeCreateContainerRequest(in *createContainerRequest) ([]string, erro
 	if strings.ContainsAny(in.Healthcheck, "\x00\r\n") || len(in.Healthcheck) > 512 {
 		return nil, errors.New("健康检查命令不能包含换行且长度不超过 512 字符")
 	}
+	if in.Network == "host" {
+		in.Ports = nil
+	}
 	if len(in.Ports) > 30 {
 		return nil, errors.New("端口映射最多支持 30 项")
 	}
-	seenHostPort := map[string]bool{}
 	seenContainerPort := map[string]bool{}
 	for i := range in.Ports {
 		p := &in.Ports[i]
 		p.HostIP = strings.TrimSpace(p.HostIP)
-		if !createHostIPPattern.MatchString(p.HostIP) {
+		if p.HostIP != "" && net.ParseIP(p.HostIP) == nil {
 			return nil, errors.New("端口映射绑定 IP 格式无效")
+		}
+		if p.HostIP != "" {
+			p.HostIP = net.ParseIP(p.HostIP).String()
 		}
 		p.Protocol = strings.ToLower(strings.TrimSpace(p.Protocol))
 		if p.Protocol == "" {
@@ -181,15 +201,15 @@ func normalizeCreateContainerRequest(in *createContainerRequest) ([]string, erro
 			return nil, errors.New("端口号必须在 1 至 65535 之间")
 		}
 		if in.Network != "host" {
-			hk := p.HostIP + ":" + strconv.Itoa(p.HostPort) + "/" + p.Protocol
 			ck := strconv.Itoa(p.ContainerPort) + "/" + p.Protocol
-			if seenHostPort[hk] {
-				return nil, errors.New("存在重复的宿主机端口映射")
+			for _, old := range in.Ports[:i] {
+				if old.HostPort == p.HostPort && old.Protocol == p.Protocol && (old.HostIP == p.HostIP || old.HostIP == "" || p.HostIP == "" || old.HostIP == "::" || p.HostIP == "::" || old.HostIP == "0.0.0.0" && net.ParseIP(p.HostIP).To4() != nil || p.HostIP == "0.0.0.0" && net.ParseIP(old.HostIP).To4() != nil) {
+					return nil, errors.New("存在重复或通配地址冲突的宿主机端口映射")
+				}
 			}
 			if seenContainerPort[ck] {
 				return nil, errors.New("存在重复的容器端口映射")
 			}
-			seenHostPort[hk] = true
 			seenContainerPort[ck] = true
 		}
 	}
@@ -304,6 +324,10 @@ func (a *App) createContainerHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "服务器处于只读模式，不能新增容器")
 		return
 	}
+	if a.localToken != "" && strings.TrimSpace(s.Secret) == "" {
+		writeLocalCredentialsErrorIfNeeded(w, LocalCredentialsRequiredError{ServerID: s.ID})
+		return
+	}
 	var in createContainerRequest
 	if !decode(w, r, &in) {
 		return
@@ -321,7 +345,6 @@ func (a *App) createContainerHTTP(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	cachedDiscovery := a.store.state.Discoveries[s.ID]
 	a.store.mu.Unlock()
 	if artifact.ID == "" || artifact.Kind != "jar" {
 		if isCloudMode() && artifact.ID == "" {
@@ -354,12 +377,12 @@ func (a *App) createContainerHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, err.Error())
 		return
 	}
-	go a.runCreateContainerTask(s, t, u, artifact, in, jvmArgs, cachedDiscovery)
+	go a.runCreateContainerTask(s, t, u, artifact, in, jvmArgs)
 	writeJSON(w, 202, t)
 }
 
-func (a *App) runCreateContainerTask(s Server, t Task, u User, artifact Artifact, in createContainerRequest, jvmArgs []string, discovery Discovery) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+func (a *App) runCreateContainerTask(s Server, t Task, u User, artifact Artifact, in createContainerRequest, jvmArgs []string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
 	defer cancel()
 	if err := a.updateTask(t.ID, func(x *Task) { x.Status = "running" }); err != nil {
 		a.taskUpdateFailed(t.ID, err)
@@ -381,12 +404,15 @@ func (a *App) runCreateContainerTask(s Server, t Task, u User, artifact Artifact
 	}
 	defer client.Close()
 
-	// 若尚未做过发现或缺少备份/暂存目录候选，即时补做一次只读发现以获取可用暂存根及网站白名单。
-	if s.BackupDir == "" && len(discovery.Backups) == 0 {
-		if fresh, dErr := a.discover(ctx, s); dErr == nil {
-			discovery = fresh
-			_ = a.store.saveDiscovery(s, fresh)
-		}
+	// 创建前重新发现网站及暂存候选；发现失败必须停止，不能用空白或过期网站范围执行写入。
+	discovery, err := a.discover(ctx, s)
+	if err != nil {
+		a.finish(t.ID, "failed", "创建前资源发现失败，未执行远端写入")
+		return
+	}
+	if err = a.store.saveDiscovery(s, discovery); err != nil {
+		a.finish(t.ID, "failed", "发现期间服务器配置已变化，未执行远端写入")
+		return
 	}
 	stageRoot := s.BackupDir
 	if stageRoot == "" && len(discovery.Backups) > 0 {
@@ -398,35 +424,13 @@ func (a *App) runCreateContainerTask(s Server, t Task, u User, artifact Artifact
 	}
 	sitePaths := []string{}
 	for _, site := range discovery.Sites {
-		if site.Valid && site.RealPath != "" {
+		if site.RealPath != "" {
 			sitePaths = append(sitePaths, site.RealPath)
 		}
 	}
 	// 使用 create-<taskId> 子目录避免混入发布备份列表，任务结束时由远端脚本自动清理。
-	prepCode := `import os, sys, json, re, shutil
-p = json.load(sys.stdin)
-root = p['stageRoot']
-if not os.path.isabs(root) or os.path.realpath(root) != root or root in ['/', '/tmp', '/var/tmp'] or root.startswith(('/tmp/', '/var/tmp/', '/proc/', '/sys/', '/dev/')):
-    raise RuntimeError('暂存根目录不安全或包含软链接')
-for target in p.get('sitePaths', []):
-    if root == target or root.startswith(target.rstrip('/') + '/'):
-        raise RuntimeError('暂存根目录不能位于网站目录内')
-if not re.fullmatch('[a-f0-9]{32}', p['serverId']) or not re.fullmatch('[a-f0-9]{32}', p['taskId']):
-    raise RuntimeError('编号无效')
-parent = root
-while not os.path.exists(parent):
-    parent = os.path.dirname(parent)
-if shutil.disk_usage(parent).free < p['required']:
-    raise RuntimeError('暂存目录剩余空间不足')
-os.makedirs(root, mode=0o700, exist_ok=True)
-ns = os.path.join(root, p['serverId'])
-os.makedirs(ns, mode=0o700, exist_ok=True)
-if os.path.islink(ns):
-    raise RuntimeError('暂存命名空间不能是软链接')
-stage = os.path.join(ns, 'create-' + p['taskId'])
-os.mkdir(stage, 0o700)
-print(stage)`
-	stageText, err := transport.Run(ctx, client, pythonInline(prepCode), payload(map[string]any{
+	stageText, err := transport.Run(ctx, client, remoteCommand("container_create.py"), payload(map[string]any{
+		"action":    "prepare",
 		"stageRoot": stageRoot,
 		"serverId":  s.ID,
 		"taskId":    t.ID,
@@ -434,14 +438,30 @@ print(stage)`
 		"required":  artifact.Size + (64 << 20),
 	}), nil)
 	if err != nil {
-		a.finish(t.ID, "failed", "无法创建远端上传暂存目录，未修改目标服务器")
+		a.finish(t.ID, "interrupted", "无法确认远端暂存目录创建结果，请核对本次暂存资源")
 		return
 	}
-	stageDir := strings.TrimSpace(stageText)
-	if !strings.HasPrefix(stageDir, strings.TrimRight(stageRoot, "/")+"/") || !strings.HasSuffix(stageDir, "/create-"+t.ID) {
-		a.finish(t.ID, "failed", "远端暂存目录结果异常，已中止创建")
+	var stage struct {
+		Directory string `json:"directory"`
+		Device    uint64 `json:"device"`
+		Inode     uint64 `json:"inode"`
+	}
+	if json.Unmarshal([]byte(stageText), &stage) != nil || stage.Directory != path.Join(stageRoot, s.ID, "create-"+t.ID) || stage.Inode == 0 {
+		a.finish(t.ID, "interrupted", "远端暂存目录结果异常，已中止创建，请核对暂存资源")
 		return
 	}
+	stageDir := stage.Directory
+	defer func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cleanupCancel()
+		if _, cleanupErr := transport.Run(cleanupCtx, client, remoteCommand("container_create.py"), payload(map[string]any{
+			"action": "cleanup", "stageRoot": stageRoot, "stageDir": stageDir,
+			"stageDevice": stage.Device, "stageInode": stage.Inode,
+			"serverId": s.ID, "taskId": t.ID, "sitePaths": sitePaths,
+		}), nil); cleanupErr != nil {
+			a.event(t.ID, "远端暂存目录未能确认清理，请核对本次 create-"+t.ID+" 目录")
+		}
+	}()
 	started, sampled := time.Now(), time.Now()
 	var sampledBytes int64
 	a.transferProgress(t.ID, TransferProgress{Total: artifact.Size, Started: started, Updated: started})
@@ -454,8 +474,16 @@ print(stage)`
 		a.transferProgress(t.ID, TransferProgress{Sent: sent, Total: artifact.Size, BytesPerSecond: transferSpeed(sent-sampledBytes, elapsed), Started: started, Updated: now, Complete: complete})
 		sampled, sampledBytes = now, sent
 	}); err != nil {
-		_, _ = transport.Run(ctx, client, pythonInline("import os,shutil,sys,json; d=json.load(sys.stdin)['d']; os.path.isabs(d) and os.path.basename(d).startswith('create-') and not os.path.islink(d) and shutil.rmtree(d, ignore_errors=True)"), payload(map[string]string{"d": stageDir}), nil)
-		a.finish(t.ID, "failed", "JAR 安装包传输失败，未开始创建容器")
+		a.finish(t.ID, "interrupted", "JAR 安装包传输失败，未开始创建容器；请核对远端暂存目录")
+		return
+	}
+	// 大文件传输期间账号授权、维护状态与服务器配置可能变化，开始构建前再次复核。
+	latest, err = a.store.server(s.ID)
+	a.store.mu.Lock()
+	maintenanceErr := a.releaseMaintenanceLocked(s.ID)
+	a.store.mu.Unlock()
+	if err != nil || latest.ReadOnly || !reflect.DeepEqual(latest, s) || maintenanceErr != nil || !a.userCanServer(ctx, u.ID, "container.release", s.ID) {
+		a.finish(t.ID, "interrupted", "传输期间授权、维护状态或服务器配置已变化，未开始创建；请核对远端暂存目录")
 		return
 	}
 	a.event(t.ID, "JAR 安装包已上传至远端暂存目录，开始校验、构建镜像并启动容器")
@@ -464,6 +492,9 @@ print(stage)`
 		"taskId":        t.ID,
 		"serverId":      s.ID,
 		"stageDir":      stageDir,
+		"stageRoot":     stageRoot,
+		"stageDevice":   stage.Device,
+		"stageInode":    stage.Inode,
 		"sha256":        artifact.SHA256,
 		"size":          artifact.Size,
 		"name":          in.Name,

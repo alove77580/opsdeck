@@ -114,7 +114,15 @@ async function loadNetworks() {
 }
 
 watch(() => props.open, (opened) => {
+  networkRequestSeq++
+  networksLoading.value = false
   if (!opened) return
+  networks.value = [
+    { name: 'bridge', driver: 'bridge', scope: 'local' },
+    { name: 'host', driver: 'host', scope: 'local' },
+    { name: 'none', driver: 'null', scope: 'local' },
+  ]
+  networksError.value = ''
   error.value = ''
   deployDirEdited.value = false
   Object.assign(form, {
@@ -133,6 +141,11 @@ watch(() => props.open, (opened) => {
     env: [],
   })
   void loadNetworks()
+})
+
+watch(() => props.server?.id, () => {
+  networkRequestSeq++
+  if (props.open) emit('close')
 })
 
 function onUploaded(artifact: Artifact) {
@@ -186,7 +199,7 @@ function validateAndBuildPayload() {
   if (network.startsWith('container:') || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(network)) {
     throw new Error('请选择有效的 Docker 网络')
   }
-  const ports = form.ports
+  const ports = (network === 'host' ? [] : form.ports)
     .filter(row => row.hostPort.trim() || row.containerPort.trim())
     .map(row => {
       const hostPort = Number(row.hostPort)

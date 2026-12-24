@@ -1,6 +1,6 @@
 # 作者：Lethe；创建日期：2026-12-24。
 # 独立创建可被 OpsDeck 发现与后续「发布 JAR」管理的容器，不操作任何已有容器或服务。
-import hashlib, json, os, posixpath, re, shlex, shutil, subprocess, sys
+import collections, fcntl, hashlib, json, os, posixpath, re, shlex, shutil, stat, subprocess, sys, threading, time
 from pathlib import Path
 
 
@@ -17,15 +17,126 @@ def emit(message):
 
 
 def command(args, log=False):
-    r = subprocess.run(args, capture_output=True, text=True, timeout=600)
-    if log:
-        for line in (r.stdout + r.stderr).splitlines()[-40:]:
-            emit(line[:1000])
-    if r.returncode:
-        detail = (r.stderr or r.stdout or '').strip().splitlines()
-        hint = detail[-1][:300] if detail else '未返回具体错误'
-        raise RuntimeError('远端命令失败：' + args[0] + '（' + hint + '）')
-    return r.stdout
+    if not log:
+        r = subprocess.run(args, capture_output=True, text=True, timeout=1800)
+        if r.returncode:
+            raise RuntimeError('远端命令失败：' + args[0] + '，未回显可能含敏感配置的底层错误')
+        return r.stdout
+    # 持续排空构建输出，内存仅保留有限尾部；静默构建也定时报告，避免界面长时间无进展。
+    tail = collections.deque(maxlen=40)
+    with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+        def drain():
+            while True:
+                chunk = proc.stdout.readline(4096)
+                if not chunk:
+                    break
+                tail.append(chunk.decode('utf-8', errors='replace').rstrip()[:1000])
+        reader = threading.Thread(target=drain, daemon=True)
+        reader.start()
+        deadline = time.monotonic() + 1800
+        try:
+            while proc.poll() is None:
+                if time.monotonic() >= deadline:
+                    raise RuntimeError('镜像构建或拉取超过 30 分钟，已停止本次命令')
+                try:
+                    proc.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    emit('镜像构建或拉取仍在进行，请稍候')
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+            reader.join()
+        if proc.returncode:
+            raise RuntimeError('远端命令失败：' + args[0] + '，未回显可能含敏感配置的构建输出')
+    return ''
+
+
+class CreatePaths:
+    # 所有文件写入及失败回收都锚定已打开的父目录，逐级禁止跟随软链接。
+    def __init__(self):
+        self.handles, self.files, self.directories, self.bindings = [], [], [], []
+
+    def directory(self, value, create=False, mode=0o755):
+        if not value.startswith('/') or os.path.normpath(value) != value:
+            raise RuntimeError('目录不是规范绝对路径')
+        fd = os.open('/', os.O_RDONLY | os.O_DIRECTORY)
+        self.handles.append(fd)
+        for part in value.strip('/').split('/') if value != '/' else []:
+            try:
+                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            except FileNotFoundError:
+                if not create:
+                    raise
+                # 不接受并发创建成功的目录，避免把他人目录记为本次创建。
+                os.mkdir(part, mode, dir_fd=fd)
+                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                self.directories.append((fd, part, os.fstat(child)))
+            self.handles.append(child)
+            fd = child
+        self.bindings.append((value, fd))
+        return fd
+
+    def lock(self, fd, name):
+        handle = os.open(name, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+        self.handles.append(handle)
+        if not stat.S_ISREG(os.fstat(handle).st_mode):
+            raise RuntimeError('项目锁不是普通文件')
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError('该目录或 JAR 项目正在创建或发布，请稍后重试') from None
+
+    def verify(self):
+        for value, fd in self.bindings:
+            expected = os.fstat(fd)
+            current = os.stat(value, follow_symlinks=False)
+            if os.path.realpath(value) != value or (current.st_dev, current.st_ino) != (expected.st_dev, expected.st_ino):
+                raise RuntimeError('目录在执行期间被替换，已停止操作：' + value)
+        for fd, name, expected in self.files:
+            current = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if (current.st_dev, current.st_ino) != (expected.st_dev, expected.st_ino):
+                raise RuntimeError('本次文件在执行期间被替换，已停止操作')
+
+    def write(self, fd, name, mode, copy_from=None, data=None):
+        handle = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode, dir_fd=fd)
+        self.files.append((fd, name, os.fstat(handle)))
+        with os.fdopen(handle, 'wb') as dst:
+            if copy_from is not None:
+                with open(os.dup(copy_from) if isinstance(copy_from, int) else copy_from, 'rb') as src:
+                    src.seek(0)
+                    shutil.copyfileobj(src, dst)
+            else:
+                dst.write(data)
+            dst.flush()
+            os.fsync(dst.fileno())
+
+    def rollback(self):
+        clean = True
+        for fd, name, expected in reversed(self.files):
+            try:
+                current = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if (current.st_dev, current.st_ino) != (expected.st_dev, expected.st_ino):
+                    clean = False
+                    continue
+                os.unlink(name, dir_fd=fd)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                clean = False
+        for fd, name, expected in reversed(self.directories):
+            try:
+                current = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if (current.st_dev, current.st_ino) == (expected.st_dev, expected.st_ino):
+                    os.rmdir(name, dir_fd=fd)
+            except OSError:
+                # 目录内若已有应用数据或项目锁则保留，绝不递归删除。
+                pass
+        return clean
+
+    def close(self):
+        for fd in reversed(self.handles):
+            os.close(fd)
 
 
 def check_safe_host_dir(value, label, check_exists=False):
@@ -59,21 +170,10 @@ def check_site_overlap(target, site_paths):
             raise RuntimeError('部署目录不能与已有网站目录重叠：' + clean)
 
 
-def write_new_file(path, mode, copy_from=None, data=None):
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0), mode)
-    with os.fdopen(fd, 'wb') as dst:
-        if copy_from is not None:
-            with open(copy_from, 'rb') as src:
-                shutil.copyfileobj(src, dst)
-        elif data is not None:
-            dst.write(data)
-        dst.flush()
-        os.fsync(dst.fileno())
-
-
 def verify_sha256(path, expected):
     digest = hashlib.sha256()
-    with open(path, 'rb') as stream:
+    with open(os.dup(path) if isinstance(path, int) else path, 'rb') as stream:
+        stream.seek(0)
         for chunk in iter(lambda: stream.read(1024 * 1024), b''):
             digest.update(chunk)
     if digest.hexdigest() != expected:
@@ -119,7 +219,7 @@ def build_dockerfile(base_image, image_jar, jvm_args, ports):
 
 
 def build_repo_name(name):
-    normalized = re.sub(r'[^a-z0-9._-]+', '-', name.lower()).strip('._-')
+    normalized = re.sub(r'[^a-z0-9]+', '-', name.lower()).strip('-')
     if not normalized:
         normalized = 'jar-app'
     repo = 'local/' + normalized
@@ -157,9 +257,49 @@ def build_port_config(ports, network):
     return exposed, bindings
 
 
-def cleanup_stage(stage_dir):
-    if stage_dir and os.path.isdir(stage_dir) and not os.path.islink(stage_dir):
-        shutil.rmtree(stage_dir, ignore_errors=True)
+def stage_location(p):
+    if not TASK_ID_RE.fullmatch(p['taskId']) or not TASK_ID_RE.fullmatch(p['serverId']):
+        raise RuntimeError('任务或服务器编号无效')
+    root = p['stageRoot']
+    check_safe_host_dir(root, '暂存根目录')
+    check_site_overlap(root, p.get('sitePaths'))
+    return os.path.join(root, p['serverId'], 'create-' + p['taskId'])
+
+
+def prepare_create_stage(p):
+    stage = stage_location(p)
+    paths = CreatePaths()
+    try:
+        ancestor = p['stageRoot']
+        while not os.path.exists(ancestor):
+            ancestor = os.path.dirname(ancestor)
+        if shutil.disk_usage(ancestor).free < p['required']:
+            raise RuntimeError('暂存目录剩余空间不足')
+        parent = paths.directory(os.path.dirname(stage), create=True, mode=0o700)
+        os.mkdir(os.path.basename(stage), 0o700, dir_fd=parent)
+        identity = os.stat(os.path.basename(stage), dir_fd=parent, follow_symlinks=False)
+        print(json.dumps({'directory': stage, 'device': identity.st_dev, 'inode': identity.st_ino}), flush=True)
+    finally:
+        paths.close()
+
+
+def cleanup_stage(p, expected=None):
+    stage = stage_location(p)
+    if p.get('stageDir') != stage:
+        raise RuntimeError('暂存目录归属不一致')
+    paths = CreatePaths()
+    try:
+        parent = paths.directory(os.path.dirname(stage))
+        current = os.stat(os.path.basename(stage), dir_fd=parent, follow_symlinks=False)
+        if not stat.S_ISDIR(current.st_mode) or (current.st_dev, current.st_ino) != (p['stageDevice'], p['stageInode']) or expected and (current.st_dev, current.st_ino) != (expected.st_dev, expected.st_ino):
+            raise RuntimeError('暂存目录已被替换，保留供核对')
+        if not shutil.rmtree.avoids_symlink_attacks:
+            raise RuntimeError('当前系统不支持安全目录删除')
+        shutil.rmtree(os.path.basename(stage), dir_fd=parent)
+    except FileNotFoundError:
+        pass
+    finally:
+        paths.close()
 
 
 def run_create(p):
@@ -182,10 +322,12 @@ def run_create(p):
 
     created_container_id = ''
     created_image_tag = ''
-    created_files = []
-    created_deploy_dir = False
-    created_mount_dirs = []
+    created_image_id = ''
+    stage_identity = None
+    paths = CreatePaths()
     cleanup_failed = False
+    create_attempted = False
+    result_status = 'failed'
 
     try:
         if not TASK_ID_RE.fullmatch(task_id) or not TASK_ID_RE.fullmatch(server_id):
@@ -196,6 +338,8 @@ def run_create(p):
             raise RuntimeError('基础镜像无效或命中保留前缀')
         if not image_jar.startswith('/') or not image_jar.endswith('.jar') or posixpath.normpath(image_jar) != image_jar or any(ch in image_jar for ch in ' \t\x00\r\n$"\\\''):
             raise RuntimeError('镜像内 JAR 路径无效')
+        if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in image_jar):
+            raise RuntimeError('镜像内 JAR 路径不能包含空白或控制字符')
         if restart_policy not in ('unless-stopped', 'always', 'on-failure', 'no'):
             raise RuntimeError('重启策略无效')
         if any(ch in healthcheck for ch in '\x00\r\n'):
@@ -206,15 +350,22 @@ def run_create(p):
             if not ENV_KEY_RE.fullmatch(key) or any(ch in val for ch in '\x00\r\n'):
                 raise RuntimeError('环境变量名称或取值无效：' + key)
         for arg in jvm_args:
-            if not isinstance(arg, str) or not arg or any(ch in arg for ch in '\x00\r\n$`|&;<>'):
+            if not isinstance(arg, str) or not arg or arg == '-jar' or any(ch in arg for ch in '\x00\r\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029$`|&;<>'):
                 raise RuntimeError('JVM 参数包含不安全字符')
 
-        if not os.path.isabs(stage_dir) or not os.path.isdir(stage_dir) or os.path.realpath(stage_dir) != stage_dir:
+        if stage_dir != stage_location(p) or not os.path.isdir(stage_dir) or os.path.realpath(stage_dir) != stage_dir:
             raise RuntimeError('暂存目录无效或包含软链接')
+        stage_fd = paths.directory(stage_dir)
+        stage_identity = os.fstat(stage_fd)
+        if (stage_identity.st_dev, stage_identity.st_ino) != (p['stageDevice'], p['stageInode']):
+            stage_identity = None
+            raise RuntimeError('上传暂存目录已被替换，保留现场供核对')
         artifact = os.path.join(stage_dir, 'artifact')
-        if not os.path.isfile(artifact) or os.path.islink(artifact):
+        artifact_fd = os.open('artifact', os.O_RDONLY | os.O_NOFOLLOW, dir_fd=stage_fd)
+        paths.handles.append(artifact_fd)
+        if not stat.S_ISREG(os.fstat(artifact_fd).st_mode) or os.fstat(artifact_fd).st_size != p['size']:
             raise RuntimeError('未找到已上传的 JAR 安装包')
-        verify_sha256(artifact, p['sha256'])
+        verify_sha256(artifact_fd, p['sha256'])
         emit('参数与安装包 SHA-256 校验通过')
 
         endpoint = os.environ.get('DOCKER_HOST') or json.loads(command(['docker', 'context', 'inspect', '--format', '{{json .Endpoints.docker.Host}}']))
@@ -225,6 +376,8 @@ def run_create(p):
         check_network(network)
         check_safe_host_dir(deploy_dir, '部署目录')
         check_site_overlap(deploy_dir, site_paths)
+        if paths_overlap(deploy_dir, p['stageRoot']):
+            raise RuntimeError('部署目录不能与暂存或备份根目录重叠')
 
         jar_path = os.path.join(deploy_dir, name + '.jar')
         dockerfile_path = os.path.join(deploy_dir, 'Dockerfile')
@@ -235,7 +388,11 @@ def run_create(p):
 
         # 校验挂载目录与部署目录、镜像内 JAR 不冲突
         for i, m in enumerate(mounts):
+            check_safe_host_dir(m['source'], '宿主挂载目录')
+            check_site_overlap(m['source'], site_paths)
             check_mapping_paths(m, jar_path, image_jar, stage_dir)
+            if paths_overlap(m['source'], p['stageRoot']):
+                raise RuntimeError('宿主挂载目录不能与暂存或备份根目录重叠')
             if paths_overlap(m['source'], deploy_dir):
                 raise RuntimeError('宿主挂载目录不能与部署目录重叠：' + m['source'])
             if any(paths_overlap(m['target'], old['target']) or paths_overlap(m['source'], old['source']) for old in mounts[:i]):
@@ -261,17 +418,15 @@ def run_create(p):
             raise RuntimeError('Docker 镜像存储空间不足')
 
         # 写入部署目录中的固定 JAR 与原始 Dockerfile
-        if not os.path.exists(deploy_dir):
-            os.makedirs(deploy_dir, mode=0o755, exist_ok=True)
-            created_deploy_dir = True
+        deploy_fd = paths.directory(deploy_dir, create=True)
+        paths.lock(deploy_fd, '.' + name + '.jar.autoship-deploy.lock')
+        paths.lock(deploy_fd, '.' + name + '.autoship-container.lock')
         if os.path.realpath(deploy_dir) != deploy_dir:
             raise RuntimeError('创建后的部署目录包含软链接')
 
-        write_new_file(jar_path, 0o644, copy_from=artifact)
-        created_files.append(jar_path)
+        paths.write(deploy_fd, os.path.basename(jar_path), 0o644, copy_from=artifact_fd)
         recipe_bytes = recipe.encode('utf-8')
-        write_new_file(dockerfile_path, 0o644, data=recipe_bytes)
-        created_files.append(dockerfile_path)
+        paths.write(deploy_fd, 'Dockerfile', 0o644, data=recipe_bytes)
 
         recipe_sha = hashlib.sha256(recipe_bytes).hexdigest()
         plan.update({
@@ -282,15 +437,19 @@ def run_create(p):
         })
         repo = build_repo_name(name)
         image_tag = repo + ':' + task_id
+        if command(['docker', 'image', 'ls', '-q', '--filter', 'reference=' + image_tag]).strip():
+            raise RuntimeError('本次镜像标签已存在，禁止覆盖已有镜像')
 
         build_dir = os.path.join(stage_dir, 'build')
-        os.mkdir(build_dir, 0o700)
-        Path(os.path.join(build_dir, 'Dockerfile')).write_text(plan['dockerfile'], encoding='utf-8')
-        command(['cp', '--', jar_path, os.path.join(build_dir, 'app.jar')])
-        os.chmod(os.path.join(build_dir, 'app.jar'), 0o644)
+        os.mkdir('build', 0o700, dir_fd=stage_fd)
+        build_fd = paths.directory(build_dir)
+        paths.write(build_fd, 'Dockerfile', 0o600, data=plan['dockerfile'].encode('utf-8'))
+        paths.write(build_fd, 'app.jar', 0o644, copy_from=artifact_fd)
 
         labels = image_build_labels(plan)
         labels.update({
+            'io.autoship.create_task': task_id,
+            'io.autoship.create_server': server_id,
             'io.autoship.deploy_mode': 'runtime',
             'io.autoship.jar_path': jar_path,
             'io.autoship.image_jar_path': image_jar,
@@ -300,8 +459,10 @@ def run_create(p):
         for key, value in labels.items():
             build_args.extend(['--label', key + '=' + value])
         emit('开始构建镜像：' + image_tag)
-        command(build_args + ['-t', image_tag, build_dir], True)
+        paths.verify()
         created_image_tag = image_tag
+        command(build_args + ['-t', image_tag, build_dir], True)
+        created_image_id = json.loads(command(['docker', 'image', 'inspect', image_tag]))[0]['Id']
         verified = verify_image_build(plan, image_tag, command)
         emit('镜像构建并校验通过，共 ' + str(verified['layerCount']) + ' 层，' + str(round(verified['size'] / 1024 / 1024, 2)) + ' MiB')
 
@@ -313,17 +474,17 @@ def run_create(p):
             target = item['target']
             read_only = bool(item.get('readOnly'))
             initialize = bool(item.get('initialize')) and not read_only
+            created_source = False
             if not os.path.isdir(source):
                 if not initialize:
                     raise RuntimeError('宿主挂载目录不存在，请先创建或勾选允许自动创建：' + source)
-                parent = os.path.dirname(source)
-                os.makedirs(parent, mode=0o755, exist_ok=True)
-                if os.path.realpath(parent) != parent:
-                    raise RuntimeError('宿主挂载父目录包含软链接：' + parent)
-                os.mkdir(source, 0o700)
-                created_mount_dirs.append(source)
+                paths.directory(source, create=True, mode=0o700)
+                created_source = True
+            else:
+                paths.directory(source)
             if not read_only:
-                probe_writable(probe_live, {'type': 'bind', 'source': source, 'target': target, 'readOnly': False}, target, command, repair=initialize)
+                # 现有目录的权限保持原样；自动授权仅用于本次独占创建的目录。
+                probe_writable(probe_live, {'type': 'bind', 'source': source, 'target': target, 'readOnly': False}, target, command, repair=created_source)
             mount_specs.append({'Type': 'bind', 'Source': source, 'Target': target, 'ReadOnly': read_only})
 
         # 构造 Docker Engine 创建容器载荷
@@ -344,10 +505,12 @@ def run_create(p):
 
         env_list = [f"{item['key']}={item['value']}" for item in env_items]
         payload_body = {
-            'Image': image_tag,
+            'Image': verified['imageID'],
             'Labels': labels,
             'HostConfig': host_config,
         }
+        if network not in ('host', 'none'):
+            payload_body['NetworkingConfig'] = {'EndpointsConfig': {network: {}}}
         if env_list:
             payload_body['Env'] = env_list
         if exposed_ports:
@@ -362,6 +525,8 @@ def run_create(p):
             }
 
         emit('开始创建并启动容器：' + name)
+        paths.verify()
+        create_attempted = True
         created = engine_request('/containers/create?name=' + urllib.parse.quote(name, safe=''), payload_body, command)
         created_container_id = created['Id']
         command(['docker', 'start', created_container_id])
@@ -374,13 +539,18 @@ def run_create(p):
         else:
             emit('未配置 Docker 健康检查：容器已持续稳定运行，业务未验证')
         emit('容器创建成功：' + name + '（' + created_container_id[:12] + '）；JAR 路径：' + jar_path + '；后续可直接使用「发布 JAR」更新')
-        print(json.dumps({'status': 'succeeded'}), flush=True)
+        result_status = 'succeeded'
     except Exception as error:
         emit('创建容器失败：' + str(error))
         # 仅清理本次明确创建的资源，不碰触任何原有容器、镜像标签、数据卷或用户文件。
+        if create_attempted and not created_container_id:
+            cleanup_failed = True
+            emit('未收到创建容器编号，远端可能已创建；保留镜像、JAR 与目录供核对')
         if created_container_id:
             try:
                 live = inspect_runtime_optional(created_container_id, command)
+                if live is not None and (live['Id'] != created_container_id or live.get('Name', '').lstrip('/') != name):
+                    raise RuntimeError('本次容器的编号或名称已变化')
                 if live is not None and live['Id'] == created_container_id and live.get('Name', '').lstrip('/') == name:
                     if live.get('State', {}).get('Running'):
                         command(['docker', 'stop', '--timeout', '15', created_container_id])
@@ -389,31 +559,36 @@ def run_create(p):
             except Exception as clean_err:
                 cleanup_failed = True
                 emit('失败容器未能自动清理，请人工核对：' + created_container_id[:12] + '（' + str(clean_err) + '）')
-        if created_image_tag:
+        if created_image_tag and not cleanup_failed:
             try:
-                command(['docker', 'image', 'rm', '--', created_image_tag])
-            except Exception:
-                emit('本次构建的临时镜像标签未能自动清理：' + created_image_tag)
-        for path in reversed(created_files):
-            try:
-                if os.path.lexists(path) and not os.path.islink(path):
-                    os.unlink(path)
+                if command(['docker', 'image', 'ls', '-q', '--filter', 'reference=' + created_image_tag]).strip():
+                    current = json.loads(command(['docker', 'image', 'inspect', created_image_tag]))[0]
+                    owned_labels = (current.get('Config') or {}).get('Labels') or {}
+                    if owned_labels.get('io.autoship.create_task') != task_id or owned_labels.get('io.autoship.create_server') != server_id or created_image_id and current['Id'] != created_image_id:
+                        raise RuntimeError('镜像标签归属已变化')
+                    command(['docker', 'image', 'rm', '--', created_image_tag])
             except Exception:
                 cleanup_failed = True
-        if created_deploy_dir and os.path.isdir(deploy_dir) and not os.path.islink(deploy_dir):
-            try:
-                os.rmdir(deploy_dir)
-            except OSError:
-                pass
-        for path in reversed(created_mount_dirs):
-            try:
-                if os.path.isdir(path) and not os.path.islink(path):
-                    os.rmdir(path)
-            except OSError:
-                pass
-        print(json.dumps({'status': 'interrupted' if cleanup_failed else 'failed'}), flush=True)
+                emit('本次构建的临时镜像标签未能自动清理：' + created_image_tag)
+        if not cleanup_failed and not paths.rollback():
+            cleanup_failed = True
+        result_status = 'interrupted' if cleanup_failed else 'failed'
     finally:
-        cleanup_stage(stage_dir)
+        paths.close()
+        if stage_identity is not None:
+            try:
+                cleanup_stage(p, stage_identity)
+            except Exception:
+                emit('暂存目录未能安全清理，已保留供核对')
+                result_status = 'interrupted'
+    print(json.dumps({'status': result_status}), flush=True)
 
 
-run_create(json.load(sys.stdin))
+if __name__ == '__main__':
+    params = json.load(sys.stdin)
+    if params.get('action') == 'prepare':
+        prepare_create_stage(params)
+    elif params.get('action') == 'cleanup':
+        cleanup_stage(params)
+    else:
+        run_create(params)
