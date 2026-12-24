@@ -59,6 +59,7 @@ export function productionOperation(url: string, init: RequestInit = {}): Produc
   let target = ''
   let alwaysConfirm = false
   if (action === 'jar-batch-release') { title = '批量发布 JAR'; target = Array.isArray(body.items) ? body.items.map((item: { target?: string }) => item.target || '').join('、') : '' }
+  else if (action === 'containers') { title = '新增 JAR 容器'; target = `${String(body.name || '')} · 镜像 ${String(body.baseImage || '')}`; alwaysConfirm = true }
   else if (action === 'container-control') { const labels: Record<string, string> = { start: '启动容器', restart: '重启容器', stop: '停止容器' }; title = labels[String(body.action || '')] || ''; target = String(body.container || ''); alwaysConfirm = true }
   else if (action === 'container-build-repair') { title = '修复容器构建资料'; target = String(body.container || '') + ' · 备份并恢复配方，不重启容器'; alwaysConfirm = true }
   else if (action === 'docker-cleanup') { title = '清理 Docker 资源'; target = `永久删除 ${Array.isArray(body.items) ? body.items.length : 0} 项选中资源，请核对清理预览；数据卷中的文件无法恢复`; alwaysConfirm = true }

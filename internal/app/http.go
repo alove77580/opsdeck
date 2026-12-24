@@ -394,6 +394,8 @@ func (a *App) newHandler() http.Handler {
 	rt("POST /api/servers/{id}/discover", "server.view", a.discoverHTTP)
 	rt("GET /api/servers/{id}/discovery", "server.view", a.cachedDiscoveryHTTP)
 	rt("GET /api/servers/{id}/container-stats", "container.view", a.containerStatsHTTP)
+	rt("GET /api/servers/{id}/container-networks", "container.view", a.containerNetworksHTTP)
+	rt("POST /api/servers/{id}/containers", "container.release", a.createContainerHTTP)
 	rt("POST /api/servers/{id}/container-control", "container.control", a.containerControlHTTP)
 	rt("POST /api/servers/{id}/container-build-repair", "container.release", a.repairContainerBuildHTTP)
 	rt("GET /api/servers/{id}/docker-cleanup", "container.view", a.dockerCleanupPreviewHTTP)

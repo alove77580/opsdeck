@@ -15,6 +15,7 @@ const props = defineProps<{
   discovering: boolean
   busy: boolean
   canWrite: boolean
+  canCreate?: boolean
   canRepair?: boolean
   readOnly: boolean
   stale: boolean
@@ -22,6 +23,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   discover: []
+  create: []
   logs: [container: Container]
   release: [container: Container]
   control: [container: Container, action: 'start' | 'restart' | 'stop']
@@ -101,6 +103,7 @@ const imagePagination = usePagination(images, () => JSON.stringify([props.server
   <div class="section-heading">
     <div><h2>{{ mode === 'images' ? '本地镜像' : '容器' }}</h2></div>
     <div class="container-toolbar">
+      <button v-if="mode !== 'images' && canCreate" type="button" class="primary create-container-btn" :disabled="readOnly || busy || discovering || taskActive" @click="emit('create')"><Icon name="plus" :size="15" />新增</button>
       <label v-if="mode !== 'images'" class="ui-switch-label"><input v-model="deployableOnly" type="checkbox" role="switch" class="ui-switch ui-switch-sm" /><span>仅查看可发布容器</span></label>
       <input v-model="query" class="search" placeholder="搜索容器或镜像" aria-label="搜索容器或镜像" />
       <div class="container-view-switch" role="group" aria-label="展示方式">
@@ -145,6 +148,7 @@ const imagePagination = usePagination(images, () => JSON.stringify([props.server
 /* 2026-11-04 按重设计方案统一样式：视图切换与容器操作改为紧凑控件，颜色改用令牌。 */
 .image-pagination { padding-left:16px; padding-right:16px }
 .container-toolbar { display:flex; align-items:center; gap:12px; flex-wrap:wrap; justify-content:flex-end }
+.create-container-btn { display:inline-flex; align-items:center; gap:5px; white-space:nowrap }
 .container-toolbar .checkbox { white-space:nowrap; display:flex; align-items:center; gap:6px; font-size:12px; color:var(--text-2) }
 .container-view-switch { display:flex; padding:2px; gap:2px; border:1px solid var(--border-strong); border-radius:var(--radius); background:var(--surface) }
 .container-view-switch button { display:flex; align-items:center; justify-content:center; width:26px; height:26px; padding:0; border:0; border-radius:3px; background:transparent; color:var(--text-3); cursor:pointer }

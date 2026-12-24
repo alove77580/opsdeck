@@ -56,7 +56,7 @@ func remoteCommand(script string) string {
 	if err != nil {
 		panic(err)
 	}
-	if script == "discover.py" || script == "release.py" || script == "rollback.py" || script == "repair_build.py" {
+	if script == "discover.py" || script == "release.py" || script == "rollback.py" || script == "repair_build.py" || script == "container_create.py" {
 		helper, err := scripts.ReadFile("remote/container_runtime.py")
 		if err != nil {
 			panic(err)
