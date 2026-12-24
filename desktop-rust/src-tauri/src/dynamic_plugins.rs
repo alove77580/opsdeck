@@ -36,6 +36,13 @@ struct Installed {
 struct Registry {
     installed: BTreeMap<String, Installed>,
 }
+#[derive(Clone, Serialize)]
+struct ActiveOperation {
+    id: String,
+    phase: String,
+    downloaded: usize,
+    total: usize,
+}
 struct RuntimeState {
     registry: Registry,
     catalog: Option<Catalog>,
@@ -45,13 +52,19 @@ struct RuntimeState {
     channel: String,
     generation: u64,
     cards: BTreeMap<String, Value>,
+    active_op: Option<ActiveOperation>,
 }
 #[derive(Clone)]
 pub struct DynamicPlugins {
     app: tauri::AppHandle,
     root: PathBuf,
     state: Arc<Mutex<RuntimeState>>,
+    // 市场变更锁：仅保护安装/卸载/启停/后台开关/切换通道，避免与插件运行时存储 IO 互相抢锁。
     operation: Arc<Mutex<()>>,
+    // 运行时数据 IO 锁：保护存储、凭据、代理与网络白名单读写（锁序固定为 operation -> io_lock -> state）。
+    io_lock: Arc<Mutex<()>>,
+    // 目录刷新锁：串行化 catalog 拉取，避免并发刷新覆盖或触发连接切换报错。
+    refresh_lock: Arc<Mutex<()>>,
     client: reqwest::Client,
 }
 pub fn init(app: &tauri::AppHandle, data: PathBuf) {
@@ -77,8 +90,11 @@ pub fn init(app: &tauri::AppHandle, data: PathBuf) {
             channel,
             generation: 0,
             cards: BTreeMap::new(),
+            active_op: None,
         })),
         operation: Arc::new(Mutex::new(())),
+        io_lock: Arc::new(Mutex::new(())),
+        refresh_lock: Arc::new(Mutex::new(())),
         client: crate::distribution::client(),
     };
     app.manage(runtime.clone());
@@ -97,8 +113,8 @@ pub fn init(app: &tauri::AppHandle, data: PathBuf) {
                     .map(|(id, _)| id.clone())
                     .collect::<Vec<_>>()
             };
+            // 后台常驻保活不占用市场 operation 锁，避免每隔 10 秒让插件市场界面误报 busy。
             for id in ids {
-                let _op = runtime.operation.lock().await;
                 let _ = runtime.open(&id, "__background").await;
             }
         }
@@ -231,29 +247,15 @@ async fn download_bytes(
     url: &str,
     limit: usize,
 ) -> Result<Vec<u8>, String> {
-    let response = client
-        .get(url)
-        .send()
+    crate::distribution::read_with_timeout(client, url, limit, Duration::from_secs(10))
         .await
-        .map_err(|_| "插件市场连接失败")?;
-    if response.status() == reqwest::StatusCode::NOT_FOUND {
-        return Err("NOT_FOUND".into());
-    }
-    if !response.status().is_success()
-        || response.content_length().is_some_and(|n| n > limit as u64)
-    {
-        return Err("插件下载失败或文件过大".into());
-    }
-    let mut stream = response.bytes_stream();
-    let mut raw = Vec::new();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|_| "插件下载中断")?;
-        if raw.len() + chunk.len() > limit {
-            return Err("插件下载超过限制".into());
-        }
-        raw.extend_from_slice(&chunk);
-    }
-    Ok(raw)
+        .map_err(|e| {
+            if e == "NOT_FOUND" {
+                e
+            } else {
+                "插件市场连接失败".into()
+            }
+        })
 }
 
 async fn fetch_catalog(
@@ -323,13 +325,27 @@ impl DynamicPlugins {
             let install_dir = inst.map(|_| self.root.join(&id).to_string_lossy().into_owned());
             items.push(json!({"id":id,"manifest":r.manifest,"installedManifest":inst.map(|p| &p.release.manifest),"installedVersion":inst.map(|p| &p.release.manifest.version),"installDir":install_dir,"installed":inst.is_some(),"enabled":enabled,"background":inst.is_some_and(|p|p.background),"backgroundRecommended":r.manifest.background.is_some(),"running":running,"compatible":r.manifest.compatible(env!("CARGO_PKG_VERSION")),"revoked":r.revoked,"updateAvailable":inst.is_some_and(|p| package::version(&r.manifest.version).ok()>package::version(&p.release.manifest.version).ok()),"error":""}));
         }
-        json!({"plugins":items,"channel":s.channel,"marketError":s.error,"busy":self.operation.try_lock().is_err(),"cards":s.cards.values().cloned().collect::<Vec<_>>(),"apiVersion":2,"nodeAvailable":true,"operation":null})
+        json!({"plugins":items,"channel":s.channel,"marketError":s.error,"busy":s.active_op.is_some(),"cards":s.cards.values().cloned().collect::<Vec<_>>(),"apiVersion":2,"nodeAvailable":true,"operation":s.active_op})
+    }
+    fn emit_progress(&self, op: &Option<ActiveOperation>) {
+        if let Some(win) = self.app.get_webview_window("plugin-market") {
+            let payload = serde_json::to_string(op).unwrap_or_else(|_| "null".into());
+            let _ = win.eval(&format!(
+                "window.dispatchEvent(new CustomEvent('yunduo:plugins-progress', {{ detail: {} }}))",
+                payload
+            ));
+        }
+    }
+    async fn set_active_op(&self, op: Option<ActiveOperation>) {
+        self.state.lock().await.active_op = op.clone();
+        self.emit_progress(&op);
     }
     async fn download(
         &self,
         url: &str,
         limit: usize,
         expected: Option<&Release>,
+        progress: Option<(&str, &str)>,
     ) -> Result<Vec<u8>, String> {
         let parsed = url::Url::parse(url).map_err(|_| "插件地址无效")?;
         let candidates = crate::distribution::urls(
@@ -340,13 +356,64 @@ impl DynamicPlugins {
         .await;
         let mut failure = "插件下载失败".to_owned();
         for address in candidates {
+            let state = self.state.clone();
+            let app = self.app.clone();
+            let op_id = progress.map(|(id, _)| id.to_owned());
+            let op_phase = progress.map(|(_, phase)| phase.to_owned());
+            let last_emit = std::sync::Mutex::new((std::time::Instant::now() - Duration::from_secs(1), 0usize));
             let result = async {
-                let raw = crate::distribution::read(&self.client, &address, limit).await?;
+                let raw = crate::distribution::read_with_progress(
+                    &self.client,
+                    &address,
+                    limit,
+                    Duration::from_secs(10),
+                    Duration::from_secs(12),
+                    |downloaded, total| {
+                        if let (Some(id), Some(phase)) = (&op_id, &op_phase) {
+                            let should_emit = {
+                                let mut prev = last_emit.lock().unwrap_or_else(|e| e.into_inner());
+                                let elapsed = prev.0.elapsed() >= Duration::from_millis(120);
+                                let completed = total > 0 && downloaded >= total;
+                                let delta_pct = total > 0 && downloaded.saturating_sub(prev.1).saturating_mul(20) >= total;
+                                if downloaded == 0 || completed || elapsed || delta_pct {
+                                    *prev = (std::time::Instant::now(), downloaded);
+                                    true
+                                } else {
+                                    false
+                                }
+                            };
+                            if should_emit {
+                                let op = ActiveOperation {
+                                    id: id.clone(),
+                                    phase: phase.clone(),
+                                    downloaded,
+                                    total,
+                                };
+                                if let Ok(mut s) = state.try_lock() {
+                                    s.active_op = Some(op.clone());
+                                }
+                                if let Some(win) = app.get_webview_window("plugin-market") {
+                                    let payload = serde_json::to_string(&op).unwrap_or_else(|_| "null".into());
+                                    let _ = win.eval(&format!(
+                                        "window.dispatchEvent(new CustomEvent('yunduo:plugins-progress', {{ detail: {} }}))",
+                                        payload
+                                    ));
+                                }
+                            }
+                        }
+                    },
+                )
+                .await?;
                 if let Some(release) = expected {
-                    if parsed.path().ends_with(".opsp") { package::unpack(&raw, release)?; }
-                    else {
-                        let trusted: Release = serde_json::from_value(package::verify(&raw)?).map_err(|_| "插件发布清单无效")?;
-                        if serde_json::to_value(trusted).ok() != serde_json::to_value(release).ok() { return Err("插件发布清单与目录不一致".into()); }
+                    if parsed.path().ends_with(".opsp") {
+                        package::unpack(&raw, release)?;
+                    } else {
+                        let trusted: Release = serde_json::from_value(package::verify(&raw)?)
+                            .map_err(|_| "插件发布清单无效")?;
+                        if serde_json::to_value(trusted).ok() != serde_json::to_value(release).ok()
+                        {
+                            return Err("插件发布清单与目录不一致".into());
+                        }
                     }
                 } else {
                     package::verify(&raw)?;
@@ -361,7 +428,38 @@ impl DynamicPlugins {
         }
         Err(failure)
     }
+    /// 优先直接读取后端内存缓存的签名 release.json，避免再经 resolve 与代理绕行 GitHub。
+    async fn download_release_manifest(
+        &self,
+        origin: &str,
+        release_url: &str,
+        expected: Option<&Release>,
+    ) -> Result<Vec<u8>, String> {
+        let direct_url = format!("{origin}/plugin-market/{release_url}");
+        if let Ok(raw) = crate::distribution::read_with_timeout(
+            &self.client,
+            &direct_url,
+            4 * 1024 * 1024,
+            Duration::from_secs(8),
+        )
+        .await
+        {
+            if let Ok(val) = package::verify(&raw) {
+                if let Ok(trusted) = serde_json::from_value::<Release>(val) {
+                    let matches = expected
+                        .map(|r| serde_json::to_value(&trusted).ok() == serde_json::to_value(r).ok())
+                        .unwrap_or(true);
+                    if matches {
+                        return Ok(raw);
+                    }
+                }
+            }
+        }
+        self.download(&direct_url, 4 * 1024 * 1024, expected, None)
+            .await
+    }
     pub async fn refresh(&self) -> Result<(), String> {
+        let _refresh_guard = self.refresh_lock.lock().await;
         let (origins, channel, generation) = {
             let s = self.state.lock().await;
             (s.origins.clone(), s.channel.clone(), s.generation)
@@ -406,6 +504,7 @@ impl DynamicPlugins {
                 s.catalog = None;
             }
         }
+        drop(_refresh_guard);
         self.changed();
         result
     }
@@ -414,6 +513,9 @@ impl DynamicPlugins {
             let _ = tray.eval("window.dispatchEvent(new Event('yunduo:tray-refresh'))");
         }
         if let Some(win) = self.app.get_webview_window("main") {
+            let _ = win.eval("window.dispatchEvent(new Event('yunduo:plugins-changed'))");
+        }
+        if let Some(win) = self.app.get_webview_window("plugin-market") {
             let _ = win.eval("window.dispatchEvent(new Event('yunduo:plugins-changed'))");
         }
     }
@@ -459,129 +561,147 @@ impl DynamicPlugins {
                 .operation
                 .try_lock()
                 .map_err(|_| "另一个插件操作正在执行")?;
-            let file_path = value["path"].as_str().unwrap_or("").trim();
-            self.install_local(file_path).await?;
+            let result = self.install_local(value["path"].as_str().unwrap_or("").trim()).await;
+            self.set_active_op(None).await;
+            drop(_op);
             self.changed();
-            return Ok(());
+            return result;
         }
         if !package::valid_id(id) {
             return Err("插件编号无效".into());
+        }
+        // 打开已安装插件窗口与安装目录不依赖市场操作锁，下载或更新其他插件期间依然可以秒开。
+        if act == "open" {
+            return self.open(id, value["window"].as_str().unwrap_or("")).await;
+        }
+        if act == "command" {
+            let cmd = value["command"].as_str().unwrap_or("");
+            if !matches!(cmd, "open" | "open-window") {
+                return Err("插件命令必须在独立插件中执行".into());
+            }
+            let wid = value["value"]["window"]
+                .as_str()
+                .or_else(|| value["window"].as_str())
+                .unwrap_or("");
+            return self.open(id, wid).await;
+        }
+        if act == "open-dir" {
+            let installed = {
+                let s = self.state.lock().await;
+                s.registry.installed.contains_key(id)
+            };
+            if !installed {
+                return Err("插件尚未安装".into());
+            }
+            let dir = self.root.join(id);
+            no_links(&self.root, &dir)?;
+            if !dir.exists() {
+                return Err("插件目录不存在".into());
+            }
+            #[cfg(target_os = "windows")]
+            let mut cmd = std::process::Command::new("explorer.exe");
+            #[cfg(target_os = "macos")]
+            let mut cmd = std::process::Command::new("open");
+            #[cfg(target_os = "linux")]
+            let mut cmd = std::process::Command::new("xdg-open");
+            cmd.arg(&dir)
+                .spawn()
+                .map_err(|_| "无法打开插件安装目录".to_owned())?;
+            return Ok(());
         }
         let _op = self
             .operation
             .try_lock()
             .map_err(|_| "另一个插件操作正在执行")?;
-        match act {
-            "install" => self.install(id).await?,
-            "open" => {
-                self.open(id, value["window"].as_str().unwrap_or(""))
-                    .await?
-            }
-            "open-dir" => {
-                let installed = {
-                    let s = self.state.lock().await;
-                    s.registry.installed.contains_key(id)
-                };
-                if !installed {
-                    return Err("插件尚未安装".into());
-                }
-                let dir = self.root.join(id);
-                no_links(&self.root, &dir)?;
-                if !dir.exists() {
-                    return Err("插件目录不存在".into());
-                }
-                #[cfg(target_os = "windows")]
-                let mut cmd = std::process::Command::new("explorer.exe");
-                #[cfg(target_os = "macos")]
-                let mut cmd = std::process::Command::new("open");
-                #[cfg(target_os = "linux")]
-                let mut cmd = std::process::Command::new("xdg-open");
-                cmd.arg(&dir)
-                    .spawn()
-                    .map_err(|_| "无法打开插件安装目录".to_owned())?;
-            }
+        let outcome = match act {
+            "install" => self.install(id).await,
             "enable" | "disable" | "uninstall" | "background" => {
-                let mut s = self.state.lock().await;
-                let mut next = s.registry.installed.clone();
-                let p = next.get_mut(id).ok_or("插件尚未安装")?;
-                if act == "background" {
-                    p.worker_epoch = p.worker_epoch.saturating_add(1);
+                // 卸载清理数据需按 operation -> io_lock 顺序与插件存储 IO 互斥。
+                let _io = if act == "uninstall" {
+                    Some(self.io_lock.lock().await)
                 } else {
-                    p.epoch = p.epoch.saturating_add(1);
-                    p.worker_epoch = p.worker_epoch.saturating_add(1);
-                }
-                if act == "enable" {
-                    self.checked_files(&p.release)?;
-                    p.enabled = true;
-                } else if act == "background" {
-                    if p.release.manifest.background.is_none() {
-                        return Err("插件未声明后台入口".into());
+                    None
+                };
+                let result: Result<(), String> = (|| async {
+                    let mut s = self.state.lock().await;
+                    let mut next = s.registry.installed.clone();
+                    let p = next.get_mut(id).ok_or("插件尚未安装")?;
+                    if act == "background" {
+                        p.worker_epoch = p.worker_epoch.saturating_add(1);
+                    } else {
+                        p.epoch = p.epoch.saturating_add(1);
+                        p.worker_epoch = p.worker_epoch.saturating_add(1);
                     }
-                    p.background = value["background"] == true;
-                } else {
-                    p.enabled = false;
-                }
-                if act == "uninstall" {
-                    next.remove(id);
-                }
-                json_write(
-                    &self.root.join("registry.json"),
-                    &Registry {
-                        installed: next.clone(),
-                    },
-                )?;
-                s.registry.installed = next;
-                if act == "background" {
-                    if let Some(win) = self.app.get_webview_window(&format!(
-                        "dynamic-{}-__background",
-                        id.replace('.', "_")
-                    )) {
-                        let _ = win.close();
-                    }
-                } else {
-                    s.cards.remove(id);
-                    self.close(id);
-                }
-                if act == "uninstall" {
-                    let dir = self.root.join(id);
-                    no_links(&self.root, &dir)?;
-                    if dir.exists() {
-                        fs::remove_dir_all(dir).map_err(|_| "卸载插件文件失败")?;
-                    }
-                    if value["clearData"] == true {
-                        let data = self.data(id);
-                        no_links(&self.root, &data)?;
-                        if data.exists() {
-                            fs::remove_dir_all(data).map_err(|_| "清理插件数据失败")?;
+                    if act == "enable" {
+                        self.checked_files(&p.release)?;
+                        p.enabled = true;
+                    } else if act == "background" {
+                        if p.release.manifest.background.is_none() {
+                            return Err("插件未声明后台入口".into());
                         }
-                        let legacy_root = self
-                            .root
-                            .parent()
-                            .ok_or("旧插件目录无效")?
-                            .join("plugin-data");
-                        let legacy = legacy_root.join(id);
-                        no_links(&legacy_root, &legacy)?;
-                        if legacy.exists() {
-                            fs::remove_dir_all(legacy).map_err(|_| "清理旧插件数据失败")?;
+                        p.background = value["background"] == true;
+                    } else {
+                        p.enabled = false;
+                    }
+                    if act == "uninstall" {
+                        next.remove(id);
+                    }
+                    json_write(
+                        &self.root.join("registry.json"),
+                        &Registry {
+                            installed: next.clone(),
+                        },
+                    )?;
+                    s.registry.installed = next;
+                    if act == "background" {
+                        if let Some(win) = self.app.get_webview_window(&format!(
+                            "dynamic-{}-__background",
+                            id.replace('.', "_")
+                        )) {
+                            let _ = win.close();
+                        }
+                    } else {
+                        s.cards.remove(id);
+                        self.close(id);
+                    }
+                    if act == "uninstall" {
+                        let dir = self.root.join(id);
+                        no_links(&self.root, &dir)?;
+                        if dir.exists() {
+                            fs::remove_dir_all(dir).map_err(|_| "卸载插件文件失败")?;
+                        }
+                        if value["clearData"] == true {
+                            let data = self.data(id);
+                            no_links(&self.root, &data)?;
+                            if data.exists() {
+                                fs::remove_dir_all(data).map_err(|_| "清理插件数据失败")?;
+                            }
+                            let legacy_root = self
+                                .root
+                                .parent()
+                                .ok_or("旧插件目录无效")?
+                                .join("plugin-data");
+                            let legacy = legacy_root.join(id);
+                            no_links(&legacy_root, &legacy)?;
+                            if legacy.exists() {
+                                fs::remove_dir_all(legacy).map_err(|_| "清理旧插件数据失败")?;
+                            }
                         }
                     }
-                }
+                    Ok(())
+                })()
+                .await;
+                result
             }
-            "command" => {
-                let cmd = value["command"].as_str().unwrap_or("");
-                if !matches!(cmd, "open" | "open-window") {
-                    return Err("插件命令必须在独立插件中执行".into());
-                }
-                let wid = value["value"]["window"]
-                    .as_str()
-                    .or_else(|| value["window"].as_str())
-                    .unwrap_or("");
-                self.open(id, wid).await?;
-            }
-            _ => return Err("静态插件不支持此操作".into()),
+            _ => Err("静态插件不支持此操作".into()),
+        };
+        if act == "install" {
+            self.set_active_op(None).await;
         }
+        // 必须先释放 operation 锁再派发刷新事件，否则市场窗口重拉快照时仍会误看到 busy=true。
+        drop(_op);
         self.changed();
-        Ok(())
+        outcome
     }
     fn data(&self, id: &str) -> PathBuf {
         self.root.join("data").join(id)
@@ -614,70 +734,117 @@ impl DynamicPlugins {
         package::unpack(&raw, &r)
     }
     async fn install(&self, id: &str) -> Result<(), String> {
-        self.refresh().await?;
-        let (release, origin, generation) = {
+        let mut retried_refresh = false;
+        let has_cached = {
             let s = self.state.lock().await;
-            let r = s
-                .catalog
-                .as_ref()
-                .and_then(|c| c.plugins.iter().find(|r| r.manifest.id == id))
-                .ok_or("市场中没有此插件")?
-                .clone();
-            if r.revoked || !r.manifest.compatible(env!("CARGO_PKG_VERSION")) {
-                return Err("插件已撤回或不兼容".into());
-            }
-            if let Some(old) = s.registry.installed.get(id) {
-                if package::version(&r.manifest.version)?
-                    < package::version(&old.release.manifest.version)?
-                    || r.manifest.version == old.release.manifest.version
-                        && r.sha256 != old.release.sha256
-                    || r.manifest.data_version != old.release.manifest.data_version
-                {
-                    return Err("插件降级、同版本替换或数据版本变化被阻止".into());
-                }
-            }
-            (r, s.origin.clone().ok_or("未连接后端")?, s.generation)
+            s.origin.is_some()
+                && s.catalog
+                    .as_ref()
+                    .is_some_and(|c| c.plugins.iter().any(|r| r.manifest.id == id))
         };
-        let raw = self
-            .download(
-                &format!("{origin}/plugin-market/{}", release.url),
-                package::LIMIT,
-                Some(&release),
-            )
-            .await
-            .map_err(|e| {
-                if e == "NOT_FOUND" {
-                    "插件发布包不存在或已下架".into()
-                } else {
-                    e
-                }
-            })?;
-        let _ = package::unpack(&raw, &release)?;
-        let release_url = release.url.replace("package.opsp", "release.json");
-        let signed = self
-            .download(
-                &format!("{origin}/plugin-market/{release_url}"),
-                4 * 1024 * 1024,
-                Some(&release),
-            )
-            .await
-            .map_err(|e| {
-                if e == "NOT_FOUND" {
-                    "插件签名清单不存在或已下架".into()
-                } else {
-                    e
-                }
-            })?;
-        let trusted: Release =
-            serde_json::from_value(package::verify(&signed)?).map_err(|_| "插件发布清单无效")?;
-        if serde_json::to_value(&trusted).ok() != serde_json::to_value(&release).ok() {
-            return Err("插件发布清单与市场不符".into());
+        if !has_cached {
+            self.set_active_op(Some(ActiveOperation {
+                id: id.into(),
+                phase: "同步插件目录".into(),
+                downloaded: 0,
+                total: 0,
+            }))
+            .await;
+            self.refresh().await?;
+            retried_refresh = true;
         }
-        let mut s = self.state.lock().await;
-        if generation != s.generation {
-            return Err("插件市场连接已切换，取消安装".into());
+        loop {
+            let (release, origin, generation) = {
+                let s = self.state.lock().await;
+                let r = s
+                    .catalog
+                    .as_ref()
+                    .and_then(|c| c.plugins.iter().find(|r| r.manifest.id == id))
+                    .ok_or("市场中没有此插件")?
+                    .clone();
+                if r.revoked || !r.manifest.compatible(env!("CARGO_PKG_VERSION")) {
+                    return Err("插件已撤回或不兼容".into());
+                }
+                if let Some(old) = s.registry.installed.get(id) {
+                    if package::version(&r.manifest.version)?
+                        < package::version(&old.release.manifest.version)?
+                        || r.manifest.version == old.release.manifest.version
+                            && r.sha256 != old.release.sha256
+                        || r.manifest.data_version != old.release.manifest.data_version
+                    {
+                        return Err("插件降级、同版本替换或数据版本变化被阻止".into());
+                    }
+                }
+                (r, s.origin.clone().ok_or("未连接后端")?, s.generation)
+            };
+            self.set_active_op(Some(ActiveOperation {
+                id: id.into(),
+                phase: "下载插件包".into(),
+                downloaded: 0,
+                total: release.size,
+            }))
+            .await;
+            let raw = match self
+                .download(
+                    &format!("{origin}/plugin-market/{}", release.url),
+                    package::LIMIT,
+                    Some(&release),
+                    Some((id, "下载插件包")),
+                )
+                .await
+            {
+                Ok(bytes) => bytes,
+                Err(e) if e == "NOT_FOUND" && !retried_refresh => {
+                    // 缓存目录恰好遇到线上发布切换时自动补刷一次目录后重试。
+                    self.set_active_op(Some(ActiveOperation {
+                        id: id.into(),
+                        phase: "刷新目录并重试".into(),
+                        downloaded: 0,
+                        total: 0,
+                    }))
+                    .await;
+                    self.refresh().await?;
+                    retried_refresh = true;
+                    continue;
+                }
+                Err(e) => {
+                    return Err(if e == "NOT_FOUND" {
+                        "插件发布包不存在或已下架".into()
+                    } else {
+                        e
+                    });
+                }
+            };
+            self.set_active_op(Some(ActiveOperation {
+                id: id.into(),
+                phase: "校验签名与安装".into(),
+                downloaded: raw.len(),
+                total: raw.len(),
+            }))
+            .await;
+            let _ = package::unpack(&raw, &release)?;
+            let release_url = release.url.replace("package.opsp", "release.json");
+            let signed = self
+                .download_release_manifest(&origin, &release_url, Some(&release))
+                .await
+                .map_err(|e| {
+                    if e == "NOT_FOUND" {
+                        "插件签名清单不存在或已下架".into()
+                    } else {
+                        e
+                    }
+                })?;
+            let trusted: Release =
+                serde_json::from_value(package::verify(&signed)?).map_err(|_| "插件发布清单无效")?;
+            if serde_json::to_value(&trusted).ok() != serde_json::to_value(&release).ok() {
+                return Err("插件发布清单与市场不符".into());
+            }
+            let mut s = self.state.lock().await;
+            if generation != s.generation {
+                return Err("插件市场连接已切换，取消安装".into());
+            }
+            return self.commit_installed(&mut s, release, &raw, &signed);
         }
-        self.commit_installed(&mut s, release, &raw, &signed)
     }
     /// 从本地 `.opsp` 包导入安装：仍必须通过官方 Ed25519 签名 `release.json` 校验，拒绝未签名或被篡改的插件包。
     async fn install_local(&self, file_path: &str) -> Result<(), String> {
@@ -754,11 +921,7 @@ impl DynamicPlugins {
                 manifest.id, manifest.version
             );
             let fetched = self
-                .download(
-                    &format!("{origin}/plugin-market/{release_rel}"),
-                    4 * 1024 * 1024,
-                    None,
-                )
+                .download_release_manifest(&origin, &release_rel, None)
                 .await
                 .map_err(|_| {
                     "未找到该插件版本的官方签名清单（release.json），无法校验插件来源与完整性".to_owned()
@@ -1003,6 +1166,24 @@ impl DynamicPlugins {
             }
             let result = builder.build();
             let win = result.map_err(|_| "创建独立插件窗口失败")?;
+            // 建窗期间若插件已被停用、升级或卸载，立即关闭以避免旧代际窗口残留。
+            let still_valid = {
+                let s = self.state.lock().await;
+                s.registry.installed.get(id).is_some_and(|p| {
+                    p.enabled
+                        && (!background || p.background)
+                        && p.release.manifest.version == manifest.version
+                        && (if background {
+                            p.worker_epoch
+                        } else {
+                            p.epoch
+                        }) == epoch
+                })
+            };
+            if !still_valid {
+                let _ = win.close();
+                return Err("插件状态已变更，请重试".into());
+            }
             if window.floating {
                 crate::floating::attach(&win, self.data(id).join("floating-position.json"));
             }
@@ -1148,7 +1329,7 @@ async fn host_call(server: &WindowServer, body: &Value) -> Result<Value, String>
             {
                 return Err("存储键无效".into());
             }
-            let _op = runtime.operation.lock().await;
+            let _io = runtime.io_lock.lock().await;
             if method == "storage.legacy" || method == "storage.removeLegacy" {
                 let root = runtime
                     .root
@@ -1190,7 +1371,6 @@ async fn host_call(server: &WindowServer, body: &Value) -> Result<Value, String>
             Ok(json!({"ok":true}))
         }
         "window.open" => {
-            let _op = runtime.operation.lock().await;
             runtime
                 .open(id, value["window"].as_str().unwrap_or(""))
                 .await?;
@@ -1241,7 +1421,7 @@ async fn host_call(server: &WindowServer, body: &Value) -> Result<Value, String>
             {
                 return Err("凭据键无效".into());
             }
-            let _op = runtime.operation.lock().await;
+            let _io = runtime.io_lock.lock().await;
             let file = runtime.data(id).join(format!("secret-{key}.enc"));
             no_links(&runtime.root, &file)?;
             no_links(&runtime.root, &runtime.root.join("vault.key"))?;
@@ -1328,7 +1508,7 @@ async fn host_call(server: &WindowServer, body: &Value) -> Result<Value, String>
             {
                 return Err("网络来源无效".into());
             }
-            let _op = runtime.operation.lock().await;
+            let _io = runtime.io_lock.lock().await;
             let file = runtime.data(id).join("http-origins.json");
             no_links(&runtime.root, &file)?;
             fs::create_dir_all(file.parent().ok_or("插件存储路径缺少父目录")?)
@@ -1352,7 +1532,7 @@ async fn host_call(server: &WindowServer, body: &Value) -> Result<Value, String>
                 return Err("插件未声明可配置网络来源".into());
             }
             let parsed = parse_proxy_config(value)?;
-            let _op = runtime.operation.lock().await;
+            let _io = runtime.io_lock.lock().await;
             let file = runtime.data(id).join("http-proxy.json");
             no_links(&runtime.root, &file)?;
             if let Some(cfg) = parsed {

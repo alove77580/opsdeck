@@ -65,6 +65,8 @@ const query = ref('')
 const filter = ref<'all' | 'updates'>('all')
 const loading = ref(true)
 const pending = ref(false)
+const refreshing = ref(false)
+const activeOpId = ref('')
 const statusText = ref('')
 const statusIsError = ref(false)
 const searchInputRef = ref<HTMLInputElement | null>(null)
@@ -76,6 +78,12 @@ let statusTimer: ReturnType<typeof setTimeout> | undefined
 const installedCount = computed(() => center.value.plugins.filter(p => p.installedVersion).length)
 const updatesCount = computed(() => center.value.plugins.filter(p => p.updateAvailable).length)
 const totalCount = computed(() => center.value.plugins.length)
+const displayCount = computed(() => tab.value === 'installed' ? installedCount.value : totalCount.value)
+const mutatingBusy = computed(() => Boolean(activeOpId.value) || center.value.busy)
+const refreshBusy = computed(() => refreshing.value || mutatingBusy.value)
+function isItemMutating(id: string) {
+  return activeOpId.value === id || center.value.operation?.id === id
+}
 
 const tabOptions = computed<Array<{ value: 'market' | 'installed'; label: string }>>(() => [
   { value: 'market', label: '市场' },
@@ -177,9 +185,42 @@ function loadPreviewFallback() {
 let pluginStateSeq = 0
 let channelReqSeq = 0
 let requestedChannel: 'stable' | 'beta' | null = null
+let silentSyncInFlight = false
+function applySnapshot(result: any) {
+  if (!result?.plugins) return
+  center.value = result
+  if (detailItem.value) {
+    const refreshed = center.value.plugins.find(p => p.id === detailItem.value!.id)
+    if (refreshed) detailItem.value = refreshed
+  }
+}
+
+async function syncSnapshotSilent() {
+  if (!props.native || pending.value || silentSyncInFlight) return
+  silentSyncInFlight = true
+  const seq = pluginStateSeq
+  try {
+    const result = await desktopAction('plugins', { action: 'list' })
+    // 若静默拉取期间发起了用户主动操作，以主动操作的最新返回值覆盖。
+    if (seq !== pluginStateSeq) return
+    applySnapshot(result)
+  } catch { /* 后台同步失败不覆盖当前提示与已展示列表 */ } finally {
+    silentSyncInFlight = false
+  }
+}
+
 async function callPlugin(action: string, extra: Record<string, any> = {}) {
   if (!props.native) {
     loadPreviewFallback()
+    return
+  }
+  // 打开已安装插件或目录不占用市场操作状态，也不受刷新/其他插件下载阻塞。
+  if (action === 'open' || action === 'open-dir') {
+    try {
+      await desktopAction('plugins', { action, ...extra })
+    } catch (err) {
+      setStatus((err as Error).message || '插件打开失败', true, false)
+    }
     return
   }
   const reqSeq = ++pluginStateSeq
@@ -188,32 +229,39 @@ async function callPlugin(action: string, extra: Record<string, any> = {}) {
     chSeq = ++channelReqSeq
     requestedChannel = extra.channel
   }
+  const isRefreshAction = action === 'refresh' || action === 'channel'
+  const opTarget = action === 'install-local'
+    ? '__local__'
+    : ['install', 'enable', 'disable', 'uninstall', 'background'].includes(action)
+      ? String(extra.id || '')
+      : ''
   pending.value = true
-  if (action === 'refresh' || action === 'channel') loading.value = true
+  if (isRefreshAction) refreshing.value = true
+  if (opTarget) activeOpId.value = opTarget
+  if ((action === 'refresh' && !center.value.plugins.length) || action === 'channel') loading.value = true
   setStatus('')
   try {
     const result = await desktopAction('plugins', { action, ...extra })
     if (reqSeq !== pluginStateSeq) return
-    if (result?.plugins) {
-      center.value = result
-      if (detailItem.value) {
-        const refreshed = center.value.plugins.find(p => p.id === detailItem.value!.id)
-        if (refreshed) detailItem.value = refreshed
-      }
-    }
-    if (action === 'refresh') setStatus('插件市场已同步')
+    applySnapshot(result)
+    if (action === 'refresh') setStatus(result?.marketError ? result.marketError : '插件市场已同步', Boolean(result?.marketError), !result?.marketError)
     else if (action === 'install') setStatus('插件已就绪')
     else if (action === 'uninstall') setStatus('插件已卸载')
     else if (action === 'enable') setStatus('已启用插件')
     else if (action === 'disable') setStatus('已停用插件')
-    else if (action !== 'list' && action !== 'open' && action !== 'open-dir') setStatus('已保存')
+    else if (action !== 'list') setStatus('已保存')
   } catch (err) {
     if (reqSeq !== pluginStateSeq) return
     setStatus((err as Error).message || '插件操作失败', true, false)
+    // 失败后立即静默校正快照，防止界面停留在旧 busy/progress 状态。
+    pending.value = false
+    void syncSnapshotSilent()
   } finally {
     if (chSeq > 0 && chSeq === channelReqSeq) requestedChannel = null
     if (reqSeq === pluginStateSeq) {
       pending.value = false
+      refreshing.value = false
+      activeOpId.value = ''
       loading.value = false
     }
   }
@@ -263,12 +311,27 @@ function handlePrimaryAction(item: PluginItem) {
 }
 
 function primaryActionLabel(item: PluginItem) {
-  if (center.value.operation?.id === item.id) return `${operationPercent(item) || '…'}%`
+  if (center.value.operation?.id === item.id) {
+    const pct = operationPercent(item)
+    return pct > 0 ? `${pct}%` : '处理中…'
+  }
+  if (isItemMutating(item.id)) return '处理中…'
   if (!item.installedVersion) return '获取'
   if (item.updateAvailable) return '更新'
   if (!item.enabled) return '启用'
   if (primaryWindowId(item)) return '打开'
   return '详情'
+}
+
+function isPrimaryActionDisabled(item: PluginItem) {
+  const isOpenAction = Boolean(item.installedVersion && !item.updateAvailable && item.enabled)
+  // 已安装且启用的插件在刷新或下载其他插件时仍可随时打开或查看详情。
+  if (isOpenAction) return isItemMutating(item.id)
+  if (mutatingBusy.value) return true
+  if (!item.installedVersion || item.updateAvailable) {
+    return !item.compatible || item.revoked
+  }
+  return false
 }
 
 let openPluginSeq = 0
@@ -370,8 +433,19 @@ watch(() => props.native, (ready) => {
   if (ready) void syncPlugins()
 })
 
+function handlePluginsChanged() {
+  void syncSnapshotSilent()
+}
+
+function handlePluginsProgress(event: Event) {
+  const detail = (event as CustomEvent<{ id: string; phase: string; downloaded: number; total: number } | null>).detail
+  center.value = { ...center.value, operation: detail || null, busy: Boolean(detail) }
+}
+
 onMounted(() => {
   window.addEventListener('yunduo:open-plugin-detail', handleExternalOpenPlugin)
+  window.addEventListener('yunduo:plugins-changed', handlePluginsChanged)
+  window.addEventListener('yunduo:plugins-progress', handlePluginsProgress)
   window.addEventListener('keydown', onKeydown)
   void syncPlugins()
 })
@@ -379,6 +453,8 @@ onMounted(() => {
 onUnmounted(() => {
   clearTimeout(statusTimer)
   window.removeEventListener('yunduo:open-plugin-detail', handleExternalOpenPlugin)
+  window.removeEventListener('yunduo:plugins-changed', handlePluginsChanged)
+  window.removeEventListener('yunduo:plugins-progress', handlePluginsProgress)
   window.removeEventListener('keydown', onKeydown)
 })
 </script>
@@ -389,13 +465,13 @@ onUnmounted(() => {
     <header class="pm-header">
       <div class="pm-header-title">
         <h1>插件市场</h1>
-        <span v-if="totalCount" class="pm-count-chip">{{ totalCount }}</span>
+        <span v-if="displayCount" class="pm-count-chip">{{ displayCount }}</span>
       </div>
       <div class="pm-header-actions">
         <button
           type="button"
           class="pm-ghost-btn"
-          :disabled="pending || center.busy"
+          :disabled="mutatingBusy"
           title="导入本地 .opsp 插件包"
           @click="importLocalPlugin()"
         >
@@ -405,8 +481,8 @@ onUnmounted(() => {
         <button
           type="button"
           class="pm-ghost-btn"
-          :class="{ spinning: pending || center.busy }"
-          :disabled="pending || center.busy"
+          :class="{ spinning: refreshing }"
+          :disabled="refreshBusy"
           title="刷新市场列表"
           @click="callPlugin('refresh')"
         >
@@ -448,7 +524,7 @@ onUnmounted(() => {
         <SettingsSegmented
           :model-value="center.channel"
           :options="channelOptions"
-          :disabled="pending || center.busy"
+          :disabled="refreshBusy"
           aria-label="发布通道"
           @change="(v: string) => callPlugin('channel', { channel: v })"
         />
@@ -554,7 +630,11 @@ onUnmounted(() => {
 
         <div v-if="center.operation?.id === item.id" class="pm-progress">
           <div class="pm-progress-track">
-            <span class="pm-progress-fill" :style="{ width: `${operationPercent(item)}%` }"></span>
+            <span
+              class="pm-progress-fill"
+              :class="{ indeterminate: !center.operation.total }"
+              :style="center.operation.total ? { width: `${operationPercent(item)}%` } : undefined"
+            ></span>
           </div>
           <small>{{ center.operation.phase }}<template v-if="center.operation.total"> · {{ operationPercent(item) }}%</template></small>
         </div>
@@ -571,7 +651,7 @@ onUnmounted(() => {
           </div>
           <SettingsToggle
             :model-value="item.background"
-            :disabled="pending || center.busy"
+            :disabled="mutatingBusy"
             :aria-label="`${item.manifest?.name || item.id}后台常驻`"
             @change="(val: boolean) => callPlugin('background', { id: item.id, background: val })"
           />
@@ -586,7 +666,7 @@ onUnmounted(() => {
               class="pm-icon-mini"
               title="插件设置"
               :aria-label="`${item.manifest?.name || item.id}设置`"
-              :disabled="pending || center.busy"
+              :disabled="isItemMutating(item.id)"
               @click="callPlugin('open', { id: item.id, window: settingsWindowId(item) })"
             >
               <Icon name="settings" :size="13" />
@@ -595,7 +675,7 @@ onUnmounted(() => {
               v-if="item.installedVersion && item.enabled"
               type="button"
               class="pm-link-btn subtle"
-              :disabled="pending || center.busy"
+              :disabled="mutatingBusy"
               @click="callPlugin('disable', { id: item.id })"
             >
               停用
@@ -606,7 +686,7 @@ onUnmounted(() => {
             type="button"
             class="pm-btn-primary"
             :class="{ soft: item.installedVersion && !item.updateAvailable && item.enabled }"
-            :disabled="pending || center.busy || (!item.installedVersion && (!item.compatible || item.revoked)) || (item.updateAvailable && (!item.compatible || item.revoked))"
+            :disabled="isPrimaryActionDisabled(item)"
             @click="handlePrimaryAction(item)"
           >
             {{ primaryActionLabel(item) }}
@@ -625,7 +705,7 @@ onUnmounted(() => {
       <div class="pm-empty-actions">
         <button v-if="query" type="button" class="pm-ghost-btn" @click="query = ''">清空搜索</button>
         <button v-else-if="filter === 'updates'" type="button" class="pm-ghost-btn" @click="filter = 'all'">查看全部</button>
-        <button v-else type="button" class="pm-ghost-btn" :disabled="pending || center.busy" @click="callPlugin('refresh')">重新同步</button>
+        <button v-else type="button" class="pm-ghost-btn" :disabled="refreshBusy" @click="callPlugin('refresh')">重新同步</button>
       </div>
     </div>
 
@@ -656,7 +736,7 @@ onUnmounted(() => {
             <button
               type="button"
               class="pm-btn-primary"
-              :disabled="pending || center.busy || ((!detailItem.installedVersion || detailItem.updateAvailable) && (!detailItem.compatible || detailItem.revoked))"
+              :disabled="isPrimaryActionDisabled(detailItem)"
               @click="(!detailItem.installedVersion || detailItem.updateAvailable) ? installFromDetail(detailItem) : handlePrimaryAction(detailItem)"
             >
               {{ primaryActionLabel(detailItem) }}
@@ -1150,6 +1230,10 @@ onUnmounted(() => {
   border-radius: inherit;
   background: var(--pm-accent);
   transition: width 220ms ease;
+}
+.pm-progress-fill.indeterminate {
+  width: 38%;
+  animation: pm-indeterminate 1.15s ease-in-out infinite;
 }
 .pm-progress small {
   font-size: 11px;
@@ -1678,5 +1762,9 @@ onUnmounted(() => {
 @keyframes pm-pulse {
   0%, 100% { opacity: 0.45; }
   50% { opacity: 0.85; }
+}
+@keyframes pm-indeterminate {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(300%); }
 }
 </style>

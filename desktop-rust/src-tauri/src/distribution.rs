@@ -20,16 +20,47 @@ pub fn client() -> reqwest::Client {
 }
 
 pub async fn read(client: &reqwest::Client, url: &str, limit: usize) -> Result<Vec<u8>, String> {
-    let response = client
-        .get(url)
-        .timeout(Duration::from_secs(30))
-        .send()
+    read_with_progress(client, url, limit, Duration::from_secs(12), Duration::from_secs(12), |_, _| {}).await
+}
+
+pub async fn read_with_timeout(
+    client: &reqwest::Client,
+    url: &str,
+    limit: usize,
+    timeout: Duration,
+) -> Result<Vec<u8>, String> {
+    read_with_progress(client, url, limit, timeout, timeout, |_, _| {}).await
+}
+
+pub async fn read_with_progress<F>(
+    client: &reqwest::Client,
+    url: &str,
+    limit: usize,
+    header_timeout: Duration,
+    chunk_timeout: Duration,
+    mut on_progress: F,
+) -> Result<Vec<u8>, String>
+where
+    F: FnMut(usize, usize) + Send,
+{
+    let response = tokio::time::timeout(header_timeout, client.get(url).send())
         .await
+        .map_err(|_| "发布源响应超时")?
         .map_err(|_| "发布源暂时不可用")?;
-    read_response(response, limit).await
+    read_response_with_progress(response, limit, chunk_timeout, &mut on_progress).await
 }
 
 pub async fn read_response(response: reqwest::Response, limit: usize) -> Result<Vec<u8>, String> {
+    let mut noop = |_, _| {};
+    read_response_with_progress(response, limit, Duration::from_secs(15), &mut noop).await
+}
+
+async fn read_response_with_progress(
+    response: reqwest::Response,
+    limit: usize,
+    chunk_timeout: Duration,
+    on_progress: &mut (dyn FnMut(usize, usize) + Send),
+) -> Result<Vec<u8>, String> {
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         return Err("NOT_FOUND".into());
     }
@@ -38,14 +69,23 @@ pub async fn read_response(response: reqwest::Response, limit: usize) -> Result<
     {
         return Err("发布文件不可用或超过大小限制".into());
     }
+    let total = response
+        .content_length()
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(0);
+    on_progress(0, total);
     let mut stream = response.bytes_stream();
     let mut raw = Vec::new();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|_| "发布文件下载中断")?;
+    while let Some(item) = tokio::time::timeout(chunk_timeout, stream.next())
+        .await
+        .map_err(|_| "发布文件下载超时")?
+    {
+        let chunk = item.map_err(|_| "发布文件下载中断")?;
         if raw.len() + chunk.len() > limit {
             return Err("发布文件超过大小限制".into());
         }
         raw.extend_from_slice(&chunk);
+        on_progress(raw.len(), total);
     }
     Ok(raw)
 }
