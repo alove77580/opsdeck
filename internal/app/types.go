@@ -149,9 +149,11 @@ type PlanPricingConfig struct {
 	Highlighted       bool     `json:"highlighted,omitempty"`  // 是否在官网定价页高亮推荐
 	Purchasable       bool     `json:"purchasable"`            // 是否允许用户在线通过易支付购买
 	ContactSales      bool     `json:"contactSales,omitempty"` // 是否以“联系商务/离线授权”为主引导
-	MonthlyPriceCents int      `json:"monthlyPriceCents"`      // 月付价格（单位：分，0 表示免费或按需议价）
-	YearlyPriceCents  int      `json:"yearlyPriceCents"`       // 年付价格（单位：分，0 表示不提供年付或按需议价）
-	MaxServers        int      `json:"maxServers"`             // 服务器上限（0 表示不限）
+	MonthlyPriceCents  int      `json:"monthlyPriceCents"`            // 月付价格（单位：分，0 表示免费或按需议价）
+	YearlyPriceCents   int      `json:"yearlyPriceCents"`             // 年付价格（单位：分，0 表示不提供年付或按需议价）
+	MonthlyEnergyPrice int64    `json:"monthlyEnergyPrice,omitempty"` // 月付自定义 NodeLoc 能量价（0 表示按人民币价与汇率/折扣自动折算）
+	YearlyEnergyPrice  int64    `json:"yearlyEnergyPrice,omitempty"`  // 年付自定义 NodeLoc 能量价（0 表示按人民币价与汇率/折扣自动折算）
+	MaxServers         int      `json:"maxServers"`                   // 服务器上限（0 表示不限）
 	MaxDevices        int      `json:"maxDevices"`             // 设备上限（0 表示不限）
 	AIQuotaMonthly    int      `json:"aiQuotaMonthly"`         // 每月 AI 额度（0 表示不限）
 	Entitlements      []string `json:"entitlements,omitempty"` // 权益代码清单
@@ -170,22 +172,47 @@ type EpayConfig struct {
 	EnabledTypes []string `json:"enabledTypes,omitempty"` // 启用的支付方式：alipay / wxpay / qqpay
 }
 
-// PaymentOrder 记录用户通过易支付购买或续费套餐的订单流水。
+// NodeLocPayConfig 保存商业管理后台配置的 NodeLoc 能量星球支付参数，密钥与私钥均密文存储不返回给前端。
+type NodeLocPayConfig struct {
+	Enabled           bool   `json:"enabled"`                     // 是否开启 NodeLoc 能量支付
+	BaseURL           string `json:"baseUrl,omitempty"`           // 站点根地址（默认 https://www.nodeloc.com）
+	EndpointMode      string `json:"endpointMode,omitempty"`      // 下单模式：create（推荐）/ submit（兼容 submit.php）
+	SignType          string `json:"signType,omitempty"`          // 签名方式：RSA（推荐 V2）/ MD5（兼容旧版）
+	PID               string `json:"pid,omitempty"`               // 商户 ID（pid）
+	Secret            string `json:"secret,omitempty"`            // AES-GCM 加密后的 MD5 商户密钥，不返回给前端
+	HasSecret         bool   `json:"hasSecret,omitempty"`         // 是否已保存 MD5 商户密钥，仅用于接口展示
+	PrivateKey        string `json:"privateKey,omitempty"`        // AES-GCM 加密后的 RSA 商户私钥 PEM，不返回给前端
+	HasPrivateKey     bool   `json:"hasPrivateKey,omitempty"`     // 是否已保存 RSA 商户私钥，仅用于接口展示
+	PlatformPublicKey string `json:"platformPublicKey,omitempty"` // RSA 平台公钥 PEM，用于验签应答与回调
+	NotifyBase        string `json:"notifyBase,omitempty"`        // 异步/同步回调公网 HTTPS 根地址
+	AppCurrency       string `json:"appCurrency,omitempty"`       // NodeLoc 应用币种：CNY（默认）/ ENERGY
+	ExchangeRate      int64  `json:"exchangeRate,omitempty"`      // 汇率：1 元人民币对应的能量数量（默认 10）
+	DiscountPercent   int    `json:"discountPercent,omitempty"`   // 能量支付默认折扣百分比（1~100，默认 100 无折扣）
+	UnitLabel         string `json:"unitLabel,omitempty"`         // 能量单位展示名称（默认“能量”）
+}
+
+// PaymentOrder 记录用户通过易支付或 NodeLoc 能量支付购买或续费套餐的订单流水。
 type PaymentOrder struct {
-	OrderNo      string     `json:"orderNo"`            // 商户订单号（out_trade_no）
-	TradeNo      string     `json:"tradeNo,omitempty"`  // 易支付平台交易号（trade_no）
-	UserID       string     `json:"userId"`             // 下单用户编号
-	Username     string     `json:"username,omitempty"` // 下单用户名快照
-	Email        string     `json:"email,omitempty"`    // 下单邮箱快照
-	Plan         string     `json:"plan"`               // 购买套餐：pro / team / enterprise
-	PlanName     string     `json:"planName,omitempty"` // 套餐名称快照
-	BillingCycle string     `json:"billingCycle"`       // 计费周期：monthly / yearly
-	DurationDays int        `json:"durationDays"`       // 折算有效天数（月付 30 天 / 年付 365 天）
-	AmountCents  int        `json:"amountCents"`        // 实付金额（单位：分）
-	PayType      string     `json:"payType"`            // 支付方式：alipay / wxpay / qqpay
-	Status       string     `json:"status"`             // 订单状态：pending / paid / closed / failed
-	CreatedAt    time.Time  `json:"createdAt"`          // 创建时间
-	PaidAt       *time.Time `json:"paidAt,omitempty"`   // 支付到账时间
+	OrderNo       string     `json:"orderNo"`                 // 商户订单号（out_trade_no）
+	TradeNo       string     `json:"tradeNo,omitempty"`       // 平台交易号（trade_no）
+	Provider      string     `json:"provider,omitempty"`      // 支付渠道：epay（默认）/ nodeloc
+	Currency      string     `json:"currency,omitempty"`      // 记账单位：CNY（默认）/ NL_ENERGY
+	EnergyAmount  int64      `json:"energyAmount,omitempty"`  // NodeLoc 能量订单对应的能量数量快照
+	UnitLabel     string     `json:"unitLabel,omitempty"`     // NodeLoc 能量单位名称快照
+	ValueCents    int        `json:"valueCents,omitempty"`    // 用于跨币种套餐升级折算的人民币等值（分）
+	UserID        string     `json:"userId"`                  // 下单用户编号
+	Username      string     `json:"username,omitempty"`      // 下单用户名快照
+	Email         string     `json:"email,omitempty"`         // 下单邮箱快照
+	Plan          string     `json:"plan"`                    // 购买套餐：pro / team / enterprise
+	PlanName      string     `json:"planName,omitempty"`      // 套餐名称快照
+	BillingCycle  string     `json:"billingCycle"`            // 计费周期：monthly / yearly
+	DurationDays  int        `json:"durationDays"`            // 折算有效天数（月付 30 天 / 年付 365 天）
+	AmountCents   int        `json:"amountCents"`             // 实际提交给网关的 money 金额（单位：分）
+	PayType       string     `json:"payType"`                 // 支付方式：alipay / wxpay / qqpay / nodeloc
+	Status        string     `json:"status"`                  // 订单状态：pending / paid / closed / failed / refunded
+	CreatedAt     time.Time  `json:"createdAt"`               // 创建时间
+	PaidAt        *time.Time `json:"paidAt,omitempty"`        // 支付到账时间
+	LastCheckedAt *time.Time `json:"lastCheckedAt,omitempty"` // 最近一次主动查单时间
 }
 
 // InstalledLicense 保存本机引擎或企业离线自托管实例当前激活的 Ed25519 授权令牌。
@@ -405,6 +432,7 @@ type State struct {
 	SMTPConfig       *SMTPConfig                 `json:"smtpConfig,omitempty"`       // 商业化邮件发信配置，密码密文保存
 	CaptchaConfig    *CaptchaConfig              `json:"captchaConfig,omitempty"`    // 商业化人机验证配置，Secret Key 密文保存
 	EpayConfig       *EpayConfig                 `json:"epayConfig,omitempty"`       // 商业化易支付配置，商户密钥密文保存
+	NodeLocPayConfig *NodeLocPayConfig           `json:"nodelocPayConfig,omitempty"` // NodeLoc 能量支付配置，密钥与私钥密文保存
 	PricingPlans     []PlanPricingConfig         `json:"pricingPlans,omitempty"`     // 商业后台自定义的套餐定价与权益配置
 	PaymentOrders    []PaymentOrder              `json:"paymentOrders,omitempty"`    // 易支付在线购买订单流水
 	InstalledLicense *InstalledLicense           `json:"installedLicense,omitempty"` // 本机/离线实例已激活并验签通过的授权令牌

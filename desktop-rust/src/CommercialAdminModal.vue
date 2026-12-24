@@ -44,8 +44,36 @@ const epayForm = reactive({
   hasSecret: false,
 })
 const epayConfigured = ref(false)
+const nodelocPayForm = reactive({
+  enabled: false,
+  baseUrl: 'https://www.nodeloc.com',
+  endpointMode: 'create',
+  signType: 'RSA',
+  pid: '',
+  secret: '',
+  privateKey: '',
+  platformPublicKey: '',
+  notifyBase: '',
+  appCurrency: 'CNY',
+  exchangeRate: 10,
+  discountPercent: 100,
+  unitLabel: '能量',
+  hasSecret: false,
+  hasPrivateKey: false,
+})
+const nodelocPayConfigured = ref(false)
+const nodelocTestResult = ref('')
+const syncingOrderNo = ref('')
 const paymentOrders = ref<any[]>([])
-const paymentSummary = reactive({ paidCount: 0, totalPaidCents: 0 })
+const paymentSummary = reactive({
+  paidCount: 0,
+  totalPaidCents: 0,
+  epayPaidCount: 0,
+  epayTotalPaidCents: 0,
+  nodelocPaidCount: 0,
+  nodelocTotalEnergy: 0,
+  nodelocUnitLabel: '能量',
+})
 const users = ref<any[]>([])
 const redeemCodes = ref<any[]>([])
 const licenses = ref<any[]>([])
@@ -87,16 +115,23 @@ async function loadTab(nextTab = tab.value) {
     if (nextTab === 'overview') {
       overview.value = await request('/api/admin/commercial/overview')
     } else if (nextTab === 'pricing') {
-      const data = await request('/api/admin/commercial/pricing')
+      const [data, nlData] = await Promise.all([
+        request('/api/admin/commercial/pricing'),
+        request('/api/admin/commercial/nodeloc-pay').catch(() => null),
+      ])
+      if (nlData?.config) applyNodeLocPayConfig(nlData.config, Boolean(nlData.configured))
       pricingPlans.value = (data.plans || []).map((p: any) => ({
         ...p,
         monthlyYuan: Number(((p.monthlyPriceCents || 0) / 100).toFixed(2)),
         yearlyYuan: Number(((p.yearlyPriceCents || 0) / 100).toFixed(2)),
+        monthlyEnergyPrice: Number(p.monthlyEnergyPrice) || 0,
+        yearlyEnergyPrice: Number(p.yearlyEnergyPrice) || 0,
         featuresText: (p.features || []).join('\n'),
       }))
     } else if (nextTab === 'epay') {
-      const [cfgData, orderData] = await Promise.all([
+      const [cfgData, nlData, orderData] = await Promise.all([
         request('/api/admin/commercial/epay'),
+        request('/api/admin/commercial/nodeloc-pay'),
         request('/api/admin/commercial/orders'),
       ])
       const c = cfgData.config || {}
@@ -108,9 +143,16 @@ async function loadTab(nextTab = tab.value) {
       epayForm.enabledTypes = Array.isArray(c.enabledTypes) && c.enabledTypes.length ? [...c.enabledTypes] : ['alipay', 'wxpay']
       epayForm.hasSecret = Boolean(c.hasSecret)
       epayConfigured.value = Boolean(cfgData.configured)
+      applyNodeLocPayConfig(nlData?.config || {}, Boolean(nlData?.configured))
+      nodelocTestResult.value = ''
       paymentOrders.value = orderData.orders || []
       paymentSummary.paidCount = orderData.paidCount || 0
       paymentSummary.totalPaidCents = orderData.totalPaidCents || 0
+      paymentSummary.epayPaidCount = orderData.epayPaidCount ?? orderData.paidCount ?? 0
+      paymentSummary.epayTotalPaidCents = orderData.epayTotalPaidCents ?? orderData.totalPaidCents ?? 0
+      paymentSummary.nodelocPaidCount = orderData.nodelocPaidCount || 0
+      paymentSummary.nodelocTotalEnergy = orderData.nodelocTotalEnergy || 0
+      paymentSummary.nodelocUnitLabel = orderData.nodelocUnitLabel || nodelocPayForm.unitLabel || '能量'
     } else if (nextTab === 'users') {
       users.value = await request('/api/admin/commercial/users')
     } else if (nextTab === 'redeem') {
@@ -402,6 +444,8 @@ async function savePricing() {
       contactSales: Boolean(p.contactSales),
       monthlyPriceCents: p.code === 'free' ? 0 : Math.max(0, Math.round((Number(p.monthlyYuan) || 0) * 100)),
       yearlyPriceCents: p.code === 'free' ? 0 : Math.max(0, Math.round((Number(p.yearlyYuan) || 0) * 100)),
+      monthlyEnergyPrice: p.code === 'free' ? 0 : Math.max(0, Math.floor(Number(p.monthlyEnergyPrice) || 0)),
+      yearlyEnergyPrice: p.code === 'free' ? 0 : Math.max(0, Math.floor(Number(p.yearlyEnergyPrice) || 0)),
       maxServers: Math.max(0, Number(p.maxServers) || 0),
       maxDevices: Math.max(0, Number(p.maxDevices) || 0),
       aiQuotaMonthly: 0,
@@ -444,20 +488,112 @@ async function saveEpay() {
   finally { busy.value = false }
 }
 
+function applyNodeLocPayConfig(c: any, configured: boolean) {
+  nodelocPayForm.enabled = Boolean(c.enabled)
+  nodelocPayForm.baseUrl = c.baseUrl || 'https://www.nodeloc.com'
+  nodelocPayForm.endpointMode = c.endpointMode === 'submit' ? 'submit' : 'create'
+  nodelocPayForm.signType = c.signType === 'MD5' ? 'MD5' : 'RSA'
+  nodelocPayForm.pid = c.pid || ''
+  nodelocPayForm.secret = ''
+  nodelocPayForm.privateKey = ''
+  nodelocPayForm.platformPublicKey = c.platformPublicKey || ''
+  nodelocPayForm.notifyBase = c.notifyBase || ''
+  nodelocPayForm.appCurrency = c.appCurrency === 'ENERGY' ? 'ENERGY' : 'CNY'
+  nodelocPayForm.exchangeRate = Number(c.exchangeRate) > 0 ? Number(c.exchangeRate) : 10
+  nodelocPayForm.discountPercent = Number(c.discountPercent) > 0 ? Number(c.discountPercent) : 100
+  nodelocPayForm.unitLabel = c.unitLabel || '能量'
+  nodelocPayForm.hasSecret = Boolean(c.hasSecret)
+  nodelocPayForm.hasPrivateKey = Boolean(c.hasPrivateKey)
+  nodelocPayConfigured.value = configured
+}
+
+function previewPlanEnergy(yuan: number, customEnergy: number) {
+  const unit = nodelocPayForm.unitLabel || '能量'
+  if (Number(customEnergy) > 0) return `自定义 ${Math.floor(Number(customEnergy))} ${unit}`
+  const cents = Math.max(0, Math.round((Number(yuan) || 0) * 100))
+  if (!cents) return `未定价（0 ${unit}）`
+  const rate = Math.max(1, Number(nodelocPayForm.exchangeRate) || 10)
+  const discount = Math.min(100, Math.max(1, Number(nodelocPayForm.discountPercent) || 100))
+  const submitCents = nodelocPayForm.appCurrency === 'ENERGY'
+    ? cents
+    : Math.max(1, Math.round(cents * discount / 100))
+  const energy = nodelocPayForm.appCurrency === 'ENERGY'
+    ? Math.max(1, Math.round(cents / 100 * rate * discount / 100))
+    : Math.max(1, Math.round(submitCents / 100 * rate))
+  return `自动折算约 ${energy} ${unit}（汇率 1:${rate} · ${discount === 100 ? '无折扣' : `${discount}%`}）`
+}
+
+async function saveNodeLocPay() {
+  busy.value = true; error.value = ''; feedback.value = ''; nodelocTestResult.value = ''
+  try {
+    const data = await request('/api/admin/commercial/nodeloc-pay', 'POST', {
+      enabled: nodelocPayForm.enabled,
+      baseUrl: nodelocPayForm.baseUrl.trim(),
+      endpointMode: nodelocPayForm.endpointMode,
+      signType: nodelocPayForm.signType,
+      pid: nodelocPayForm.pid.trim(),
+      secret: nodelocPayForm.secret.trim(),
+      privateKey: nodelocPayForm.privateKey.trim(),
+      platformPublicKey: nodelocPayForm.platformPublicKey.trim(),
+      notifyBase: nodelocPayForm.notifyBase.trim(),
+      appCurrency: nodelocPayForm.appCurrency,
+      exchangeRate: Math.max(1, Math.floor(Number(nodelocPayForm.exchangeRate) || 10)),
+      discountPercent: Math.min(100, Math.max(1, Math.floor(Number(nodelocPayForm.discountPercent) || 100))),
+      unitLabel: (nodelocPayForm.unitLabel || '能量').trim(),
+    })
+    applyNodeLocPayConfig(data.config || {}, Boolean(data.configured))
+    feedback.value = data.configured
+      ? `NodeLoc 能量支付（${nodelocPayForm.signType}）配置已加密保存并立即生效`
+      : 'NodeLoc 能量支付配置已保存（当前未启用）'
+  } catch (e) { error.value = (e as Error).message }
+  finally { busy.value = false }
+}
+
+async function testNodeLocPay() {
+  busy.value = true; error.value = ''; feedback.value = ''; nodelocTestResult.value = ''
+  try {
+    const data = await request('/api/admin/commercial/nodeloc-pay/test', 'POST', {})
+    nodelocTestResult.value = `连接成功（${data.signType} · ${data.latencyMs}ms · PID ${data.pid}${data.name ? ` · ${data.name}` : ''}）`
+    feedback.value = data.msg || 'NodeLoc 商户接口连通且签名校验通过'
+  } catch (e) { error.value = (e as Error).message }
+  finally { busy.value = false }
+}
+
+async function syncAdminOrder(ord: any) {
+  if (!ord?.orderNo || syncingOrderNo.value) return
+  syncingOrderNo.value = ord.orderNo; error.value = ''; feedback.value = ''
+  try {
+    const data = await request(`/api/admin/commercial/orders/${encodeURIComponent(ord.orderNo)}/sync`, 'POST', {})
+    await loadTab('epay')
+    feedback.value = data.message || (data.paid ? '查单确认已支付，套餐已生效' : '已完成主动查单')
+  } catch (e) { error.value = (e as Error).message }
+  finally { syncingOrderNo.value = '' }
+}
+
 function formatCents(cents = 0) {
   return `¥${((Number(cents) || 0) / 100).toFixed(2)}`
+}
+
+function formatOrderAmount(ord: any) {
+  if (ord.provider === 'nodeloc' || ord.payType === 'nodeloc' || ord.currency === 'NL_ENERGY') {
+    return `${ord.energyAmount || 0} ${ord.unitLabel || paymentSummary.nodelocUnitLabel || '能量'}`
+  }
+  return formatCents(ord.amountCents)
 }
 
 function payTypeLabel(type: string) {
   if (type === 'alipay') return '支付宝'
   if (type === 'wxpay') return '微信支付'
   if (type === 'qqpay') return 'QQ 钱包'
+  if (type === 'nodeloc') return `NodeLoc ${paymentSummary.nodelocUnitLabel || '能量'}`
   return type
 }
 
 function orderStatusLabel(status: string) {
   if (status === 'paid') return '已支付'
   if (status === 'pending') return '待支付'
+  if (status === 'refunded') return '已退款'
+  if (status === 'failed') return '下单失败'
   if (status === 'closed') return '已关闭'
   return status || '未知'
 }
@@ -508,7 +644,7 @@ watch(() => props.open, (v) => {
             </button>
             <button type="button" :class="{ active: tab === 'epay' }" @click="switchTab('epay')">
               <Icon name="credit-card" :size="15" />
-              <span>易支付与订单</span>
+              <span>支付配置与订单</span>
             </button>
             <button type="button" :class="{ active: tab === 'users' }" @click="switchTab('users')">
               <Icon name="user" :size="15" />
@@ -955,7 +1091,7 @@ watch(() => props.open, (v) => {
                     </label>
                     <label v-if="plan.code !== 'free'" class="adm-check">
                       <input v-model="plan.purchasable" type="checkbox">
-                      <span>开放易支付购买</span>
+                      <span>开放在线购买</span>
                     </label>
                     <label class="adm-check">
                       <input v-model="plan.contactSales" type="checkbox">
@@ -970,6 +1106,16 @@ watch(() => props.open, (v) => {
                   <label class="span-2"><span>定位副标题</span><input v-model="plan.subtitle" placeholder="一句话说明适用人群"></label>
                   <label v-if="plan.code !== 'free'"><span>月付价格（元）</span><input v-model.number="plan.monthlyYuan" type="number" step="0.01" min="0"></label>
                   <label v-if="plan.code !== 'free'"><span>年付价格（元）</span><input v-model.number="plan.yearlyYuan" type="number" step="0.01" min="0"></label>
+                  <label v-if="plan.code !== 'free'">
+                    <span>月付自定义 {{ nodelocPayForm.unitLabel || '能量' }}价（0=自动折算）</span>
+                    <input v-model.number="plan.monthlyEnergyPrice" type="number" step="1" min="0">
+                    <small class="adm-hint">{{ previewPlanEnergy(plan.monthlyYuan, plan.monthlyEnergyPrice) }}</small>
+                  </label>
+                  <label v-if="plan.code !== 'free'">
+                    <span>年付自定义 {{ nodelocPayForm.unitLabel || '能量' }}价（0=自动折算）</span>
+                    <input v-model.number="plan.yearlyEnergyPrice" type="number" step="1" min="0">
+                    <small class="adm-hint">{{ previewPlanEnergy(plan.yearlyYuan, plan.yearlyEnergyPrice) }}</small>
+                  </label>
                   <label><span>服务器上限（0 为不限）</span><input v-model.number="plan.maxServers" type="number" min="0"></label>
                   <label><span>设备上限（0 为不限）</span><input v-model.number="plan.maxDevices" type="number" min="0"></label>
                   <label class="span-2">
@@ -981,14 +1127,16 @@ watch(() => props.open, (v) => {
             </div>
           </div>
 
-          <!-- 10. 易支付与订单 -->
+          <!-- 10. 支付配置与订单（易支付 + NodeLoc 能量并行共存） -->
           <div v-else-if="tab === 'epay'" class="adm-panel">
             <header class="adm-panel-head">
               <div>
-                <h2>易支付配置与在线订单</h2>
-                <p>对接彩虹易支付标准协议（MD5 验签），用户付款回调后自动升级或顺延套餐有效期。</p>
+                <h2>支付配置与在线订单</h2>
+                <p>彩虹易支付与 NodeLoc 能量星球可并行共存；若仅开启 NodeLoc 能量支付，官网定价页将统一按能量单位展示。</p>
               </div>
-              <span class="adm-quota-pill">{{ epayConfigured ? '已启用收款' : '未启用' }}</span>
+              <span class="adm-quota-pill">
+                {{ nodelocPayConfigured && !epayConfigured ? `仅 ${nodelocPayForm.unitLabel || '能量'}收款` : (epayConfigured && nodelocPayConfigured ? '双渠道已启用' : (epayConfigured ? '易支付已启用' : '未启用')) }}
+              </span>
             </header>
 
             <div class="adm-card">
@@ -1038,9 +1186,97 @@ watch(() => props.open, (v) => {
             </div>
 
             <div class="adm-card">
+              <div class="adm-orders-head" style="margin-bottom: 12px;">
+                <div>
+                  <strong>NodeLoc 能量星球支付</strong>
+                  <p class="adm-hint" style="margin: 4px 0 0;">支持 RSA V2 与 MD5 双签名模式、pay/create 服务端下单（或兼容 submit.php），回调均经主动查单二次确认。</p>
+                </div>
+                <span class="adm-quota-pill">{{ nodelocPayConfigured ? '已启用' : '未启用' }}</span>
+              </div>
+              <form class="adm-form-grid" @submit.prevent="saveNodeLocPay">
+                <label class="span-2 adm-check">
+                  <input v-model="nodelocPayForm.enabled" type="checkbox">
+                  <span>启用 NodeLoc 能量支付（仅开启本渠道时，定价页与控制台统一按「{{ nodelocPayForm.unitLabel || '能量' }}」计价展示）</span>
+                </label>
+                <label>
+                  <span>NodeLoc 站点地址</span>
+                  <input v-model="nodelocPayForm.baseUrl" placeholder="https://www.nodeloc.com">
+                </label>
+                <label>
+                  <span>商户 ID（PID）</span>
+                  <input v-model="nodelocPayForm.pid" placeholder="审核通过后的商户号">
+                </label>
+                <label>
+                  <span>下单接口模式</span>
+                  <select v-model="nodelocPayForm.endpointMode">
+                    <option value="create">pay/create 服务端下单（推荐）</option>
+                    <option value="submit">submit.php 浏览器跳转（兼容）</option>
+                  </select>
+                </label>
+                <label>
+                  <span>签名方式</span>
+                  <select v-model="nodelocPayForm.signType">
+                    <option value="RSA">RSA V2（SHA256withRSA，推荐）</option>
+                    <option value="MD5">MD5（兼容旧版）</option>
+                  </select>
+                </label>
+                <label v-if="nodelocPayForm.signType === 'MD5'" class="span-2">
+                  <span>MD5 商户密钥{{ nodelocPayForm.hasSecret ? '（已加密保存，留空不修改）' : '' }}</span>
+                  <input v-model="nodelocPayForm.secret" type="password" placeholder="输入 NodeLoc MD5 商户密钥或留空保持不变">
+                </label>
+                <template v-else>
+                  <label class="span-2">
+                    <span>RSA 商户私钥 PEM{{ nodelocPayForm.hasPrivateKey ? '（已加密保存，留空不修改）' : '' }}</span>
+                    <textarea v-model="nodelocPayForm.privateKey" rows="3" placeholder="粘贴 PKCS#8 / PKCS#1 私钥 PEM（仅服务端加密保存，不返回前端）"></textarea>
+                  </label>
+                  <label class="span-2">
+                    <span>RSA 平台公钥 PEM（用于验签下单应答、查单与回调）</span>
+                    <textarea v-model="nodelocPayForm.platformPublicKey" rows="3" placeholder="粘贴 NodeLoc 平台公钥 PEM 或裸 Base64"></textarea>
+                  </label>
+                </template>
+                <label>
+                  <span>回调根域名（须公网 HTTPS）</span>
+                  <input v-model="nodelocPayForm.notifyBase" placeholder="例如 https://opsdeck.example.com">
+                </label>
+                <label>
+                  <span>单位名称</span>
+                  <input v-model="nodelocPayForm.unitLabel" maxlength="12" placeholder="能量">
+                </label>
+                <label>
+                  <span>NodeLoc 应用所设币种</span>
+                  <select v-model="nodelocPayForm.appCurrency">
+                    <option value="CNY">CNY 人民币（推荐，按应用汇率折能量）</option>
+                    <option value="ENERGY">ENERGY（按能量数 1:1 直传 money）</option>
+                  </select>
+                </label>
+                <label>
+                  <span>兑换汇率（1 元 = X {{ nodelocPayForm.unitLabel || '能量' }}）</span>
+                  <input v-model.number="nodelocPayForm.exchangeRate" type="number" min="1" max="1000000" step="1">
+                </label>
+                <label class="span-2">
+                  <span>默认能量折扣百分比（1~100，如 80 表示 8 折，100 表示无折扣；单个套餐填自定义能量价时优先自定义价）</span>
+                  <input v-model.number="nodelocPayForm.discountPercent" type="number" min="1" max="100" step="1">
+                </label>
+                <div class="adm-form-foot span-2">
+                  <small class="adm-hint">
+                    异步回调：<code>/api/payment/nodeloc/notify</code> · 同步返回：<code>/api/payment/nodeloc/return</code>
+                    <template v-if="nodelocTestResult"> · {{ nodelocTestResult }}</template>
+                  </small>
+                  <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                    <button type="button" class="adm-btn-ghost" :disabled="busy" @click="testNodeLocPay">测试商户连接</button>
+                    <button type="submit" class="adm-btn-primary" :disabled="busy">加密保存 NodeLoc 配置</button>
+                  </div>
+                </div>
+              </form>
+            </div>
+
+            <div class="adm-card">
               <div class="adm-orders-head">
                 <strong>在线支付订单流水</strong>
-                <span class="adm-hint">已成交 {{ paymentSummary.paidCount }} 笔 · 累计实收 {{ formatCents(paymentSummary.totalPaidCents) }}</span>
+                <span class="adm-hint">
+                  易支付成交 {{ paymentSummary.epayPaidCount }} 笔 · 实收 {{ formatCents(paymentSummary.epayTotalPaidCents) }}
+                  · NodeLoc 成交 {{ paymentSummary.nodelocPaidCount }} 笔 · 实收 {{ paymentSummary.nodelocTotalEnergy }} {{ paymentSummary.nodelocUnitLabel || '能量' }}
+                </span>
               </div>
               <div v-if="!paymentOrders.length" class="adm-empty">暂无在线支付订单记录</div>
               <div v-else class="adm-order-list">
@@ -1050,8 +1286,19 @@ watch(() => props.open, (v) => {
                     <small>{{ ord.orderNo }} · {{ ord.username || ord.email || ord.userId }} · {{ payTypeLabel(ord.payType) }}</small>
                   </div>
                   <div class="adm-order-right">
-                    <strong>{{ formatCents(ord.amountCents) }}</strong>
-                    <span class="adm-order-status" :data-status="ord.status">{{ orderStatusLabel(ord.status) }}</span>
+                    <strong>{{ formatOrderAmount(ord) }}</strong>
+                    <div style="display: flex; align-items: center; gap: 6px;">
+                      <span class="adm-order-status" :data-status="ord.status">{{ orderStatusLabel(ord.status) }}</span>
+                      <button
+                        v-if="(ord.provider === 'nodeloc' || ord.payType === 'nodeloc') && ord.status !== 'paid' && ord.status !== 'refunded'"
+                        type="button"
+                        class="adm-btn-ghost sm"
+                        :disabled="syncingOrderNo === ord.orderNo"
+                        @click="syncAdminOrder(ord)"
+                      >
+                        {{ syncingOrderNo === ord.orderNo ? '查单中…' : '查单补单' }}
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1701,6 +1948,11 @@ watch(() => props.open, (v) => {
 .adm-order-status[data-status="pending"] {
   background: rgba(245, 158, 11, 0.18);
   color: #fbbf24;
+}
+.adm-order-status[data-status="failed"],
+.adm-order-status[data-status="refunded"] {
+  background: rgba(239, 68, 68, 0.16);
+  color: #f87171;
 }
 
 @media (max-width: 860px) {
