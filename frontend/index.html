@@ -47,9 +47,10 @@
         try {
           var p = (location.pathname || '/').replace(/\/$/, '') || '/';
           var officialOnly = /^\/invite\/[^/]+$/.test(p) || p === '/desktop/authorize';
+          var isOfficialPath = officialOnly || p === '/plugins' || p === '/pricing' || p === '/changelog' || p === '/community' || p === '/console' || p.indexOf('/console/') === 0 || p === '/admin' || p.indexOf('/admin/') === 0;
           var wsMeta = document.querySelector('meta[name="opsdeck-workspace-only"]');
           var isDesktop = /OpsDeckDesktop\/|Electron\//i.test(navigator.userAgent || '');
-          var isWeb = !officialOnly && ((wsMeta && wsMeta.getAttribute('content') === 'true') || isDesktop || p.indexOf('/web') === 0 || p.indexOf('/app') === 0 || /[?&](log|server|view|tab|workspace|task)=/.test(location.search));
+          var isWeb = !officialOnly && ((wsMeta && wsMeta.getAttribute('content') === 'true') || isDesktop || p.indexOf('/web') === 0 || p.indexOf('/app') === 0 || (!isOfficialPath && /[?&](log|server|view|tab|workspace|task)=/.test(location.search)));
           if (isWeb || window.opsdeckAssistant) return;
           var t = localStorage.getItem('opsdeck.landing.theme') === 'light' ? 'light' : 'dark';
           document.documentElement.setAttribute('data-yd-boot', t);

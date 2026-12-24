@@ -14,16 +14,28 @@ function loadWorkspaceStyles() {
 const App = defineAsyncComponent(() => Promise.all([loadWorkspaceStyles(), import('./App.vue')]).then(([, mod]) => mod.default))
 const OfficialShell = defineAsyncComponent(() => import('virtual:official-shell'))
 
+function isOfficialRoutePath(pathname: string) {
+  const normalized = pathname.replace(/\/$/, '') || '/'
+  if (/^\/invite\/[^/]+$/.test(normalized)) return true
+  if (normalized === '/desktop/authorize') return true
+  if (normalized === '/plugins' || normalized === '/pricing' || normalized === '/changelog' || normalized === '/community') return true
+  if (normalized === '/console' || normalized.startsWith('/console/')) return true
+  if (normalized === '/admin' || normalized.startsWith('/admin/')) return true
+  return false
+}
+
 function shouldEnterWebApp() {
   if (!__OPSDECK_OFFICIAL_ENABLED__) return true
-  // 邀请与桌面授权必须优先保留官网页面，避免桌面环境标识或查询参数改变入口。
-  const officialPath = location.pathname.replace(/\/$/, '')
+  // 官网路由优先保留官网壳层，避免桌面环境标识或查询参数误把官网跳入工作台。
+  const officialPath = (location.pathname || '/').replace(/\/$/, '') || '/'
   if (/^\/invite\/[^/]+$/.test(officialPath) || officialPath === '/desktop/authorize') return false
   // 私有部署由服务端标记直接进入工作台，保留旧桌面根地址连接及原查询参数。
   if (document.querySelector('meta[name="opsdeck-workspace-only"]')?.getAttribute('content') === 'true') return true
   if (desktopEnvironment(navigator).desktop) return true
   const path = location.pathname || '/'
   if (path.startsWith('/web') || path.startsWith('/app')) return true
+  // 明确的官网子路径不受工作台查询参数影响。
+  if (isOfficialRoutePath(path)) return false
   const params = new URLSearchParams(location.search)
   for (const key of ['log', 'server', 'view', 'tab', 'workspace', 'task']) {
     if (params.has(key)) return true
