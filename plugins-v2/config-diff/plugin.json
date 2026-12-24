@@ -3,7 +3,7 @@
   "name": "环境配置对比",
   "description": "对比 YAML、JSON、Properties 和 ENV 配置，保存模板与认可规则，导出脱敏报告。",
   "author": "云舵官方",
-  "version": "2.1.4",
+  "version": "2.1.5",
   "apiVersion": 2,
   "dataVersion": 1,
   "engines": {
@@ -26,7 +26,7 @@
   "files": [
     "dist"
   ],
-  "releaseNotes": "同步公共图标组件（新增 chevron-left 图标），本插件功能无变化。",
+  "releaseNotes": "界面统一升级为 WinShun 风格，引入共享样式表并优化本地文件/粘贴对比、模板管理、配置项表格与脱敏双栏视图、认可规则及操作反馈提示。",
   "contributes": {
     "windows": [
       {

@@ -1,6 +1,6 @@
 {
   "name": "opsdeck-plugin-ai-usage",
-  "version": "2.1.3",
+  "version": "2.1.4",
   "private": true,
   "type": "module",
   "author": "Lethe",
