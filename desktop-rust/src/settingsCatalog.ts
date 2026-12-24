@@ -171,7 +171,7 @@ export const SETTINGS_CATALOG: SettingsCatalogItem[] = [
     page: 'appearance',
     section: 'appearance-seasonal',
     title: '动态飘雪效果',
-    description: '在窗口上层叠加轻柔三层飘雪动画，窗口隐藏或开启性能模式时自动暂停。',
+    description: '六角枝晶冰花、焦外雪团与阵风景深飘雪动画（默认开启），窗口隐藏或开启性能模式时自动暂停。',
     keywords: ['飘雪', '下雪', '雪花', 'snow', 'snowfall']
   },
 

@@ -383,6 +383,7 @@ function reopenChristmasSkin() {
   props.preferences.seasonalDismissedSeason = ''
   props.preferences.seasonalDecorations = true
   props.preferences.seasonalFullTheme = true
+  props.preferences.seasonalSnowfall = true
   emit('save')
 }
 
@@ -1415,7 +1416,7 @@ onUnmounted(() => {
                 <SettingsRow
                   item-id="seasonalSnowfall"
                   title="动态飘雪效果"
-                  description="轻柔三层景深飘雪动画（默认关闭）。窗口隐藏、开启性能模式或系统减少动态效果时自动暂停。"
+                  description="六角枝晶冰花、焦外虚化雪团与阵风摇曳景深飘雪（默认开启）。窗口隐藏、开启性能模式或系统减少动态效果时自动暂停。"
                   :flashing="flashingId === 'seasonalSnowfall'"
                 >
                   <SettingsToggle

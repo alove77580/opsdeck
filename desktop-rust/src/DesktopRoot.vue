@@ -315,6 +315,7 @@ async function applySeasonalAction(kind: 'full' | 'decor' | 'dismiss', event?: M
       preferences.seasonalDismissedSeason = ''
       preferences.seasonalDecorations = true
       preferences.seasonalFullTheme = kind === 'full'
+      if (kind === 'full') preferences.seasonalSnowfall = true
     }
     appearance()
   }

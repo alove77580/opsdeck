@@ -81,7 +81,7 @@ impl Default for Preferences {
             seasonal_mode: "auto".into(),
             seasonal_decorations: true,
             seasonal_full_theme: true,
-            seasonal_snowfall: false,
+            seasonal_snowfall: true,
             seasonal_accepted_season: String::new(),
             seasonal_dismissed_season: String::new(),
             seasonal_last_version: String::new(),
