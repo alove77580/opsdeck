@@ -18,6 +18,7 @@ import {
 import { desktopAction, openExternalUrl, PROJECT_GITHUB_URL, type DesktopPreferences } from './desktopClient'
 import { desktopConfirm } from './desktopDialogs'
 import { isBackgroundInactive, onBackgroundActivityChange } from './backgroundActivity'
+import { getChristmasSeasonKey, isChristmasWindow, readSeasonalPreviewOverride, resolveSeasonalState } from './seasonalTheme'
 
 const props = defineProps<{
   preferences: DesktopPreferences
@@ -349,6 +350,41 @@ const themeSegOptions = [
   { value: 'light', label: '浅色' },
   { value: 'dark', label: '深色' }
 ]
+const seasonalModeOptions = [
+  { value: 'auto', label: '自动限时' },
+  { value: 'christmas', label: '手动开启' },
+  { value: 'off', label: '关闭' }
+]
+const seasonalPreview = readSeasonalPreviewOverride()
+const seasonalState = computed(() =>
+  resolveSeasonalState(props.preferences, { appVersion: props.version, preview: seasonalPreview })
+)
+const seasonalStatusText = computed(() => {
+  const s = seasonalState.value
+  if (s.mode === 'off') return '已关闭'
+  if (s.mode === 'christmas') return '手动常驻开启中'
+  if (s.inWindow && s.active) return '节日限时生效中 · 25 日后自动恢复'
+  if (s.inWindow) return '活动期内未开启 · 可在此一键换上'
+  if (s.expiredAuto) return '已过 25 日并自动恢复原皮肤'
+  return '非节日时段 · 每年 12 月 1–25 日自动提示'
+})
+function ensureSeasonalActiveOnToggle(key: 'seasonalDecorations' | 'seasonalFullTheme' | 'seasonalSnowfall', value: boolean) {
+  props.preferences[key] = value
+  if (!value) return
+  if (props.preferences.seasonalMode === 'off' || !isChristmasWindow()) {
+    props.preferences.seasonalMode = 'christmas'
+  } else {
+    props.preferences.seasonalAcceptedSeason = getChristmasSeasonKey()
+  }
+}
+function reopenChristmasSkin() {
+  props.preferences.seasonalMode = isChristmasWindow() ? 'auto' : 'christmas'
+  props.preferences.seasonalAcceptedSeason = getChristmasSeasonKey()
+  props.preferences.seasonalDismissedSeason = ''
+  props.preferences.seasonalDecorations = true
+  props.preferences.seasonalFullTheme = true
+  emit('save')
+}
 
 function onPickServiceProfile(val: string) {
   const next = val === 'self_hosted' ? 'self_hosted' : 'official'
@@ -1128,6 +1164,31 @@ onUnmounted(() => {
                     />
                     <SettingsToggle v-else-if="entry.item.id === 'auroraGlow'" v-model="preferences.auroraGlow" aria-label="炫彩流光效果" />
                     <SettingsToggle v-else-if="entry.item.id === 'desktopPet'" v-model="preferences.desktopPet" aria-label="显示小柚助手" />
+                    <SettingsSegmented
+                      v-else-if="entry.item.id === 'seasonalMode'"
+                      v-model="preferences.seasonalMode"
+                      :options="seasonalModeOptions"
+                      size="sm"
+                      aria-label="圣诞皮肤模式"
+                    />
+                    <SettingsToggle
+                      v-else-if="entry.item.id === 'seasonalDecorations'"
+                      :model-value="preferences.seasonalDecorations"
+                      aria-label="节日装扮"
+                      @update:model-value="(val: boolean) => ensureSeasonalActiveOnToggle('seasonalDecorations', val)"
+                    />
+                    <SettingsToggle
+                      v-else-if="entry.item.id === 'seasonalFullTheme'"
+                      :model-value="preferences.seasonalFullTheme"
+                      aria-label="完整暖冬主题"
+                      @update:model-value="(val: boolean) => ensureSeasonalActiveOnToggle('seasonalFullTheme', val)"
+                    />
+                    <SettingsToggle
+                      v-else-if="entry.item.id === 'seasonalSnowfall'"
+                      :model-value="preferences.seasonalSnowfall"
+                      aria-label="动态飘雪效果"
+                      @update:model-value="(val: boolean) => ensureSeasonalActiveOnToggle('seasonalSnowfall', val)"
+                    />
 
                     <!-- 通知 -->
                     <SettingsToggle v-else-if="entry.item.id === 'notifications'" v-model="preferences.notifications" aria-label="系统通知" />
@@ -1297,8 +1358,71 @@ onUnmounted(() => {
                   :flashing="flashingId === 'theme'"
                 >
                   <template #body>
-                    <SettingsThemePicker v-model="config.theme" />
+                    <SettingsThemePicker v-model="config.theme" :christmas="seasonalState.fullThemeActive" />
                   </template>
+                </SettingsRow>
+              </SettingsSectionCard>
+
+              <SettingsSectionCard title="圣诞暖冬皮肤" icon="sparkles">
+                <template #action>
+                  <button
+                    v-if="!seasonalState.active"
+                    type="button"
+                    class="desktop-secondary ws-head-btn"
+                    @click="reopenChristmasSkin"
+                  >
+                    {{ seasonalState.expiredAuto ? '重新开启圣诞皮肤' : '立即换上圣诞装扮' }}
+                  </button>
+                  <span v-else class="quiet-badge active">{{ seasonalStatusText }}</span>
+                </template>
+                <SettingsRow
+                  item-id="seasonalMode"
+                  title="圣诞皮肤模式"
+                  :description="`当前状态：${seasonalStatusText}。每年 12 月 1–25 日自动提示，25 日过后自动恢复原皮肤；之后随时可切为“手动开启”重新启用。`"
+                  :flashing="flashingId === 'seasonalMode'"
+                >
+                  <SettingsSegmented
+                    v-model="preferences.seasonalMode"
+                    :options="seasonalModeOptions"
+                    size="sm"
+                    aria-label="圣诞皮肤模式"
+                  />
+                </SettingsRow>
+                <SettingsRow
+                  item-id="seasonalDecorations"
+                  title="节日装扮"
+                  description="为左上角云舵图标戴上圣诞帽，并在右上角悬挂阻尼轻摆挂饰与金绿/金红导航细条（平时零空闲开销）。"
+                  :flashing="flashingId === 'seasonalDecorations'"
+                >
+                  <SettingsToggle
+                    :model-value="preferences.seasonalDecorations"
+                    aria-label="节日装扮"
+                    @update:model-value="(val: boolean) => ensureSeasonalActiveOnToggle('seasonalDecorations', val)"
+                  />
+                </SettingsRow>
+                <SettingsRow
+                  item-id="seasonalFullTheme"
+                  title="完整暖冬主题"
+                  description="浅色采用暖冬奶油与松绿主色，深色采用烘焙可可与烛光暖金，并搭配四角羽化松枝插画与边缘静雪点。"
+                  :flashing="flashingId === 'seasonalFullTheme'"
+                >
+                  <SettingsToggle
+                    :model-value="preferences.seasonalFullTheme"
+                    aria-label="完整暖冬主题"
+                    @update:model-value="(val: boolean) => ensureSeasonalActiveOnToggle('seasonalFullTheme', val)"
+                  />
+                </SettingsRow>
+                <SettingsRow
+                  item-id="seasonalSnowfall"
+                  title="动态飘雪效果"
+                  description="轻柔三层景深飘雪动画（默认关闭）。窗口隐藏、开启性能模式或系统减少动态效果时自动暂停。"
+                  :flashing="flashingId === 'seasonalSnowfall'"
+                >
+                  <SettingsToggle
+                    :model-value="preferences.seasonalSnowfall"
+                    aria-label="动态飘雪效果"
+                    @update:model-value="(val: boolean) => ensureSeasonalActiveOnToggle('seasonalSnowfall', val)"
+                  />
                 </SettingsRow>
               </SettingsSectionCard>
 

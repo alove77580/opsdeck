@@ -7,6 +7,7 @@ import './style.css'
 import './login.css'
 import './opsdeck.css'
 import './liquid-glass.css'
+import './seasonal-christmas.css'
 import './ui-effects.css'
 
 createApp(App).mount('#app')

@@ -4,11 +4,14 @@ import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import Icon from './Icon.vue'
 import { desktopAction, desktopRequest } from './desktopClient'
 import { themeWaveTransition } from './uiEffects'
+import { resolveSeasonalState } from './seasonalTheme'
 
 const state = ref<any>(null)
 const error = ref('')
 const pending = ref(false)
 const localTheme = ref<'dark' | 'light'>('dark')
+const localSkin = ref<'default' | 'christmas'>('default')
+const localDecor = ref<'none' | 'christmas'>('none')
 
 const resolvedTheme = computed<'dark' | 'light'>(() => {
   const configured = state.value?.config?.theme
@@ -35,9 +38,13 @@ const routeLabel = computed(() => {
   return localAccelerate.value ? `${base} + 本机加速` : base
 })
 
-function applyTheme(theme: 'dark' | 'light', glass = 'full') {
+function applyTheme(theme: 'dark' | 'light', glass = 'full', skin?: string, decor?: string) {
   document.documentElement.dataset.rustTheme = theme
   document.documentElement.dataset.rustGlass = glass
+  if (skin === 'christmas' || skin === 'default') localSkin.value = skin
+  if (decor === 'christmas' || decor === 'none') localDecor.value = decor
+  document.documentElement.dataset.rustSkin = localSkin.value
+  document.documentElement.dataset.rustDecor = localDecor.value
 }
 
 const trayEl = ref<HTMLElement | null>(null)
@@ -59,7 +66,13 @@ async function refresh() {
   try {
     state.value = await desktopRequest('status')
     if (!pendingThemeValue) {
-      applyTheme(resolvedTheme.value, state.value?.config?.glass || 'full')
+      const prefs = state.value?.desktop?.preferences
+      if (prefs) {
+        const s = resolveSeasonalState(prefs, { appVersion: state.value?.desktop?.version })
+        applyTheme(resolvedTheme.value, state.value?.config?.glass || 'full', s.fullThemeActive ? 'christmas' : 'default', s.decorActive ? 'christmas' : 'none')
+      } else {
+        applyTheme(resolvedTheme.value, state.value?.config?.glass || 'full')
+      }
     }
     void syncTrayHeight(true)
   } catch (cause) {
@@ -67,10 +80,12 @@ async function refresh() {
     try {
       const saved = JSON.parse(localStorage.getItem('opsdeck-rust-appearance') || '{}')
       localTheme.value = saved.theme === 'light' ? 'light' : 'dark'
+      if (saved.skin === 'christmas' || saved.skin === 'default') localSkin.value = saved.skin
+      if (saved.decor === 'christmas' || saved.decor === 'none') localDecor.value = saved.decor
     } catch {
       localTheme.value = 'dark'
     }
-    applyTheme(localTheme.value)
+    applyTheme(localTheme.value, 'full', localSkin.value, localDecor.value)
     if (location.protocol !== 'http:' && location.protocol !== 'https:') {
       error.value = (cause as Error).message
     }
@@ -89,7 +104,7 @@ async function toggleTheme(event?: MouseEvent) {
     if (state.value?.config) state.value.config.theme = next
     applyTheme(next, state.value?.config?.glass || 'full')
   })
-  try { localStorage.setItem('opsdeck-rust-appearance', JSON.stringify({ theme: next, glass: state.value?.config?.glass || 'full' })) } catch { /* 忽略 */ }
+  try { localStorage.setItem('opsdeck-rust-appearance', JSON.stringify({ theme: next, glass: state.value?.config?.glass || 'full', skin: localSkin.value, decor: localDecor.value })) } catch { /* 忽略 */ }
   if (state.value?.config) {
     try {
       await desktopRequest('preferences', {
@@ -149,7 +164,7 @@ const routes = [
 ] as const
 
 function handleThemeSync(event: Event) {
-  const detail = (event as CustomEvent<{ theme?: string; resolvedTheme?: 'dark' | 'light'; glass?: string }>).detail
+  const detail = (event as CustomEvent<{ theme?: string; resolvedTheme?: 'dark' | 'light'; glass?: string; skin?: string; decor?: string }>).detail
   if (!detail) return
   const rawTheme = detail.theme
   const resolved: 'dark' | 'light' =
@@ -164,7 +179,7 @@ function handleThemeSync(event: Event) {
   localTheme.value = resolved
   if (state.value?.config && rawTheme) state.value.config.theme = rawTheme
   if (state.value?.config && detail.glass) state.value.config.glass = detail.glass
-  applyTheme(resolved, detail.glass || state.value?.config?.glass || 'full')
+  applyTheme(resolved, detail.glass || state.value?.config?.glass || 'full', detail.skin, detail.decor)
 }
 
 onMounted(() => {
@@ -190,7 +205,7 @@ onUnmounted(() => {
   <main ref="trayEl" class="desktop-tray">
     <header class="tray-hero">
       <div class="desktop-tray-brand">
-        <span class="tray-emblem"><Icon name="compass" :size="18" /></span>
+        <span class="tray-emblem"><img v-if="localDecor === 'christmas'" class="tray-christmas-hat" src="/seasonal/santa-hat.svg" alt="" draggable="false"><Icon name="compass" :size="18" /></span>
         <div class="tray-brand-text">
           <div class="tray-brand-row">
             <strong>云舵</strong>

@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 88 176" fill="none" role="img" aria-label="圣诞挂饰">
+  <defs>
+    <linearGradient id="xm-cord" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#a8762c"/>
+      <stop offset="0.5" stop-color="#f3d085"/>
+      <stop offset="1" stop-color="#9e6d24"/>
+    </linearGradient>
+    <linearGradient id="xm-ribbon-l" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#d8453d"/>
+      <stop offset="0.55" stop-color="#aa2420"/>
+      <stop offset="1" stop-color="#6e1312"/>
+    </linearGradient>
+    <linearGradient id="xm-ribbon-r" x1="1" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#e04e44"/>
+      <stop offset="0.5" stop-color="#b12722"/>
+      <stop offset="1" stop-color="#741614"/>
+    </linearGradient>
+    <radialGradient id="xm-bauble" cx="35%" cy="32%" r="68%">
+      <stop offset="0" stop-color="#ff8f7a"/>
+      <stop offset="0.28" stop-color="#d33730"/>
+      <stop offset="0.72" stop-color="#8f1818"/>
+      <stop offset="1" stop-color="#530d0e"/>
+    </radialGradient>
+    <radialGradient id="xm-bell" cx="36%" cy="30%" r="72%">
+      <stop offset="0" stop-color="#fff0b8"/>
+      <stop offset="0.35" stop-color="#e9b859"/>
+      <stop offset="0.78" stop-color="#b07a24"/>
+      <stop offset="1" stop-color="#71490f"/>
+    </radialGradient>
+    <linearGradient id="xm-cap" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#a26e22"/>
+      <stop offset="0.45" stop-color="#fae09c"/>
+      <stop offset="1" stop-color="#8d5d1a"/>
+    </linearGradient>
+    <filter id="xm-shadow" x="-30%" y="-15%" width="160%" height="145%">
+      <feDropShadow dx="0" dy="4" stdDeviation="3.2" flood-color="#2b120b" flood-opacity="0.28"/>
+    </filter>
+  </defs>
+
+  <g filter="url(#xm-shadow)">
+    <!-- 顶部悬线 -->
+    <rect x="42.5" y="0" width="3" height="28" rx="1.5" fill="url(#xm-cord)"/>
+    <circle cx="44" cy="24" r="3.5" stroke="url(#xm-cord)" stroke-width="1.8"/>
+
+    <!-- 蝴蝶结后松针 -->
+    <g stroke-linecap="round">
+      <path d="M44 33 L18 24 M44 34 L15 36 M44 35 L21 46" stroke="#2f6c4c" stroke-width="2.4"/>
+      <path d="M44 33 L70 24 M44 34 L73 36 M44 35 L67 46" stroke="#2f6c4c" stroke-width="2.4"/>
+      <path d="M44 33 L24 27 M44 35 L64 27" stroke="#5b9c74" stroke-width="1.3"/>
+    </g>
+
+    <!-- 丝带垂尾 -->
+    <path d="M39 36 C33 48, 25 60, 19 72 L29 69 L33 77 C36 62, 41 48, 43 38 Z" fill="url(#xm-ribbon-l)"/>
+    <path d="M49 36 C55 48, 63 60, 69 72 L59 69 L55 77 C52 62, 47 48, 45 38 Z" fill="url(#xm-ribbon-r)"/>
+
+    <!-- 丝绒蝴蝶结双翼 -->
+    <path d="M42 33 C30 20, 14 21, 14 33 C14 44, 29 45, 42 36 Z" fill="url(#xm-ribbon-l)"/>
+    <path d="M46 33 C58 20, 74 21, 74 33 C74 44, 59 45, 46 36 Z" fill="url(#xm-ribbon-r)"/>
+    <path d="M21 31 C25 26, 33 27, 39 32" stroke="#f28c7d" stroke-opacity="0.45" stroke-width="1.6" stroke-linecap="round"/>
+    <path d="M67 31 C63 26, 55 27, 49 32" stroke="#f49788" stroke-opacity="0.42" stroke-width="1.6" stroke-linecap="round"/>
+    <!-- 中心结与小金珠 -->
+    <rect x="37" y="27" width="14" height="12" rx="5.5" fill="#9a1e1c"/>
+    <rect x="38.5" y="28.5" width="11" height="4" rx="2" fill="#e0655a" opacity="0.45"/>
+
+    <!-- 下垂金链 -->
+    <rect x="43" y="39" width="2" height="39" rx="1" fill="url(#xm-cord)"/>
+    <circle cx="44" cy="79" r="3.6" stroke="url(#xm-cord)" stroke-width="1.8"/>
+
+    <!-- 圣诞彩球帽与主体 -->
+    <rect x="35" y="81" width="18" height="8" rx="3" fill="url(#xm-cap)"/>
+    <circle cx="44" cy="112" r="24" fill="url(#xm-bauble)"/>
+    <!-- 彩球腰饰金线与微星 -->
+    <path d="M21 112 Q44 123 67 112" stroke="#f5ce7c" stroke-opacity="0.72" stroke-width="2" fill="none"/>
+    <path d="M22.5 106 Q44 116 65.5 106" stroke="#f5ce7c" stroke-opacity="0.34" stroke-width="1.1" fill="none"/>
+    <path d="M44 97 L45.8 102.2 L51 104 L45.8 105.8 L44 111 L42.2 105.8 L37 104 L42.2 102.2 Z" fill="#fae2a2" opacity="0.92"/>
+    <path d="M55 119 L56 121.6 L58.6 122.6 L56 123.6 L55 126.2 L54 123.6 L51.4 122.6 L54 121.6 Z" fill="#fae2a2" opacity="0.78"/>
+    <!-- 玻璃镜面高光 -->
+    <ellipse cx="33.5" cy="100.5" rx="6.2" ry="9.5" transform="rotate(-24 33.5 100.5)" fill="#fff5eb" opacity="0.32"/>
+    <circle cx="30" cy="96.5" r="2.6" fill="#ffffff" opacity="0.65"/>
+
+    <!-- 底部小金铃铛 -->
+    <rect x="43.2" y="136" width="1.6" height="10" rx="0.8" fill="url(#xm-cord)"/>
+    <path d="M34 159 C34 150, 38.2 145.5, 44 145.5 C49.8 145.5, 54 150, 54 159 L56.5 162.5 C57 163.3, 56.4 164.3, 55.4 164.3 L32.6 164.3 C31.6 164.3, 31 163.3, 31.5 162.5 Z" fill="url(#xm-bell)"/>
+    <circle cx="44" cy="166.5" r="3.4" fill="#9c6b1f"/>
+    <circle cx="43.2" cy="165.5" r="1.1" fill="#fff3c6" opacity="0.75"/>
+    <path d="M39 151.5 C38 154, 37.8 157, 38 159" stroke="#fff6d6" stroke-opacity="0.58" stroke-width="1.8" stroke-linecap="round"/>
+  </g>
+</svg>

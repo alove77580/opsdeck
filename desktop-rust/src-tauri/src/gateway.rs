@@ -56,27 +56,37 @@ const WAN_ENDPOINT: &str = match option_env!("OPSDECK_DEFAULT_WAN") {
 };
 const LOCAL_TOKEN_HEADER: &str = "x-autoship-local-token";
 
-static CURRENT_APPEARANCE: std::sync::OnceLock<std::sync::Mutex<(String, String)>> =
+static CURRENT_APPEARANCE: std::sync::OnceLock<std::sync::Mutex<(String, String, String, String)>> =
     std::sync::OnceLock::new();
 
 fn set_current_appearance(theme: &str, glass: &str) {
-    let lock =
-        CURRENT_APPEARANCE.get_or_init(|| std::sync::Mutex::new(("dark".into(), "full".into())));
+    let lock = CURRENT_APPEARANCE
+        .get_or_init(|| std::sync::Mutex::new(("dark".into(), "full".into(), "default".into(), "none".into())));
     if let Ok(mut guard) = lock.lock() {
-        *guard = (theme.into(), glass.into());
+        guard.0 = theme.into();
+        guard.1 = glass.into();
     }
 }
 
-/// 生成跨窗口外观同步脚本：兼容 `system` 跟随系统解析，并供新开插件窗口首帧注入与运行中广播复用。
+fn set_current_seasonal(skin: &str, decor: &str) {
+    let lock = CURRENT_APPEARANCE
+        .get_or_init(|| std::sync::Mutex::new(("dark".into(), "full".into(), "default".into(), "none".into())));
+    if let Ok(mut guard) = lock.lock() {
+        guard.2 = skin.into();
+        guard.3 = decor.into();
+    }
+}
+
+/// 生成跨窗口外观同步脚本：兼容 `system` 跟随系统解析及节日皮肤状态，供新开插件窗口首帧注入与运行中广播复用。
 pub fn appearance_sync_script() -> String {
-    let (theme, glass) = CURRENT_APPEARANCE
-        .get_or_init(|| std::sync::Mutex::new(("dark".into(), "full".into())))
+    let (theme, glass, skin, decor) = CURRENT_APPEARANCE
+        .get_or_init(|| std::sync::Mutex::new(("dark".into(), "full".into(), "default".into(), "none".into())))
         .lock()
         .map(|g| g.clone())
-        .unwrap_or_else(|_| ("dark".into(), "full".into()));
+        .unwrap_or_else(|_| ("dark".into(), "full".into(), "default".into(), "none".into()));
     format!(
-        "(function(){{var t='{}',g='{}';var apply=function(){{var r=t==='system'?(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):t;if(document.documentElement){{document.documentElement.dataset.rustTheme=r;document.documentElement.dataset.rustGlass=g;}}window.dispatchEvent(new CustomEvent('yunduo:theme-sync',{{detail:{{theme:t,resolvedTheme:r,glass:g}}}}));}};apply();if(document.readyState==='loading'){{document.addEventListener('DOMContentLoaded',apply,{{once:true}});}}}})();",
-        theme, glass
+        "(function(){{var t='{}',g='{}',s='{}',d='{}';var apply=function(){{var r=t==='system'?(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):t;if(document.documentElement){{document.documentElement.dataset.rustTheme=r;document.documentElement.dataset.rustGlass=g;document.documentElement.dataset.rustSkin=s;document.documentElement.dataset.rustDecor=d;}}window.dispatchEvent(new CustomEvent('yunduo:theme-sync',{{detail:{{theme:t,resolvedTheme:r,glass:g,skin:s,decor:d}}}}));}};apply();if(document.readyState==='loading'){{document.addEventListener('DOMContentLoaded',apply,{{once:true}});}}}})();",
+        theme, glass, skin, decor
     )
 }
 
@@ -1043,7 +1053,17 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
         }
         *state.config.write().await = config.clone();
         set_current_appearance(&config.theme, &config.glass);
-        // 统一广播外观到主窗口、托盘与所有已打开插件窗口，保持全客户端深浅色一致。
+        if let Some(skin) = value.get("skin").and_then(|v| v.as_str()) {
+            if matches!(skin, "default" | "christmas") {
+                let decor = value
+                    .get("decor")
+                    .and_then(|v| v.as_str())
+                    .filter(|d| matches!(*d, "none" | "christmas"))
+                    .unwrap_or("none");
+                set_current_seasonal(skin, decor);
+            }
+        }
+        // 统一广播外观到主窗口、托盘与所有已打开插件窗口，保持全客户端深浅色与节日皮肤一致。
         let sync_js = appearance_sync_script();
         for (_label, win) in state.app.webview_windows() {
             let _ = win.eval(&sync_js);

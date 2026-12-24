@@ -41,6 +41,13 @@ pub struct Preferences {
     pub suspend_in_background: bool,
     pub aurora_glow: bool,
     pub desktop_pet: bool,
+    pub seasonal_mode: String,
+    pub seasonal_decorations: bool,
+    pub seasonal_full_theme: bool,
+    pub seasonal_snowfall: bool,
+    pub seasonal_accepted_season: String,
+    pub seasonal_dismissed_season: String,
+    pub seasonal_last_version: String,
     pub auto_check_updates: bool,
     pub auto_download_updates: bool,
     pub update_channel: String,
@@ -71,6 +78,13 @@ impl Default for Preferences {
             suspend_in_background: true,
             aurora_glow: true,
             desktop_pet: true,
+            seasonal_mode: "auto".into(),
+            seasonal_decorations: true,
+            seasonal_full_theme: true,
+            seasonal_snowfall: false,
+            seasonal_accepted_season: String::new(),
+            seasonal_dismissed_season: String::new(),
+            seasonal_last_version: String::new(),
             auto_check_updates: true,
             auto_download_updates: true,
             update_channel: "stable".into(),
@@ -394,6 +408,13 @@ fn minute(value: &str) -> Option<u32> {
 fn validate(prefs: &Preferences) -> Result<(), String> {
     if !["stable", "beta"].contains(&prefs.update_channel.as_str()) {
         return Err("更新通道必须为稳定版或抢先版".into());
+    }
+    if !["auto", "christmas", "off"].contains(&prefs.seasonal_mode.as_str())
+        || prefs.seasonal_accepted_season.len() > 48
+        || prefs.seasonal_dismissed_season.len() > 48
+        || prefs.seasonal_last_version.len() > 48
+    {
+        return Err("节日皮肤设置格式不正确".into());
     }
     if !["tray", "quit"].contains(&prefs.close_action.as_str())
         || !prefs.zoom_factor.is_finite()

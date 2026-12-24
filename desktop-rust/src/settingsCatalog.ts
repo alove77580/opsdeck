@@ -54,7 +54,7 @@ export interface SettingsSearchMatch {
 
 export const SETTINGS_TABS: SettingsTabMeta[] = [
   { id: 'general', label: '通用', icon: 'settings', keywords: ['常规', '启动', '快捷键', '托盘', 'general'] },
-  { id: 'appearance', label: '外观', icon: 'palette', keywords: ['主题', '深色', '浅色', '暗色', '流光', '玻璃', '小柚', 'appearance'] },
+  { id: 'appearance', label: '外观', icon: 'palette', keywords: ['主题', '深色', '浅色', '暗色', '流光', '玻璃', '圣诞', '节日', '暖冬', '飘雪', '小柚', 'appearance'] },
   { id: 'notifications', label: '通知', icon: 'bell', keywords: ['消息', '提醒', '声音', '免打扰', '托盘', 'notification'] },
   { id: 'connection', label: '连接', icon: 'globe', keywords: ['网络', '服务', '中继', '内网', '外网', '直连', 'connection'] },
   { id: 'performance', label: '性能', icon: 'activity', keywords: ['内存', '进程', 'CPU', '回收', '流畅', 'performance'] },
@@ -66,6 +66,7 @@ export const SETTINGS_TABS: SettingsTabMeta[] = [
 export const SETTINGS_SECTIONS: Record<string, SettingsSectionMeta> = {
   'general-window': { id: 'general-window', page: 'general', title: '启动与窗口', icon: 'sliders' },
   'appearance-theme': { id: 'appearance-theme', page: 'appearance', title: '主题与窗口质感', icon: 'palette' },
+  'appearance-seasonal': { id: 'appearance-seasonal', page: 'appearance', title: '圣诞暖冬皮肤', icon: 'sparkles' },
   'appearance-effects': { id: 'appearance-effects', page: 'appearance', title: '视觉与显示', icon: 'sparkles' },
   'notif-alerts': { id: 'notif-alerts', page: 'notifications', title: '消息提醒', icon: 'bell' },
   'notif-quiet': { id: 'notif-quiet', page: 'notifications', title: '免打扰时段', icon: 'moon' },
@@ -139,6 +140,39 @@ export const SETTINGS_CATALOG: SettingsCatalogItem[] = [
     title: '显示小柚助手',
     description: '在工作区中显示悬浮助手入口。',
     keywords: ['桌宠', '悬浮球', '小柚', '助手', 'pet', 'assistant']
+  },
+  {
+    id: 'seasonalMode',
+    page: 'appearance',
+    section: 'appearance-seasonal',
+    title: '圣诞皮肤模式',
+    description: '“自动限时”会在 12 月 1–25 日提示，25 日过后自动恢复原皮肤；之后可随时切回“手动开启”。',
+    keywords: ['圣诞', '节日', '皮肤', '暖冬', '装扮', 'christmas', 'seasonal', 'holiday'],
+    options: ['自动限时', '手动开启', '关闭']
+  },
+  {
+    id: 'seasonalDecorations',
+    page: 'appearance',
+    section: 'appearance-seasonal',
+    title: '节日装扮',
+    description: '为左上角云舵图标戴上圣诞帽，并在右上角挂起阻尼轻摆挂饰与金绿/金红导航细条。',
+    keywords: ['圣诞帽', '挂饰', '装扮', '装饰', 'ornament', 'hat']
+  },
+  {
+    id: 'seasonalFullTheme',
+    page: 'appearance',
+    section: 'appearance-seasonal',
+    title: '完整暖冬主题',
+    description: '启用暖奶油松绿（浅色）/ 烘焙可可烛光金（深色）配色、四角羽化松枝插画与边缘静雪点。',
+    keywords: ['暖冬', '奶油', '松绿', '可可', '插画', '圣诞主题']
+  },
+  {
+    id: 'seasonalSnowfall',
+    page: 'appearance',
+    section: 'appearance-seasonal',
+    title: '动态飘雪效果',
+    description: '在窗口上层叠加轻柔三层飘雪动画，窗口隐藏或开启性能模式时自动暂停。',
+    keywords: ['飘雪', '下雪', '雪花', 'snow', 'snowfall']
   },
 
   // 通知
