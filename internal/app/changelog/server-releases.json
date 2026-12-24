@@ -1,5 +1,68 @@
 [
   {
+    "version": "0.2.83",
+    "date": "2026-12-24",
+    "summary": [
+      "补齐四端近期精修更新日志并修复发版前日志生成与官网解析",
+      "升级 vite 至 7.3.8、dompurify 至 3.5.2 修复安全审计漏洞",
+      "优化官网手机端首屏加载，剥离工作台样式并增加骨架预加载"
+    ],
+    "items": [
+      {
+        "category": "fix",
+        "title": "补齐四端近期精修更新日志并修复发版前日志生成与官网解析",
+        "description": "补齐四端近期精修更新日志并修复发版前日志生成与官网解析"
+      },
+      {
+        "category": "fix",
+        "title": "升级 vite 至 7.3.8、dompurify 至 3.5.2 修复安全审计漏洞",
+        "description": "升级 vite 至 7.3.8、dompurify 至 3.5.2 修复安全审计漏洞"
+      },
+      {
+        "category": "performance",
+        "title": "优化官网手机端首屏加载，剥离工作台样式并增加骨架预加载",
+        "description": "优化官网手机端首屏加载，剥离工作台样式并增加骨架预加载"
+      },
+      {
+        "category": "feature",
+        "title": "服务端、飞牛 fpk 与中继改为按真实改动生成更新日志",
+        "description": "服务端、飞牛 fpk 与中继改为按真实改动生成更新日志"
+      },
+      {
+        "category": "feature",
+        "title": "官网更新日志改为免登录读取 GitHub 并支持四端筛选",
+        "description": "官网更新日志改为免登录读取 GitHub 并支持四端筛选"
+      },
+      {
+        "category": "feature",
+        "title": "新增社区讨论单页与目标Star解锁微信群后管设置",
+        "description": "新增社区讨论单页与目标Star解锁微信群后管设置"
+      },
+      {
+        "category": "feature",
+        "title": "官网下载区支持飞牛 fnOS 双架构 .fpk",
+        "description": "官网下载区支持飞牛 fnOS 双架构 .fpk"
+      },
+      {
+        "category": "feature",
+        "title": "新增官网更新日志页与社区下拉导航",
+        "description": "新增官网更新日志页与社区下拉导航"
+      }
+    ],
+    "fnosItems": [
+      {
+        "category": "feature",
+        "title": "服务端发布工作流并入飞牛 fnOS 双架构 .fpk 打包",
+        "description": "服务端发布工作流并入飞牛 fnOS 双架构 .fpk 打包"
+      },
+      {
+        "category": "feature",
+        "title": "新增飞牛 fnOS 双架构 Native 原生 .fpk 打包模板与构建脚本",
+        "description": "新增飞牛 fnOS 双架构 Native 原生 .fpk 打包模板与构建脚本"
+      }
+    ]
+  },
+  {
     "version": "0.2.82",
     "date": "2026-12-23",
     "summary": [
