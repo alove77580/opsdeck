@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 56" fill="none" role="img" aria-label="圣诞帽">
+  <defs>
+    <linearGradient id="sh-velvet" x1="12" y1="8" x2="54" y2="42" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#e34d42"/>
+      <stop offset="0.52" stop-color="#b82722"/>
+      <stop offset="1" stop-color="#761515"/>
+    </linearGradient>
+    <linearGradient id="sh-fur" x1="0" y1="26" x2="0" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fffdf8"/>
+      <stop offset="0.65" stop-color="#f3e9db"/>
+      <stop offset="1" stop-color="#dac8b2"/>
+    </linearGradient>
+    <radialGradient id="sh-pom" cx="38%" cy="32%" r="68%">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.65" stop-color="#f4eadc"/>
+      <stop offset="1" stop-color="#d5c2ab"/>
+    </radialGradient>
+    <filter id="sh-shadow" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="2.5" stdDeviation="2" flood-color="#2a110b" flood-opacity="0.28"/>
+    </filter>
+  </defs>
+  <g filter="url(#sh-shadow)">
+    <!-- 红色丝绒帽身 -->
+    <path d="M12 33 C15 16, 29 5, 44 10 C51 12.5, 55.5 21, 56 31 C53 26, 48.5 21.5, 43.5 21 C40.5 21, 41 28, 43.5 34.5 L12 33 Z" fill="url(#sh-velvet)"/>
+    <path d="M19 25 C22.5 16.5, 31 11.5, 40 13.5" stroke="#ff9d8c" stroke-opacity="0.5" stroke-width="2.2" stroke-linecap="round"/>
+    <!-- 金色小折痕饰边 -->
+    <path d="M13 33 Q28 31 44 34" stroke="#f0c878" stroke-opacity="0.35" stroke-width="1.2"/>
+    <!-- 奶白毛绒帽檐 -->
+    <path d="M9.5 32.5 C7.5 34.2, 7.2 38.2, 9.6 40.3 C12 42.4, 15.8 41.8, 18.8 41.2 C22.5 42.8, 28 42.8, 32.2 41.6 C36.2 43, 41.8 43.2, 44.6 41.2 C47.6 39.2, 47.4 34.6, 44.2 32.5 C40.5 30, 35.5 31.2, 31.5 30.8 C27.2 30.4, 21.5 29.8, 17 31.2 C14.2 30.5, 11.4 30.9, 9.5 32.5 Z" fill="url(#sh-fur)"/>
+    <!-- 顶部奶白绒球 -->
+    <circle cx="55.5" cy="31.5" r="5.6" fill="url(#sh-pom)"/>
+    <circle cx="54" cy="29.6" r="1.6" fill="#ffffff" opacity="0.8"/>
+  </g>
+</svg>

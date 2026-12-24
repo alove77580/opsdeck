@@ -1,0 +1,372 @@
+/* 作者：Lethe；创建日期：2026-12-24。
+   云舵官网全站双层圣诞暖冬皮肤（与桌面端视觉体系保持一致）：
+   - 浅色模式：暖冬壁炉奶油底 + 松绿主色（#265e42），暖金点缀；
+   - 深色模式：烘焙可可暗底 + 烛光暖金（#f2af5c）+ 冷杉绿（#68ba8c）+ 浆果绯红（#c93b32）；
+   - 严格限定在 .yd-shell[data-skin="christmas"] / .yd-shell[data-decor="christmas"]，零泄露到默认皮肤或工作台。 */
+
+/* ========== 浅色：暖冬壁炉奶油 + 松绿主色 ========== */
+/* 使用双类选择器 .yd-shell.yd-shell 提升优先级，确保覆盖 OfficialShell.vue scoped CSS 中的默认蓝紫变量；
+   同时覆盖 .yd-landing（LandingHome.vue 内部重新定义了同名变量），让首页/插件市场/预览卡片全部继承暖冬色板。 */
+.yd-shell.yd-shell[data-skin="christmas"][data-theme="light"],
+.yd-shell.yd-shell[data-skin="christmas"][data-theme="light"] .yd-landing {
+  --bg: #f8ecd6;
+  --bg-soft: #f2e1c5;
+  --text: #2a1c16;
+  --muted: #694f41;
+  --card: rgba(255, 253, 249, 0.84);
+  --card-hover: rgba(255, 254, 250, 0.96);
+  --border: rgba(168, 122, 82, 0.22);
+  --border-strong: rgba(138, 96, 62, 0.36);
+  --nav-bg: rgba(255, 249, 238, 0.84);
+  --nav-bg-scrolled: rgba(255, 248, 234, 0.95);
+  --nav-border: rgba(168, 122, 82, 0.26);
+  --accent: #265e42;
+  --accent-2: #c88a22;
+  --accent-3: #b62b26;
+  --shadow: 0 14px 38px -16px rgba(92, 52, 26, 0.18);
+  --yd-christmas-cta-bg: linear-gradient(135deg, #265e42 0%, #1d4a33 100%);
+  --yd-christmas-cta-ink: #ffffff;
+  --yd-christmas-pill-grad: linear-gradient(180deg, #c88a22 0%, #265e42 100%);
+  --yd-christmas-rim: linear-gradient(90deg, rgba(38, 94, 66, 0), rgba(200, 138, 34, 0.55) 28%, rgba(182, 43, 38, 0.48) 52%, rgba(38, 94, 66, 0.55) 76%, rgba(38, 94, 66, 0));
+}
+.yd-shell.yd-shell[data-skin="christmas"][data-theme="light"] {
+  background: linear-gradient(180deg, #fff8ea 0%, #f7ead4 46%, #eedac0 100%);
+  color-scheme: light;
+}
+
+/* ========== 深色：烘焙可可暗底 + 烛光暖金 ========== */
+.yd-shell.yd-shell[data-skin="christmas"][data-theme="dark"],
+.yd-shell.yd-shell[data-skin="christmas"][data-theme="dark"] .yd-landing {
+  --bg: #1d1512;
+  --bg-soft: #261b17;
+  --text: #fbf1e6;
+  --muted: #cbb5a3;
+  --card: rgba(41, 31, 27, 0.78);
+  --card-hover: rgba(54, 41, 35, 0.9);
+  --border: rgba(235, 184, 108, 0.16);
+  --border-strong: rgba(235, 184, 108, 0.3);
+  --nav-bg: rgba(34, 24, 20, 0.8);
+  --nav-bg-scrolled: rgba(28, 20, 16, 0.94);
+  --nav-border: rgba(235, 184, 108, 0.24);
+  --accent: #f2af5c;
+  --accent-2: #68ba8c;
+  --accent-3: #c93b32;
+  --shadow: 0 18px 46px -14px rgba(0, 0, 0, 0.62);
+  --yd-christmas-cta-bg: linear-gradient(135deg, #f5c46b 0%, #d99536 100%);
+  --yd-christmas-cta-ink: #22160f;
+  --yd-christmas-pill-grad: linear-gradient(180deg, #f5c46b 0%, #c93b32 100%);
+  --yd-christmas-rim: linear-gradient(90deg, rgba(242, 175, 92, 0), rgba(245, 196, 107, 0.62) 28%, rgba(201, 59, 50, 0.56) 52%, rgba(104, 186, 140, 0.52) 76%, rgba(242, 175, 92, 0));
+}
+.yd-shell.yd-shell[data-skin="christmas"][data-theme="dark"] {
+  background: linear-gradient(180deg, #241915 0%, #1d1512 52%, #160f0d 100%);
+  color-scheme: dark;
+}
+
+/* 暖冬背景晕染球体（取代默认蓝/紫/青） */
+.yd-shell[data-skin="christmas"] .yd-bg {
+  background:
+    radial-gradient(48% 36% at 95% 4%, rgba(192, 52, 54, 0.14) 0%, transparent 65%),
+    radial-gradient(48% 40% at 6% 96%, rgba(38, 112, 72, 0.14) 0%, transparent 66%);
+}
+.yd-shell[data-skin="christmas"][data-theme="light"] .yd-bg {
+  background:
+    radial-gradient(48% 36% at 96% 4%, rgba(174, 44, 46, 0.085) 0%, transparent 66%),
+    radial-gradient(48% 40% at 6% 96%, rgba(38, 94, 66, 0.1) 0%, transparent 68%);
+}
+.yd-shell[data-skin="christmas"] .yd-blob.b1 { background: #f2af5c; opacity: 0.2; }
+.yd-shell[data-skin="christmas"] .yd-blob.b2 { background: #b62b26; opacity: 0.16; }
+.yd-shell[data-skin="christmas"] .yd-blob.b3 { background: #265e42; opacity: 0.22; }
+.yd-shell[data-skin="christmas"][data-theme="light"] .yd-blob.b1 { background: #f5c46b; opacity: 0.28; }
+.yd-shell[data-skin="christmas"][data-theme="light"] .yd-blob.b2 { background: #ba4038; opacity: 0.12; }
+.yd-shell[data-skin="christmas"][data-theme="light"] .yd-blob.b3 { background: #265e42; opacity: 0.12; }
+
+@media (max-width: 720px) {
+  .yd-shell[data-skin="christmas"] .yd-blob.b1 { background: radial-gradient(circle, #f2af5c 0%, transparent 68%); }
+  .yd-shell[data-skin="christmas"] .yd-blob.b2 { background: radial-gradient(circle, #b62b26 0%, transparent 68%); }
+  .yd-shell[data-skin="christmas"] .yd-blob.b3 { background: radial-gradient(circle, #265e42 0%, transparent 68%); }
+}
+
+/* ========== 装饰层：Logo 圣诞帽 & 胶囊导航金绯细线 ========== */
+.yd-shell[data-decor="christmas"] .yd-brand-dot {
+  position: relative;
+  overflow: visible;
+}
+.yd-santa-hat {
+  position: absolute;
+  top: -11px;
+  left: -7px;
+  width: 24px;
+  height: 20px;
+  transform: rotate(-16deg);
+  pointer-events: none;
+  user-select: none;
+  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.28));
+  z-index: 2;
+}
+.yd-shell[data-decor="christmas"] .yd-nav {
+  position: relative;
+}
+.yd-shell[data-decor="christmas"] .yd-nav::after {
+  content: "";
+  position: absolute;
+  left: 26px;
+  right: 26px;
+  bottom: -1px;
+  height: 1.5px;
+  border-radius: 999px;
+  pointer-events: none;
+  background: var(--yd-christmas-rim, linear-gradient(90deg, rgba(242, 175, 92, 0), rgba(245, 196, 107, 0.58) 30%, rgba(201, 59, 50, 0.5) 55%, rgba(104, 186, 140, 0.46) 78%, rgba(242, 175, 92, 0)));
+}
+
+/* ========== 全站主按钮、徽章与强调色覆盖 ========== */
+.yd-shell[data-skin="christmas"] .yd-brand-dot {
+  background: linear-gradient(135deg, #c93b32 0%, #265e42 100%);
+  box-shadow: 0 4px 14px rgba(201, 59, 50, 0.34);
+}
+.yd-shell[data-skin="christmas"][data-theme="dark"] .yd-brand-dot {
+  background: linear-gradient(135deg, #d9772c 0%, #b62b26 100%);
+  box-shadow: 0 4px 14px rgba(242, 175, 92, 0.32);
+}
+
+.yd-shell[data-skin="christmas"] .yd-nav-cta,
+.yd-shell[data-skin="christmas"] .yd-drawer-primary,
+.yd-shell[data-skin="christmas"] .yd-state-primary,
+.yd-shell[data-skin="christmas"] .yd-btn-primary,
+.yd-shell[data-skin="christmas"] .adm-btn-primary,
+.yd-shell[data-skin="christmas"] .console-primary {
+  background: var(--yd-christmas-cta-bg);
+  color: var(--yd-christmas-cta-ink);
+  border-color: transparent;
+  box-shadow: 0 6px 20px -6px rgba(38, 94, 66, 0.42);
+}
+.yd-shell[data-skin="christmas"][data-theme="dark"] .yd-nav-cta,
+.yd-shell[data-skin="christmas"][data-theme="dark"] .yd-drawer-primary,
+.yd-shell[data-skin="christmas"][data-theme="dark"] .yd-state-primary,
+.yd-shell[data-skin="christmas"][data-theme="dark"] .yd-btn-primary,
+.yd-shell[data-skin="christmas"][data-theme="dark"] .adm-btn-primary,
+.yd-shell[data-skin="christmas"][data-theme="dark"] .console-primary {
+  box-shadow: 0 8px 24px -8px rgba(242, 175, 92, 0.45);
+}
+.yd-shell[data-skin="christmas"] .yd-btn-primary small {
+  color: inherit;
+  opacity: 0.85;
+}
+
+/* 首页英雄标题渐变、实时预览卡片语义色与插件市场进度条 */
+.yd-shell.yd-shell[data-skin="christmas"] .yd-preview-card {
+  --pv-ok-text: #68ba8c;
+}
+.yd-shell.yd-shell[data-skin="christmas"][data-theme="light"] .yd-preview-card {
+  --pv-ok-text: #265e42;
+  background: rgba(255, 252, 246, 0.9);
+}
+.yd-shell.yd-shell[data-skin="christmas"] .yd-preview-card .yd-pv-live-dot,
+.yd-shell.yd-shell[data-skin="christmas"] .yd-preview-card .yd-pv-status-dot,
+.yd-shell.yd-shell[data-skin="christmas"] .yd-preview-card .yd-pv-step.done .yd-pv-step-dot,
+.yd-shell.yd-shell[data-skin="christmas"] .yd-pulse {
+  background: var(--pv-ok-text, #68ba8c);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--pv-ok-text, #68ba8c) 55%, transparent);
+}
+.yd-shell.yd-shell[data-skin="christmas"] .yd-preview-card .yd-pv-pill-ok {
+  border-color: color-mix(in srgb, var(--pv-ok-text) 36%, var(--border));
+  background: color-mix(in srgb, var(--pv-ok-text) 12%, transparent);
+  color: var(--pv-ok-text);
+}
+.yd-shell.yd-shell[data-skin="christmas"] .yd-preview-card .yd-pv-pill-ok i {
+  background: var(--pv-ok-text);
+}
+.yd-shell.yd-shell[data-skin="christmas"] .yd-preview-card .yd-pv-tag {
+  background: color-mix(in srgb, var(--pv-ok-text) 14%, transparent);
+  color: var(--pv-ok-text);
+}
+.yd-shell.yd-shell[data-skin="christmas"] .yd-preview-card .yd-pv-step.done {
+  border-color: color-mix(in srgb, var(--pv-ok-text) 30%, var(--border));
+}
+.yd-shell.yd-shell[data-skin="christmas"] .yd-preview-card .yd-pv-step.done .yd-pv-step-dot {
+  background: color-mix(in srgb, var(--pv-ok-text) 18%, transparent);
+  color: var(--pv-ok-text);
+  box-shadow: none;
+}
+.yd-shell.yd-shell[data-skin="christmas"][data-theme="light"] .yd-preview-card .yd-pv-log-lvl[data-lvl="OK"] {
+  color: #265e42;
+}
+.yd-shell.yd-shell[data-skin="christmas"][data-theme="dark"] .yd-preview-card .yd-pv-log-lvl[data-lvl="OK"] {
+  color: #68ba8c;
+}
+.yd-shell.yd-shell[data-skin="christmas"][data-theme="light"] .yd-preview-card .yd-pv-log-lvl[data-lvl="SAFE"] {
+  color: #9e670b;
+}
+.yd-shell.yd-shell[data-skin="christmas"][data-theme="dark"] .yd-preview-card .yd-pv-log-lvl[data-lvl="SAFE"] {
+  color: #f2af5c;
+}
+.yd-shell.yd-shell[data-skin="christmas"][data-theme="light"] .yd-hero-accent {
+  background: linear-gradient(110deg, #1d4a33 0%, #265e42 42%, #b62b26 78%, #c88a22 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.yd-shell.yd-shell[data-skin="christmas"][data-theme="dark"] .yd-hero-accent {
+  background: linear-gradient(110deg, #fde68a 0%, #f5c46b 45%, #e57a5a 80%, #68ba8c 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.yd-shell.yd-shell[data-skin="christmas"] .yd-badge {
+  border-color: color-mix(in srgb, var(--accent-2) 38%, var(--border));
+  background: color-mix(in srgb, var(--accent) 10%, var(--card));
+}
+.yd-shell.yd-shell[data-skin="christmas"][data-theme="light"] .yd-nav-links a.active,
+.yd-shell.yd-shell[data-skin="christmas"][data-theme="light"] .yd-nav-tab.active {
+  color: #1d4a33;
+  background: rgba(38, 94, 66, 0.13);
+}
+.yd-shell.yd-shell[data-skin="christmas"][data-theme="dark"] .yd-nav-links a.active,
+.yd-shell.yd-shell[data-skin="christmas"][data-theme="dark"] .yd-nav-tab.active {
+  color: #fbf1e6;
+  background: rgba(242, 175, 92, 0.18);
+}
+.yd-shell.yd-shell[data-skin="christmas"] .yd-dl-card.recommended {
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--border));
+  box-shadow: 0 18px 44px -18px color-mix(in srgb, var(--accent) 32%, transparent);
+}
+.yd-shell.yd-shell[data-skin="christmas"] .yd-card,
+.yd-shell.yd-shell[data-skin="christmas"] .yd-dl-card,
+.yd-shell.yd-shell[data-skin="christmas"] .adm-card,
+.yd-shell.yd-shell[data-skin="christmas"] .yd-state-card {
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+}
+.yd-shell.yd-shell[data-skin="christmas"] .yd-plan-tag {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+.yd-shell.yd-shell[data-skin="christmas"] .yd-plugin-bar,
+.yd-shell.yd-shell[data-skin="christmas"] .yd-progress-fill {
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+}
+
+/* 定价页、流水线舞台、更新日志与社区页面的硬编码蓝紫覆盖 */
+.yd-shell.yd-shell[data-skin="christmas"] .pr-eyebrow {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+.yd-shell.yd-shell[data-skin="christmas"] .pr-card.highlighted {
+  border-color: color-mix(in srgb, var(--accent) 52%, var(--border));
+  box-shadow: 0 18px 46px -14px color-mix(in srgb, var(--accent) 24%, transparent);
+}
+.yd-shell.yd-shell[data-skin="christmas"] .pr-badge {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+.yd-shell.yd-shell[data-skin="christmas"][data-theme="light"] .pr-discount {
+  background: rgba(38, 94, 66, 0.12);
+  color: #265e42;
+}
+.yd-shell.yd-shell[data-skin="christmas"] .pr-cycle-bar button.active,
+.yd-shell.yd-shell[data-skin="christmas"] .pr-cta.primary {
+  background: var(--yd-christmas-cta-bg);
+  color: var(--yd-christmas-cta-ink);
+  border-color: transparent;
+}
+.yd-shell.yd-shell[data-skin="christmas"][data-theme="dark"] .yd-pipeline-stage {
+  background:
+    radial-gradient(65% 85% at 50% 48%, rgba(242, 175, 92, 0.08), transparent 72%),
+    linear-gradient(180deg, rgba(255, 245, 232, 0.03), rgba(255, 245, 232, 0.015));
+}
+.yd-shell.yd-shell[data-skin="christmas"][data-theme="light"] .yd-pipeline-stage {
+  background:
+    radial-gradient(68% 85% at 50% 48%, rgba(200, 138, 34, 0.08), transparent 72%),
+    linear-gradient(180deg, rgba(255, 253, 248, 0.92), rgba(246, 235, 217, 0.88));
+}
+.yd-shell.yd-shell[data-skin="christmas"] .yd-legend-metric {
+  background: linear-gradient(90deg, var(--accent), var(--accent-2), var(--accent-3));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.yd-shell.yd-shell[data-skin="christmas"] input[type="checkbox"],
+.yd-shell.yd-shell[data-skin="christmas"] input[type="radio"] {
+  accent-color: var(--accent);
+}
+.yd-shell.yd-shell[data-skin="christmas"][data-theme="light"] .yd-cl-cat.is-fix {
+  background: rgba(38, 94, 66, 0.12);
+  color: #265e42;
+}
+.yd-shell.yd-shell[data-skin="christmas"][data-theme="light"] .yd-cl-cat.is-upgrade {
+  background: rgba(200, 138, 34, 0.14);
+  color: #9e670b;
+}
+.yd-shell.yd-shell[data-skin="christmas"][data-theme="light"] .yd-cm-link-icon.is-violet {
+  color: #b62b26;
+}
+.yd-shell.yd-shell[data-skin="christmas"] .yd-plan-tag[data-plan="pro"] {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+.yd-shell.yd-shell[data-skin="christmas"] .yd-modal-launch-hint {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+.yd-shell.yd-shell[data-skin="christmas"] .yd-account-dropdown[data-plan="pro"] {
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--border));
+}
+
+/* 个人控制台与管理后台：左侧导航激活项 3px 金-松绿 / 金-绯红渐变竖条 */
+.yd-shell[data-skin="christmas"] .adm-nav a.active,
+.yd-shell[data-decor="christmas"] .adm-nav a.active,
+.yd-shell[data-skin="christmas"] .sidebar-nav a.active,
+.yd-shell[data-decor="christmas"] .sidebar-nav a.active {
+  position: relative;
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 13%, var(--card-hover));
+}
+.yd-shell[data-skin="christmas"] .adm-nav a.active::before,
+.yd-shell[data-decor="christmas"] .adm-nav a.active::before,
+.yd-shell[data-skin="christmas"] .sidebar-nav a.active::before,
+.yd-shell[data-decor="christmas"] .sidebar-nav a.active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 999px;
+  background: var(--yd-christmas-pill-grad, linear-gradient(180deg, #f5c46b 0%, #c93b32 100%));
+}
+
+/* 页脚节日暖金分隔细线 */
+.yd-shell[data-skin="christmas"] .yd-account-footer,
+.yd-shell[data-skin="christmas"] .yd-footer {
+  border-top-color: transparent;
+  position: relative;
+}
+.yd-shell[data-skin="christmas"] .yd-account-footer::before,
+.yd-shell[data-skin="christmas"] .yd-footer::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: var(--yd-christmas-rim);
+  pointer-events: none;
+}
+
+/* 移动端抽屉与下拉卡片暖冬背景 */
+.yd-shell[data-skin="christmas"][data-theme="dark"] .yd-mobile-drawer,
+.yd-shell[data-skin="christmas"][data-theme="dark"] .yd-community-dropdown,
+.yd-shell[data-skin="christmas"][data-theme="dark"] .yd-account-dropdown {
+  background: rgba(34, 24, 20, 0.96);
+}
+.yd-shell[data-skin="christmas"][data-theme="light"] .yd-mobile-drawer,
+.yd-shell[data-skin="christmas"][data-theme="light"] .yd-community-dropdown,
+.yd-shell[data-skin="christmas"][data-theme="light"] .yd-account-dropdown {
+  background: rgba(255, 250, 241, 0.97);
+}
+/* 节日装扮开关徽章 */
+.yd-shell[data-skin="christmas"] .adm-count.is-seasonal {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--accent);
+}
