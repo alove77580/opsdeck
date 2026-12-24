@@ -109,6 +109,7 @@ pub struct DesktopState {
     last_cpu: Mutex<Option<(Instant, HashMap<u32, f64>)>>,
     metrics_cache: Mutex<MetricsCache>,
     just_updated: Mutex<Option<Value>>,
+    notified_updates: Mutex<HashSet<String>>,
 }
 
 /// 解析应用数据根目录：若用户曾迁移应用数据目录，优先读取基础目录下的重定向指针。
@@ -147,6 +148,7 @@ pub fn init(app: &tauri::AppHandle, base_data: PathBuf, data: PathBuf) {
         last_cpu: Mutex::new(None),
         metrics_cache: Mutex::new(MetricsCache::default()),
         just_updated: Mutex::new(None),
+        notified_updates: Mutex::new(HashSet::new()),
     });
     if !prefs.global_shortcut.is_empty() {
         if app
@@ -330,6 +332,10 @@ fn check_and_notify_completed_update(app: &tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
         let prefs = preferences(&handle);
+        if !prefs.notifications || is_quiet_now(&prefs) {
+            log(&handle, "静默更新完成系统通知已按通知开关或免打扰时段跳过");
+            return;
+        }
         let mut builder = handle
             .notification()
             .builder()
@@ -350,35 +356,163 @@ fn check_and_notify_completed_update(app: &tauri::AppHandle) {
     log(app, &format!("静默更新完成通知已触发：{summary}"));
 }
 
-/// 检测到新版本且窗口处于后台/未聚焦时，弹出系统通知并闪烁任务栏提醒用户。
-pub fn notify_update_available(app: &tauri::AppHandle, version: &str, current: &str) {
+/// 获取本机当前时刻对应的当日分钟数（0..1440），用于后台原生通知判断免打扰时段。
+fn current_local_minute() -> u32 {
+    #[cfg(target_os = "windows")]
+    {
+        #[repr(C)]
+        #[derive(Default)]
+        struct SystemTimeWin {
+            year: u16,
+            month: u16,
+            day_of_week: u16,
+            day: u16,
+            hour: u16,
+            minute: u16,
+            second: u16,
+            milliseconds: u16,
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetLocalTime(lp_system_time: *mut SystemTimeWin);
+        }
+        let mut st = SystemTimeWin::default();
+        unsafe { GetLocalTime(&mut st) };
+        return u32::from(st.hour) * 60 + u32::from(st.minute);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Ok(out) = Command::new("date").arg("+%H:%M").output() {
+            if let Ok(text) = std::str::from_utf8(&out.stdout) {
+                if let Some(m) = minute(text.trim()) {
+                    return m;
+                }
+            }
+        }
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        ((secs / 60) % 1440) as u32
+    }
+}
+
+/// 判断给定分钟数是否落在用户配置的免打扰时段内（起止相同视为全天免打扰）。
+fn is_quiet_minute(prefs: &Preferences, minutes: u32) -> bool {
+    if !prefs.quiet_enabled {
+        return false;
+    }
+    let start = minute(&prefs.quiet_start).unwrap_or(1320);
+    let end = minute(&prefs.quiet_end).unwrap_or(480);
+    start == end
+        || if start < end {
+            minutes >= start && minutes < end
+        } else {
+            minutes >= start || minutes < end
+        }
+}
+
+fn is_quiet_now(prefs: &Preferences) -> bool {
+    prefs.quiet_enabled && is_quiet_minute(prefs, current_local_minute())
+}
+
+fn should_notify_update(prefs: &Preferences, foreground: bool, minutes: u32) -> bool {
+    prefs.notifications && !foreground && !is_quiet_minute(prefs, minutes)
+}
+
+fn should_notify_update_available(prefs: &Preferences, is_manual: bool) -> bool {
+    !prefs.auto_download_updates || is_manual
+}
+
+/// 更新类系统通知统一入口：严格遵守通知总开关、免打扰时段、后台触发条件及按通道+版本去重。
+fn maybe_send_update_notification(
+    app: &tauri::AppHandle,
+    dedup_key: String,
+    title: String,
+    body: String,
+    log_label: &str,
+) {
+    let prefs = preferences(app);
     let foreground = app
         .get_webview_window("main")
         .map(|w| w.is_focused().unwrap_or(false) && w.is_visible().unwrap_or(false))
         .unwrap_or(false);
-    if foreground {
+    if !should_notify_update(&prefs, foreground, current_local_minute()) {
         return;
     }
-    let prefs = preferences(app);
-    let mut builder = app
-        .notification()
-        .builder()
-        .title(format!("发现云舵新版本 v{version}"))
-        .body(format!(
-            "当前版本 v{current}，打开云舵即可一键静默覆盖升级。"
-        ));
+    let should_send = app
+        .try_state::<DesktopState>()
+        .map(|s| s.notified_updates.recover_lock().insert(dedup_key))
+        .unwrap_or(false);
+    if !should_send {
+        return;
+    }
+    ensure_windows_notification_aumid(app);
+    let mut builder = app.notification().builder().title(title).body(body);
     if !prefs.sound || prefs.sound_name != "system" {
         builder = builder.silent();
     }
     if let Err(err) = builder.show() {
-        log(app, &format!("新版本系统通知发送失败：{err}"));
-    }
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.request_user_attention(Some(tauri::UserAttentionType::Informational));
+        log(app, &format!("{log_label}发送失败：{err}"));
+    } else {
+        log(app, &format!("{log_label}已送达操作系统"));
     }
     if prefs.sound && prefs.sound_name != "system" {
         system_sound(&prefs.sound_name);
     }
+    if prefs.taskbar_flash {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.request_user_attention(Some(tauri::UserAttentionType::Informational));
+        }
+    }
+}
+
+/// 检测到新版本且未启用自动静默下载（或需手动安装）时，在后台发送一次系统通知。
+pub fn notify_update_available(
+    app: &tauri::AppHandle,
+    channel: &str,
+    version: &str,
+    current: &str,
+    is_manual: bool,
+) {
+    let prefs = preferences(app);
+    // 开启自动下载且支持静默升级时，改为等待下载校验完成后统一提醒，避免同版本连续弹两次通知。
+    if !should_notify_update_available(&prefs, is_manual) {
+        return;
+    }
+    let body = if is_manual {
+        format!("当前版本 v{current}，打开云舵即可下载安装包手动升级。")
+    } else {
+        format!("当前版本 v{current}，打开云舵即可下载并重启升级。")
+    };
+    maybe_send_update_notification(
+        app,
+        format!("available:{channel}:{version}"),
+        format!("发现云舵新版本 v{version}"),
+        body,
+        "新版本系统通知",
+    );
+}
+
+/// 更新包静默下载并校验完成后，在后台按通道+版本去重发送一次系统通知提醒用户重启更新。
+pub fn notify_update_downloaded(
+    app: &tauri::AppHandle,
+    channel: &str,
+    version: &str,
+    is_manual: bool,
+) {
+    let body = if is_manual {
+        "更新包已校验完成，打开云舵即可打开安装包手动升级。".to_owned()
+    } else {
+        "更新包已静默下载并校验完成，打开云舵点击“重启并更新”即可升级。".to_owned()
+    };
+    maybe_send_update_notification(
+        app,
+        format!("downloaded:{channel}:{version}"),
+        format!("云舵新版本 v{version} 已下载完成"),
+        body,
+        "更新包就绪系统通知",
+    );
 }
 pub fn preferences(app: &tauri::AppHandle) -> Preferences {
     app.state::<DesktopState>().prefs.recover_lock().clone()
@@ -2107,15 +2241,7 @@ fn notify(app: &tauri::AppHandle, value: Value) -> Result<(), String> {
         }
     }
     let minutes = value.get("minute").and_then(Value::as_u64).unwrap_or(0) as u32;
-    let start = minute(&prefs.quiet_start).unwrap_or(1320);
-    let end = minute(&prefs.quiet_end).unwrap_or(480);
-    let quiet = prefs.quiet_enabled
-        && (start == end
-            || if start < end {
-                minutes >= start && minutes < end
-            } else {
-                minutes >= start || minutes < end
-            });
+    let quiet = is_quiet_minute(&prefs, minutes);
     let foreground = app
         .get_webview_window("main")
         .map(|window| window.is_focused().unwrap_or(false) && window.is_visible().unwrap_or(false))
@@ -2321,4 +2447,59 @@ fn set_taskbar_progress(app: &tauri::AppHandle, value: Value) -> Result<(), Stri
         log(app, &format!("设置任务栏进度条失败: {err}"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quiet_minute_handles_disabled_daytime_overnight_and_all_day() {
+        let mut prefs = Preferences::default();
+        prefs.quiet_enabled = false;
+        prefs.quiet_start = "22:00".into();
+        prefs.quiet_end = "08:00".into();
+        assert!(!is_quiet_minute(&prefs, 23 * 60));
+
+        prefs.quiet_enabled = true;
+        assert!(is_quiet_minute(&prefs, 22 * 60));
+        assert!(is_quiet_minute(&prefs, 2 * 60));
+        assert!(!is_quiet_minute(&prefs, 8 * 60));
+        assert!(!is_quiet_minute(&prefs, 12 * 60));
+
+        prefs.quiet_start = "09:00".into();
+        prefs.quiet_end = "18:00".into();
+        assert!(is_quiet_minute(&prefs, 9 * 60));
+        assert!(is_quiet_minute(&prefs, 17 * 60 + 59));
+        assert!(!is_quiet_minute(&prefs, 18 * 60));
+        assert!(!is_quiet_minute(&prefs, 8 * 60 + 59));
+
+        prefs.quiet_start = "10:00".into();
+        prefs.quiet_end = "10:00".into();
+        assert!(is_quiet_minute(&prefs, 0));
+        assert!(is_quiet_minute(&prefs, 15 * 60));
+    }
+
+    #[test]
+    fn update_notification_guards_respect_prefs_foreground_and_auto_download() {
+        let mut prefs = Preferences::default();
+        prefs.notifications = true;
+        prefs.quiet_enabled = true;
+        prefs.quiet_start = "22:00".into();
+        prefs.quiet_end = "08:00".into();
+        prefs.auto_download_updates = true;
+
+        assert!(should_notify_update(&prefs, false, 10 * 60));
+        assert!(!should_notify_update(&prefs, true, 10 * 60));
+        assert!(!should_notify_update(&prefs, false, 23 * 60));
+
+        prefs.notifications = false;
+        assert!(!should_notify_update(&prefs, false, 10 * 60));
+
+        assert!(!should_notify_update_available(&prefs, false));
+        assert!(should_notify_update_available(&prefs, true));
+
+        prefs.auto_download_updates = false;
+        assert!(should_notify_update_available(&prefs, false));
+    }
 }

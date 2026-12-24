@@ -580,9 +580,6 @@ pub async fn check(
     let manifest = channel_manifest(&bytes, channel)?;
     ensure_selection(app, channel, generation)?;
     let has_update = compare_ver(&manifest.version, &current)? > 0;
-    if has_update {
-        crate::desktop::notify_update_available(app, &manifest.version, &current);
-    }
     let install_mode = effective_install_mode(&manifest);
     let is_manual = install_mode == "manual";
     let expected_file = update_file(&manifest)?;
@@ -598,6 +595,19 @@ pub async fn check(
                 && p.is_file()
         })
         .unwrap_or(false);
+    if has_update {
+        if ready {
+            crate::desktop::notify_update_downloaded(app, channel, &manifest.version, is_manual);
+        } else {
+            crate::desktop::notify_update_available(
+                app,
+                channel,
+                &manifest.version,
+                &current,
+                is_manual,
+            );
+        }
+    }
     let message = if is_manual && has_update && ready {
         format!(
             "新版 v{} 已下载并校验，请打开安装包手动安装",
@@ -839,6 +849,7 @@ pub async fn download(
             error: String::new(),
         },
     );
+    crate::desktop::notify_update_downloaded(app, channel, &manifest.version, is_manual);
 
     Ok(json!({
         "channel": channel,
