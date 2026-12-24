@@ -1,10 +1,12 @@
 <div align="center">
 
-<img src="docs/assets/readme-banner.svg" alt="OpsDeck 云舵" width="100%" />
+<img src="docs/assets/readme-banner-en.svg" alt="OpsDeck" width="100%" />
 
-# OpsDeck（云舵）
+# OpsDeck
 
-**面向个人开发者与研发团队的开源部署与运维工作台**
+**An open-source deployment and operations workbench for individual developers and engineering teams**
+
+**English** · [简体中文](README.zh-CN.md)
 
 [![GitHub Release](https://img.shields.io/github/v/release/alove77580/opsdeck?style=flat-square&color=6366f1&label=Release)](https://github.com/alove77580/opsdeck/releases)
 [![License](https://img.shields.io/badge/License-MITNC--1.0-2563eb?style=flat-square)](LICENSE)
@@ -13,123 +15,123 @@
 [![Rust](https://img.shields.io/badge/Desktop-Rust%20%2F%20Tauri%202-DEA584?style=flat-square&logo=rust&logoColor=white)](desktop-rust/)
 [![Docker](https://img.shields.io/badge/Deploy-Docker%20Ready-2496ED?style=flat-square&logo=docker&logoColor=white)](deploy/)
 
-[官方网站](https://opsdeck.itzkb.cn/) ·
-[下载安装包](https://github.com/alove77580/opsdeck/releases) ·
-[快速部署](#-快速部署docker) ·
-[插件生态](#-插件生态) ·
+[Website](https://opsdeck.itzkb.cn/) ·
+[Downloads](https://github.com/alove77580/opsdeck/releases) ·
+[Quick Deploy](#-quick-deploy-docker) ·
+[Plugin Ecosystem](#-plugin-ecosystem) ·
 [Star History](#-star-history)
 
 </div>
 
 ---
 
-## ✨ 核心特性
+## ✨ Core Features
 
-| 能力 | 说明 |
+| Capability | Description |
 | :--- | :--- |
-| 🚀 **安全发布与回滚** | 支持 ZIP 网站、JAR 与 Docker / Compose 服务发布；真实路径校验、自动备份、健康检查与失败回滚，仅影响目标服务 |
-| 🖥️ **服务器与容器工作台** | 通过 SSH / SFTP 统一管理主机，自动探测 Nginx、OpenResty、1Panel、宝塔与 Docker，内置交互式终端与文件管理 |
-| 🗄️ **数据库工作台** | 支持 MySQL、PostgreSQL 与 DM8，提供日常操作以及与发布流程联动的表备份与恢复 |
-| ⏱️ **定时任务与离线执行** | 支持发布队列与远端定时发布；关闭客户端后，已下发任务仍会按计划在服务器执行 |
-| 🔄 **私有部署在线更新** | Docker 私有部署可直接从 GitHub Releases（含多路国内 `gh-proxy` 加速）检查、验签下载并原子切换更新，失败自动回滚 |
-| 🤖 **桌面端、AI 与插件** | 原生 Rust / Tauri 2 桌面客户端（Windows & macOS），内置 AI 助手、记忆管理与可扩展插件市场 |
+| 🚀 **Safe Deployment & Rollback** | Deploy ZIP websites, JAR apps, and Docker / Compose services with real-path validation, automatic backups, health checks, and failure rollback scoped strictly to the target service |
+| 🖥️ **Server & Container Workbench** | Manage hosts over SSH / SFTP with automatic detection for Nginx, OpenResty, 1Panel, Baota, and Docker, plus a built-in interactive terminal and file manager |
+| 🗄️ **Database Workbench** | Supports MySQL, PostgreSQL, and DM8 with daily operations and table backup/restore linked directly to deployment workflows |
+| ⏱️ **Scheduled Tasks & Offline Execution** | Release queues and remote scheduled deployments keep running on target servers even after closing the client |
+| 🔄 **Self-Hosted Online Updates** | Docker self-hosted deployments check, verify signatures, download from GitHub Releases (with multi-mirror `gh-proxy` acceleration), and swap updates atomically with automatic rollback on failure |
+| 🤖 **Desktop App, AI & Plugins** | Native Rust / Tauri 2 desktop client (Windows & macOS) with a built-in AI assistant, memory management, and an extensible signed plugin marketplace |
 
 ---
 
-## 🧭 架构一览
+## 🧭 Architecture Overview
 
 ```mermaid
 flowchart LR
-    U["Web 工作台 / Rust 桌面端"] --> S["OpsDeck Go 引擎"]
-    S --> SSH["SSH / SFTP · 远端节点"]
-    SSH --> D["Docker / Nginx / JAR / 数据库"]
-    S -. "签名更新 + gh-proxy 加速" .-> GH["GitHub Releases"]
-    P["独立签名插件 v2"] --> U
+    U["Web Workbench / Rust Desktop"] --> S["OpsDeck Go Engine"]
+    S --> SSH["SSH / SFTP · Remote Nodes"]
+    SSH --> D["Docker / Nginx / JAR / Database"]
+    S -. "Signed Updates + gh-proxy" .-> GH["GitHub Releases"]
+    P["Signed Plugins v2"] --> U
 ```
 
 ---
 
-## 🚀 快速部署（Docker）
+## 🚀 Quick Deploy (Docker)
 
-> 推荐使用 Docker 私有部署方式，程序与页面通过可写更新目录原子切换，`/data` 数据目录全程保留。
+> Self-hosted Docker deployment is recommended: binaries and frontend assets swap atomically through a writable update directory while keeping `/data` intact.
 
 ```bash
-# 1. 下载对应架构的开源更新包（amd64 / arm64）
-#    前往：https://github.com/alove77580/opsdeck/releases
+# 1. Download the open-source update archive for your architecture (amd64 / arm64)
+#    From: https://github.com/alove77580/opsdeck/releases
 
-# 2. 准备目录与权限（容器以 UID/GID 10001 运行）
+# 2. Prepare directories and permissions (the container runs as UID/GID 10001)
 sudo install -d -m 700 -o 10001 -g 10001 data updates
 
-# 3. 参考 deploy/docker-compose.private.example.yml 启动服务
+# 3. Start the service using deploy/docker-compose.private.example.yml as a reference
 docker compose -f docker-compose.private.yml up -d
 ```
 
-常用环境变量：
+Common environment variables:
 
-| 变量 | 说明 |
+| Variable | Description |
 | :--- | :--- |
-| `AUTOSHIP_ADMIN_PASSWORD` | 首次启动管理员密码（`admin`，12 位以上；初始化后可移除） |
-| `AUTOSHIP_PRIVATE_UPDATES` | 设为 `1` 开启网页版在线检测、下载与重启更新 |
-| `AUTOSHIP_DISTRIBUTION_CONFIG_URL` | 可选：云端公开加速配置地址，自动同步国内加速镜像列表 |
-| `GITHUB_RELEASE_REPO` | 可选：自定义发布仓库（默认 `alove77580/opsdeck`） |
+| `AUTOSHIP_ADMIN_PASSWORD` | Initial admin password for `admin` (at least 12 characters; can be removed after initialization) |
+| `AUTOSHIP_PRIVATE_UPDATES` | Set to `1` to enable web-based update checks, downloads, and restarts |
+| `AUTOSHIP_DISTRIBUTION_CONFIG_URL` | Optional: public acceleration config URL for syncing mirror endpoints automatically |
+| `GITHUB_RELEASE_REPO` | Optional: custom release repository (defaults to `alove77580/opsdeck`) |
 
-反向代理示例见 [`deploy/1panel-proxy.conf.example`](deploy/1panel-proxy.conf.example)。
+See [`deploy/1panel-proxy.conf.example`](deploy/1panel-proxy.conf.example) for a reverse proxy example.
 
 ---
 
-## 💻 桌面客户端与插件
+## 💻 Desktop Client & Plugins
 
-前往 [GitHub Releases](https://github.com/alove77580/opsdeck/releases) 下载已签名的最新安装包与插件：
+Download the latest signed installers and plugins from [GitHub Releases](https://github.com/alove77580/opsdeck/releases):
 
-| 类型 | 平台 / 内容 |
+| Type | Platforms / Contents |
 | :--- | :--- |
-| **Windows 桌面端** | x64 安装包（`.exe`），支持应用内检查与覆盖更新 |
-| **macOS 桌面端** | Universal（Intel / Apple 芯片）`.dmg` / `.zip` |
-| **服务端更新包** | Linux `amd64` / `arm64`（开源版，无商业后台） |
-| **官方中继节点** | `opsdeck-relay` Linux `amd64` / `arm64`（见 [部署指南](docs/relay-deployment.md)） |
+| **Windows Desktop** | x64 installer (`.exe`) with in-app update checks and in-place upgrades |
+| **macOS Desktop** | Universal (Intel / Apple Silicon) `.dmg` / `.zip` |
+| **Server Update Bundle** | Linux `amd64` / `arm64` (open-source edition, without commercial admin console) |
+| **Official Relay Node** | `opsdeck-relay` Linux `amd64` / `arm64` (see [deployment guide](docs/relay-deployment.md)) |
 
-### 🔌 插件生态
+### 🔌 Plugin Ecosystem
 
-| 插件 | 用途 |
+| Plugin | Purpose |
 | :--- | :--- |
-| **AI 用量** (`ai-usage`) | 模型调用与费用趋势统计 |
-| **本地 Nginx 管理** (`nginx-manager`) | 站点配置、反代与快速校验重载 |
-| **日志聚合排障** (`log-insight`) | 多源日志检索与异常定位 |
-| **环境配置对比** (`config-diff`) | 多环境配置差异核对 |
+| **AI Usage** (`ai-usage`) | Model invocation and cost trend tracking |
+| **Local Nginx Manager** (`nginx-manager`) | Site configuration, reverse proxies, and fast validation/reload |
+| **Log Insight** (`log-insight`) | Multi-source log search and anomaly troubleshooting |
+| **Config Diff** (`config-diff`) | Cross-environment configuration comparison |
 
 ---
 
-## 📦 项目结构
+## 📦 Project Structure
 
-| 目录 | 说明 |
+| Directory | Description |
 | :--- | :--- |
-| `cmd/` | Go 服务端与部署工具入口 |
-| `internal/` | 核心业务、SSH/SFTP 传输与远端脚本 |
-| `frontend/` | Vue 3 / TypeScript Web 工作台 |
-| `desktop-rust/` | Rust / Tauri 2 桌面客户端 |
-| `plugins-v2/` · `plugin-sdk/` | 独立 v2 插件与 SDK 类型定义 |
-| `deploy/` | Dockerfile、入口切换脚本与 Compose 示例 |
+| `cmd/` | Go server and deployment tool entrypoints |
+| `internal/` | Core business logic, SSH/SFTP transport, and remote scripts |
+| `frontend/` | Vue 3 / TypeScript Web workbench |
+| `desktop-rust/` | Rust / Tauri 2 desktop client |
+| `plugins-v2/` · `plugin-sdk/` | Standalone v2 plugins and SDK type definitions |
+| `deploy/` | Dockerfile, entrypoint swap script, and Compose examples |
 
 <details>
-<summary><b>🛠️ 本地源码运行（点击展开）</b></summary>
+<summary><b>🛠️ Run from Source (Click to Expand)</b></summary>
 
 ```bash
-# 构建前端
+# Build frontend
 cd frontend && npm ci && npm run build && cd ..
 
-# 启动服务（需设置 12 位以上初始密码）
+# Start server (requires an initial password of at least 12 characters)
 AUTOSHIP_ADMIN_PASSWORD="your-strong-password" go run ./cmd/autoship
 ```
 
-默认访问 `http://127.0.0.1:8088`，管理员账号 `admin`。
+Access `http://127.0.0.1:8088` by default with username `admin`.
 
 </details>
 
 ---
 
-## 📄 开源协议
+## 📄 License
 
-本项目采用 [MITNC-1.0](LICENSE)（MIT + NO CLAUDE License，SPDX：`LicenseRef-MITNC-1.0`）协议。第三方组件与素材遵循各自原始许可证（见 [第三方声明](docs/third-party-motion-LICENSE.txt)）。
+This project is licensed under [MITNC-1.0](LICENSE) (MIT + NO CLAUDE License, SPDX: `LicenseRef-MITNC-1.0`). Third-party components and assets remain under their original licenses (see [third-party notices](docs/third-party-motion-LICENSE.txt)).
 
 ## ⭐ Star History
 
