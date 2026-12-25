@@ -304,12 +304,14 @@
 }
 
 .aura-notice-action.is-primary {
-  background: linear-gradient(120deg, var(--aura-c1), var(--aura-c2));
-  color: #ffffff;
+  background: var(--btn-primary-bg, #eceef2);
+  color: var(--btn-primary-text, #14161a);
+  border: 1px solid var(--btn-primary-border, rgba(255, 255, 255, 0.12));
 }
 
 .aura-notice-action.is-primary:hover {
-  filter: brightness(1.06);
+  background: var(--btn-primary-hover, #ffffff);
+  filter: none;
 }
 
 /* 底部自动消失流光进度条 */

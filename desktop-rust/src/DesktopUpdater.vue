@@ -512,9 +512,9 @@ onUnmounted(() => {
   width: 22px;
   height: 22px;
   border-radius: 7px;
-  background: linear-gradient(135deg, #38bdf8, #6366f1);
-  color: #fff;
-  box-shadow: 0 3px 10px rgba(56, 189, 248, 0.35);
+  background: var(--btn-primary-bg, #eceef2);
+  color: var(--btn-primary-text, #14161a);
+  border: 1px solid var(--btn-primary-border, rgba(255, 255, 255, 0.12));
 }
 
 .updater-channel-tag {
@@ -797,18 +797,22 @@ onUnmounted(() => {
 }
 
 .updater-btn.primary {
-  background: linear-gradient(135deg, #38bdf8 0%, #6366f1 100%);
-  color: #fff;
-  box-shadow: 0 6px 18px rgba(56, 189, 248, 0.32);
+  background: var(--btn-primary-bg, #eceef2);
+  color: var(--btn-primary-text, #14161a);
+  border-color: var(--btn-primary-border, rgba(255, 255, 255, 0.12));
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
 }
 
 .updater-btn.primary:hover:not(:disabled) {
-  box-shadow: 0 8px 22px rgba(56, 189, 248, 0.44);
+  background: var(--btn-primary-hover, #ffffff);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
 }
 
 .updater-btn.primary.ready-btn {
-  background: linear-gradient(135deg, #10b981 0%, #0ea5e9 100%);
-  box-shadow: 0 6px 18px rgba(16, 185, 129, 0.34);
+  background: #10b981;
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+  box-shadow: 0 1px 3px rgba(16, 185, 129, 0.25);
   padding: 0 18px;
 }
 

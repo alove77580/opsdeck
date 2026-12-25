@@ -16,6 +16,8 @@
   --border:var(--glass-line);--border-strong:rgb(55 65 85 / .24);
   --bar:rgb(var(--glass-rgb) / .68);--control:rgb(255 255 255 / .72);--hover:rgb(80 110 160 / .1);
   --accent:#245bb7;--accent-text:#fff;--radius:9px;--radius-lg:16px;
+  --btn-primary-bg:#18181b;--btn-primary-hover:#27272a;--btn-primary-text:#fff;--btn-primary-border:rgb(0 0 0 / .08);
+  --btn-soft-primary-bg:rgb(15 23 42 / .065);--btn-soft-primary-border:rgb(15 23 42 / .18);--btn-soft-primary-text:#18181b;
   --shell:rgb(var(--glass-rgb) / .78);--shell-2:rgb(90 110 145 / .12);--shell-text:var(--glass-secondary);
   --ease-spring:var(--glass-spring);--ease-spring-strong:var(--glass-spring);
   font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif;
@@ -28,6 +30,8 @@
   --text-3:#a1aec0;--text-4:#94a2b5;--subtle:#a1aec0;
   --bg:#191d25;--surface:#232a35;--surface-2:#2e3745;--surface-3:#3a4555;
   --border-strong:rgb(210 225 255 / .24);--control:rgb(58 67 83 / .8);--hover:rgb(185 205 240 / .12);--accent:#9ebfff;--accent-hover:#b5ceff;--accent-text:#172438;--accent-soft:rgb(140 180 240 / .16);
+  --btn-primary-bg:#eceef2;--btn-primary-hover:#fff;--btn-primary-text:#14161a;--btn-primary-border:rgb(255 255 255 / .12);
+  --btn-soft-primary-bg:rgb(255 255 255 / .085);--btn-soft-primary-border:rgb(255 255 255 / .2);--btn-soft-primary-text:#f3f4f6;
   /* 状态前景与底色成对切换，避免暗色文字令牌叠在浅色提示卡片上。 */
   --ok:#8ed9ad;--ok-bg:#1c3b2d;--info:#a8cbff;--info-bg:#243950;
   --warn:#f3c979;--warn-bg:#3d321f;--warn-border:#69512c;--warn-text:#30220a;
@@ -75,9 +79,10 @@
 :root[data-glass=true] .modal-backdrop {background:rgb(14 20 32 / .22);backdrop-filter:none;-webkit-backdrop-filter:none}
 :root[data-glass=true] :is(button,.liquid-button) {transition:transform var(--glass-duration) var(--glass-spring);touch-action:manipulation}
 :root[data-glass=true] :is(button,.liquid-button):active:not(:disabled) {transform:scale(.975)}
-:root[data-glass=true] :is(.primary,.secondary,.retry-button,.liquid-button) {border-radius:10px}
-:root[data-glass=true] :is(.primary:not(.production-confirm-button),.workspace-logo) {color:var(--accent-text)}
-:root[data-glass=true] .primary:not(.production-confirm-button):hover:not(:disabled) {background:var(--accent)}
+:root[data-glass=true] :is(.primary,.secondary,.retry-button,.liquid-button) {border-radius:9px}
+:root[data-glass=true] .primary:not(.production-confirm-button) {background:var(--btn-primary-bg);color:var(--btn-primary-text);border-color:var(--btn-primary-border)}
+:root[data-glass=true] .workspace-logo {color:var(--accent-text)}
+:root[data-glass=true] .primary:not(.production-confirm-button):hover:not(:disabled) {background:var(--btn-primary-hover)}
 :root[data-glass=true] :is(.liquid-button,.icon-button,.settings-layout>nav button) {position:relative;overflow:hidden}
 :root[data-glass=true] :is(.liquid-button,.icon-button,.settings-layout>nav button)::after {
   content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;
@@ -126,6 +131,8 @@
   --border:rgb(71 91 123 / .12);--border-strong:rgb(71 91 123 / .24);
   --text-1:var(--glass-ink);--text-2:var(--glass-secondary);--text-3:#65748a;--text-4:#728097;--subtle:#65748a;
   --accent:#0967d9;--accent-hover:#0057be;--accent-soft:rgb(0 113 227 / .09);--accent-text:#fff;
+  --btn-primary-bg:#18181b;--btn-primary-hover:#27272a;--btn-primary-text:#fff;--btn-primary-border:rgb(0 0 0 / .08);
+  --btn-soft-primary-bg:rgb(15 23 42 / .065);--btn-soft-primary-border:rgb(15 23 42 / .18);--btn-soft-primary-text:#18181b;
   --success:#257849;--error:#ba332c;--radius:10px;--radius-lg:18px;
   --control:rgb(255 255 255 / .72);--hover:rgb(99 130 176 / .12);--bar:rgb(var(--glass-rgb) / .5);
   --shell:rgb(var(--glass-rgb) / .55);--shell-text:var(--glass-secondary);
@@ -144,6 +151,8 @@
   --border:rgb(207 225 255 / .11);--border-strong:rgb(207 225 255 / .24);
   --text-3:#a4b3c9;--text-4:#94a5be;--subtle:#a4b3c9;
   --accent:#87bbff;--accent-hover:#aed2ff;--accent-soft:rgb(112 174 255 / .14);--accent-text:#112b48;
+  --btn-primary-bg:#eceef2;--btn-primary-hover:#fff;--btn-primary-text:#14161a;--btn-primary-border:rgb(255 255 255 / .12);
+  --btn-soft-primary-bg:rgb(255 255 255 / .085);--btn-soft-primary-border:rgb(255 255 255 / .2);--btn-soft-primary-text:#f3f4f6;
   --success:#8ed9ad;--error:#ffaaa2;--control:rgb(174 200 240 / .1);--hover:rgb(190 216 255 / .12);
   background:var(--glass-canvas),var(--bg);
 }

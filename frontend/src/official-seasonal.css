@@ -133,19 +133,25 @@
 .yd-shell[data-skin="christmas"] .yd-state-primary,
 .yd-shell[data-skin="christmas"] .yd-btn-primary,
 .yd-shell[data-skin="christmas"] .adm-btn-primary,
-.yd-shell[data-skin="christmas"] .console-primary {
+.yd-shell[data-skin="christmas"] .console-primary,
+.yd-shell[data-skin="christmas"] .authorize-primary,
+.yd-shell[data-skin="christmas"] .invite-primary,
+.yd-shell[data-skin="christmas"] .cloud-submit-btn {
   background: var(--yd-christmas-cta-bg);
   color: var(--yd-christmas-cta-ink);
   border-color: transparent;
-  box-shadow: 0 6px 20px -6px rgba(38, 94, 66, 0.42);
+  box-shadow: 0 1px 3px rgba(38, 94, 66, 0.22);
 }
 .yd-shell[data-skin="christmas"][data-theme="dark"] .yd-nav-cta,
 .yd-shell[data-skin="christmas"][data-theme="dark"] .yd-drawer-primary,
 .yd-shell[data-skin="christmas"][data-theme="dark"] .yd-state-primary,
 .yd-shell[data-skin="christmas"][data-theme="dark"] .yd-btn-primary,
 .yd-shell[data-skin="christmas"][data-theme="dark"] .adm-btn-primary,
-.yd-shell[data-skin="christmas"][data-theme="dark"] .console-primary {
-  box-shadow: 0 8px 24px -8px rgba(242, 175, 92, 0.45);
+.yd-shell[data-skin="christmas"][data-theme="dark"] .console-primary,
+.yd-shell[data-skin="christmas"][data-theme="dark"] .authorize-primary,
+.yd-shell[data-skin="christmas"][data-theme="dark"] .invite-primary,
+.yd-shell[data-skin="christmas"][data-theme="dark"] .cloud-submit-btn {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
 }
 .yd-shell[data-skin="christmas"] .yd-btn-primary small {
   color: inherit;

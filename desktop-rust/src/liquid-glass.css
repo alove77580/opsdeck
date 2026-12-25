@@ -55,6 +55,13 @@
   --accent-hover: var(--glass-accent-hover);
   --accent-soft: var(--glass-accent-soft);
   --accent-text: #ffffff;
+  --btn-primary-bg: #18181b;
+  --btn-primary-hover: #27272a;
+  --btn-primary-text: #ffffff;
+  --btn-primary-border: rgb(0 0 0 / .08);
+  --btn-soft-primary-bg: rgb(15 23 42 / .065);
+  --btn-soft-primary-border: rgb(15 23 42 / .18);
+  --btn-soft-primary-text: #18181b;
   --green: var(--accent);
   --green-hover: var(--accent-hover);
   --green-soft: var(--accent-soft);
@@ -139,6 +146,13 @@
   --accent-hover: var(--glass-accent-hover);
   --accent-soft: var(--glass-accent-soft);
   --accent-text: #ffffff;
+  --btn-primary-bg: #eceef2;
+  --btn-primary-hover: #ffffff;
+  --btn-primary-text: #14161a;
+  --btn-primary-border: rgb(255 255 255 / .12);
+  --btn-soft-primary-bg: rgb(255 255 255 / .085);
+  --btn-soft-primary-border: rgb(255 255 255 / .2);
+  --btn-soft-primary-text: #f3f4f6;
   --shell-2: rgb(255 255 255 / .08);
 
   --ok: #34d399;
@@ -741,32 +755,26 @@ button:active:not(:disabled) { transform: scale(.985); }
 .desktop-field input::placeholder { color: var(--text-4); font-size: 12px; }
 .desktop-field input:disabled { opacity: .45; }
 
-/* 液态蓝玻璃主按钮 */
+/* WinShun 克制中性高对比主按钮（无蓝紫渐变与强发光阴影） */
 .desktop-primary {
   width: 100%;
-  height: 40px;
-  border: 1px solid rgb(255 255 255 / .34);
-  background: linear-gradient(180deg, rgb(56 156 255 / .95) 0%, rgb(0 112 243 / .92) 100%);
-  border-radius: 12px;
-  color: #ffffff;
-  box-shadow:
-    0 8px 22px rgb(0 122 255 / .34),
-    inset 0 1.5px 1px rgb(255 255 255 / .45),
-    inset 0 -1px 1px rgb(0 40 120 / .24);
+  height: 38px;
+  border: 1px solid var(--btn-primary-border);
+  background: var(--btn-primary-bg);
+  border-radius: 9px;
+  color: var(--btn-primary-text);
+  box-shadow: 0 1px 2px rgb(0 0 0 / .08);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  font-weight: 600;
+  font-weight: 550;
   font-size: 13px;
-  transition: filter 140ms ease, box-shadow 140ms ease, transform 80ms ease;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 80ms ease;
 }
 
 .desktop-primary:hover:not(:disabled) {
-  filter: brightness(1.07);
-  box-shadow:
-    0 10px 26px rgb(0 122 255 / .44),
-    inset 0 1.5px 1px rgb(255 255 255 / .52);
+  background: var(--btn-primary-hover);
 }
 
 /* 液态磨砂次按钮 */
@@ -1038,11 +1046,17 @@ button:active:not(:disabled) { transform: scale(.985); }
 .rust-business button { border-radius: 10px; }
 
 .rust-business .primary {
-  background: linear-gradient(180deg, rgb(56 156 255 / .95) 0%, rgb(0 112 243 / .92) 100%);
-  border-color: rgb(255 255 255 / .34);
-  box-shadow: 0 6px 16px rgb(0 122 255 / .3), inset 0 1.5px 1px rgb(255 255 255 / .42);
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-text);
+  border-color: var(--btn-primary-border);
+  border-radius: 9px;
+  font-weight: 550;
+  box-shadow: 0 1px 2px rgb(0 0 0 / .08);
 }
-.rust-business .primary:hover:not(:disabled) { filter: brightness(1.07); }
+.rust-business .primary:hover:not(:disabled) {
+  background: var(--btn-primary-hover);
+  filter: none;
+}
 
 .rust-business .modal {
   background: var(--desktop-popover);
@@ -2406,13 +2420,15 @@ html.perf-mode .assistant-chat {
   animation-play-state: paused !important;
 }
 :root[data-rust-aurora=true] .desktop-primary {
-  background-image: linear-gradient(120deg, #2563eb, #0ea5e9, #7c3aed, #2563eb);
-  background-size: 240% 100%;
-  transition: background-position .5s ease, transform .2s ease, box-shadow .25s ease;
+  background: var(--btn-primary-bg);
+  background-image: none;
+  color: var(--btn-primary-text);
+  border-color: var(--btn-primary-border);
+  transition: background-color 140ms ease, transform 120ms ease, border-color 140ms ease;
 }
 :root[data-rust-aurora=true] .desktop-primary:hover:not(:disabled) {
-  background-position: 100% 50%;
-  box-shadow: 0 8px 24px rgb(56 189 248 / .32);
+  background: var(--btn-primary-hover);
+  box-shadow: 0 1px 2px rgb(0 0 0 / .1);
 }
 
 /* ========== 醒目更新提醒胶囊、升级弹窗与静默更新完成通知条 ========== */
@@ -2420,26 +2436,26 @@ html.perf-mode .assistant-chat {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  height: 28px;
-  padding: 0 12px;
+  height: 26px;
+  padding: 0 11px;
   border-radius: 999px;
+  border: 1px solid var(--btn-primary-border);
   font-size: 12px;
-  font-weight: 650;
-  color: #fff;
-  background: linear-gradient(120deg, #2563eb, #06b6d4, #8b5cf6);
-  box-shadow: 0 4px 14px rgb(37 99 235 / .34);
+  font-weight: 600;
+  color: var(--btn-primary-text);
+  background: var(--btn-primary-bg);
+  box-shadow: 0 1px 3px rgb(0 0 0 / .12);
   cursor: pointer;
 }
 .desktop-update-pill:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 6px 20px rgb(14 165 233 / .44);
+  background: var(--btn-primary-hover);
 }
 .update-pill-dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #fde047;
-  box-shadow: 0 0 6px rgb(253 224 71 / .75);
+  background: #10b981;
+  box-shadow: none;
 }
 
 .desktop-updated-banner {
@@ -2492,13 +2508,14 @@ html.perf-mode .assistant-chat {
 .mandatory-update-emblem {
   width: 46px;
   height: 46px;
-  border-radius: 14px;
+  border-radius: 13px;
   display: grid;
   place-items: center;
-  color: #fff;
+  color: var(--btn-primary-text);
   flex-shrink: 0;
-  background: linear-gradient(135deg, #2563eb, #06b6d4, #8b5cf6);
-  box-shadow: 0 10px 26px rgb(37 99 235 / .36);
+  background: var(--btn-primary-bg);
+  border: 1px solid var(--btn-primary-border);
+  box-shadow: 0 2px 8px rgb(0 0 0 / .14);
 }
 .mandatory-version-compare {
   display: flex;

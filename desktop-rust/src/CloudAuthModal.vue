@@ -439,18 +439,22 @@ onUnmounted(() => clearInterval(timer))
   font-size: 12.5px;
 }
 .cloud-submit-btn {
-  height: 40px;
-  border: 0;
-  border-radius: 11px;
-  background: linear-gradient(135deg, #2563eb, #3b82f6);
-  color: #ffffff;
-  font-size: 14px;
-  font-weight: 600;
+  height: 38px;
+  border: 1px solid var(--btn-primary-border, rgba(255, 255, 255, 0.12));
+  border-radius: 9px;
+  background: var(--btn-primary-bg, #eceef2);
+  color: var(--btn-primary-text, #14161a);
+  font-size: 13.5px;
+  font-weight: 550;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
   cursor: pointer;
+  transition: background-color 140ms ease, opacity 140ms ease;
+}
+.cloud-submit-btn:hover:not(:disabled) {
+  background: var(--btn-primary-hover, #ffffff);
 }
 .cloud-submit-btn:disabled {
   opacity: 0.6;

@@ -158,6 +158,14 @@ const imagePagination = usePagination(images, () => JSON.stringify([props.server
 /* 上传/下载方向靠箭头区分，不另加装饰色 */
 .upload-arrow,.download-arrow { color:var(--text-3) }
 .card-footer { flex-wrap:wrap; gap:8px }
+/* 卡片内高频「发布 JAR」改为柔和细描边主按钮，避免网格里堆叠刺眼实心色块；悬停转为实心主色 */
+.card-footer .primary {
+  min-height:var(--control-h-sm);padding:0 11px;height:28px;border-radius:8px;font-weight:550;box-shadow:none;
+  background:var(--btn-soft-primary-bg);border-color:var(--btn-soft-primary-border);color:var(--btn-soft-primary-text)
+}
+.card-footer .primary:hover:not(:disabled) {
+  background:var(--btn-primary-bg);border-color:var(--btn-primary-border);color:var(--btn-primary-text)
+}
 .container-controls { display:flex; align-items:center; gap:4px; margin-left:auto }
 .container-control { min-height:var(--control-h-sm); padding:3px 6px; font-size:12px; border-radius:var(--radius); background:transparent; color:var(--accent); white-space:nowrap }
 .stop-control { color:var(--err) }

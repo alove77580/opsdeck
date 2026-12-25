@@ -1546,8 +1546,9 @@ onUnmounted(() => {
 }
 
 .stage-btn.primary-stage {
-  background: linear-gradient(120deg, rgba(37, 99, 235, 0.85), rgba(14, 165, 233, 0.85));
-  border-color: rgba(186, 230, 253, 0.55);
+  background: rgba(241, 245, 249, 0.92);
+  border-color: rgba(255, 255, 255, 0.35);
+  color: #14161a;
 }
 
 /* ========== 灵动发射岛（Dynamic Launch Island） ========== */
@@ -1738,9 +1739,9 @@ onUnmounted(() => {
 }
 
 .island-btn.primary-chip {
-  background: rgba(37, 99, 235, 0.72);
-  border-color: rgba(147, 197, 253, 0.5);
-  color: #fff;
+  background: rgba(241, 245, 249, 0.9);
+  border-color: rgba(255, 255, 255, 0.32);
+  color: #14161a;
 }
 
 /* ========== 性能模式 / 减少动态效果 ========== */

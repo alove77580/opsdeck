@@ -1296,7 +1296,7 @@ onUnmounted(() => {
   gap: 6px;
 }
 
-/* ===== 统一按钮体系 ===== */
+/* ===== 统一按钮体系（WinShun 克制中性高对比，自动跟随默认/圣诞主题） ===== */
 .pm-btn-primary {
   display: inline-flex;
   align-items: center;
@@ -1305,17 +1305,17 @@ onUnmounted(() => {
   height: 30px;
   padding: 0 15px;
   border-radius: 8px;
-  border: 1px solid transparent;
-  background: var(--pm-accent);
-  color: #ffffff;
+  border: 1px solid var(--btn-primary-border, transparent);
+  background: var(--btn-primary-bg, #18181b);
+  color: var(--btn-primary-text, #ffffff);
   font-size: 12.5px;
   font-weight: 550;
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color 140ms ease, transform 120ms ease, opacity 140ms ease;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 120ms ease, opacity 140ms ease;
 }
 .pm-btn-primary:hover:not(:disabled) {
-  background: var(--pm-accent-hover);
+  background: var(--btn-primary-hover, #27272a);
 }
 .pm-btn-primary:active:not(:disabled) {
   transform: scale(0.97);

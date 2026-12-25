@@ -1780,11 +1780,14 @@ watch(() => props.open, (v) => {
   border-radius: 8px;
 }
 .adm-btn-primary {
-  border: 0;
-  background: linear-gradient(135deg, #2563eb, #4f46e5);
-  color: #fff;
+  border: 1px solid var(--btn-primary-border, rgba(255, 255, 255, 0.12));
+  background: var(--btn-primary-bg, #eceef2);
+  color: var(--btn-primary-text, #14161a);
 }
-.adm-btn-primary:hover { opacity: 0.92; }
+.adm-btn-primary:hover:not(:disabled) {
+  background: var(--btn-primary-hover, #ffffff);
+  opacity: 1;
+}
 .adm-btn-ghost {
   border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.14));
   background: var(--card, rgba(255, 255, 255, 0.05));

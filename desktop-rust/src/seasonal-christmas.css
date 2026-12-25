@@ -60,6 +60,13 @@
   --accent-hover: var(--glass-accent-hover);
   --accent-soft: var(--glass-accent-soft);
   --accent-text: #ffffff;
+  --btn-primary-bg: #265e42;
+  --btn-primary-hover: #1d4a33;
+  --btn-primary-text: #ffffff;
+  --btn-primary-border: rgb(255 255 255 / .12);
+  --btn-soft-primary-bg: rgb(38 94 66 / .12);
+  --btn-soft-primary-border: rgb(38 94 66 / .32);
+  --btn-soft-primary-text: #1d4a33;
   --green: var(--accent);
   --green-hover: var(--accent-hover);
   --green-soft: var(--accent-soft);
@@ -143,6 +150,13 @@
   --accent-soft: var(--glass-accent-soft);
   /* 深棕字配暖金底对比度 > 9.5:1，远比白字锐利耐看 */
   --accent-text: #22160f;
+  --btn-primary-bg: #e8b062;
+  --btn-primary-hover: #f2c074;
+  --btn-primary-text: #22160f;
+  --btn-primary-border: rgb(255 232 190 / .24);
+  --btn-soft-primary-bg: rgb(242 175 92 / .14);
+  --btn-soft-primary-border: rgb(242 175 92 / .34);
+  --btn-soft-primary-text: #f5c46b;
   --green: var(--accent);
   --green-hover: var(--accent-hover);
   --green-soft: var(--accent-soft);
@@ -331,42 +345,37 @@
   background: linear-gradient(145deg, #2f7553 0%, #265e42 100%);
 }
 
-/* ========== 主按钮与流光边框暖冬覆盖（防止默认蓝紫渐变覆盖圣诞主色） ========== */
+/* ========== 主按钮与流光边框暖冬覆盖（WinShun 平坦克制质感，零厚重蓝紫渐变） ========== */
 :root[data-rust-skin=christmas] .desktop-primary,
 :root[data-rust-skin=christmas][data-rust-aurora=true] .desktop-primary {
-  border: 1px solid rgb(255 255 255 / .22);
-  background: linear-gradient(180deg, #2d704f 0%, #265e42 100%);
-  background-image: linear-gradient(180deg, #2d704f 0%, #265e42 100%);
-  color: #ffffff;
-  box-shadow:
-    0 8px 20px rgb(38 94 66 / .28),
-    inset 0 1px 0 rgb(255 255 255 / .26),
-    inset 0 -1px 1px rgb(16 48 32 / .28);
+  border: 1px solid var(--btn-primary-border);
+  background: var(--btn-primary-bg);
+  background-image: none;
+  color: var(--btn-primary-text);
+  box-shadow: 0 1px 2px rgb(0 0 0 / .1);
 }
 :root[data-rust-skin=christmas] .desktop-primary:hover:not(:disabled),
 :root[data-rust-skin=christmas][data-rust-aurora=true] .desktop-primary:hover:not(:disabled) {
-  background-image: linear-gradient(180deg, #327c57 0%, #1d4a33 100%);
-  box-shadow:
-    0 10px 24px rgb(38 94 66 / .36),
-    inset 0 1px 0 rgb(255 255 255 / .30);
+  background: var(--btn-primary-hover);
+  background-image: none;
+  box-shadow: 0 1px 3px rgb(0 0 0 / .14);
 }
 :root[data-rust-skin=christmas][data-rust-theme=dark] .desktop-primary,
 :root[data-rust-skin=christmas][data-rust-theme=dark][data-rust-aurora=true] .desktop-primary {
-  border: 1px solid rgb(255 232 190 / .36);
-  background: linear-gradient(180deg, #f5c46b 0%, #e5a149 100%);
-  background-image: linear-gradient(180deg, #f5c46b 0%, #e5a149 100%);
-  color: #22160f;
-  box-shadow:
-    0 8px 22px rgb(242 175 92 / .28),
-    inset 0 1px 0 rgb(255 248 228 / .52),
-    inset 0 -1px 1px rgb(138 78 18 / .24);
+  border: 1px solid var(--btn-primary-border);
+  background: var(--btn-primary-bg);
+  background-image: none;
+  color: var(--btn-primary-text);
+  box-shadow: 0 1px 2px rgb(0 0 0 / .16);
 }
 :root[data-rust-skin=christmas][data-rust-theme=dark] .desktop-primary:hover:not(:disabled),
 :root[data-rust-skin=christmas][data-rust-theme=dark][data-rust-aurora=true] .desktop-primary:hover:not(:disabled) {
-  background-image: linear-gradient(180deg, #f8d084 0%, #ebb05a 100%);
-  box-shadow:
-    0 10px 26px rgb(242 175 92 / .38),
-    inset 0 1px 0 rgb(255 248 228 / .60);
+  background: var(--btn-primary-hover);
+  background-image: none;
+  box-shadow: 0 1px 3px rgb(0 0 0 / .2);
+}
+:root[data-rust-skin=christmas][data-rust-theme=dark] .update-pill-dot {
+  background: #b62b26;
 }
 
 :root[data-rust-skin=christmas][data-rust-aurora=true] .rust-desktop::after {

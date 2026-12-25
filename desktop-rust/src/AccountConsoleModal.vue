@@ -898,15 +898,19 @@ watch(() => props.open, (v) => {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 .console-primary {
-  padding: 10px 18px;
-  border-radius: 10px;
-  border: 0;
-  background: linear-gradient(135deg, #2563eb, #4f46e5);
-  color: #fff;
+  padding: 9px 16px;
+  border-radius: 9px;
+  border: 1px solid var(--btn-primary-border, rgba(255, 255, 255, 0.12));
+  background: var(--btn-primary-bg, #eceef2);
+  color: var(--btn-primary-text, #14161a);
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 550;
   cursor: pointer;
   white-space: nowrap;
+  transition: background-color 140ms ease, opacity 140ms ease;
+}
+.console-primary:hover:not(:disabled) {
+  background: var(--btn-primary-hover, #ffffff);
 }
 .console-primary.sm {
   padding: 7px 13px;
