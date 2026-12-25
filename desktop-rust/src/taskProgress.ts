@@ -5,7 +5,19 @@ export function isBuildRepairTask(task: Task) {
   return task.kind === 'container' && task.targetName.startsWith('修复构建资料：')
 }
 
+export function isCreateContainerTask(task: Task) {
+  return task.kind === 'container' && task.targetName.startsWith('创建容器：')
+}
+
 export function containerTaskResult(task: Task) {
+  if (isCreateContainerTask(task)) {
+    const ready = task.events.some(event => event.message.startsWith('应用就绪检查通过：'))
+    return {
+      title: ready ? '容器已创建，就绪检查通过' : '容器已创建并启动，业务未验证',
+      description: ready ? '镜像已构建并写入配方标签，Docker 健康检查通过；后续可直接使用「发布 JAR」更新。' : '镜像已构建并写入配方标签，容器已稳定运行；未配置健康检查，后续可直接使用「发布 JAR」更新。',
+      health: ready ? 'Docker 健康检查通过' : '未配置 Docker 健康检查，业务未验证',
+    }
+  }
   if (isBuildRepairTask(task)) return {
     title: '构建资料修复成功',
     description: '构建配方已保存并复核，备份位置见执行日志。容器保持原样运行，重新发现资源后可核对发布入口。',
@@ -66,6 +78,16 @@ export function taskProgress(task: Task) {
     const manuallyClosed = task.status === 'failed' && task.events.some(event => event.message.includes('已确认人工核对远端状态，结束本地记录'))
     const titles: Record<string, string> = { queued: '等待修复构建资料', running: '正在修复构建资料', succeeded: '构建资料修复成功', failed: '构建资料修复失败', interrupted: '构建资料修复结果待核对' }
     if (manuallyClosed) titles.failed = '修复记录已人工结束，结果需核对'
+    return { labels, completed, successful, running: task.status === 'running', percent: completed / labels.length * 100, title: titles[task.status] || task.status }
+  }
+  if (isCreateContainerTask(task)) {
+    const labels = ['核对与上传', '构建镜像', '启动与检查']
+    const has = (prefix: string) => task.events.some(event => event.message.startsWith(prefix))
+    const successful = task.status === 'succeeded'
+    let completed = has('JAR 安装包已上传至远端暂存目录') ? 1 : 0
+    if (has('镜像构建并校验通过') || has('开始创建并启动容器：')) completed = 2
+    if (successful) completed = labels.length
+    const titles: Record<string, string> = { queued: '等待创建容器', running: '正在创建容器', succeeded: containerTaskResult(task).title, failed: '创建容器失败', interrupted: '创建结果待核对' }
     return { labels, completed, successful, running: task.status === 'running', percent: completed / labels.length * 100, title: titles[task.status] || task.status }
   }
   if (task.kind === 'container') {

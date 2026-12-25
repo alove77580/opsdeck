@@ -14,6 +14,7 @@ import Icon from './Icon.vue'
 import PlanAvatar from './PlanAvatar.vue'
 import { performanceManaged, performanceMode, setPerformanceMode } from './performanceMode'
 import ContainerBrowser from './ContainerBrowser.vue'
+const JarContainerCreateModal = defineAsyncComponent(() => import('./JarContainerCreateModal.vue'))
 import DockerCleanup from './DockerCleanup.vue'
 import { version as packageVersion } from '../package.json'
 const appVersion = ref(import.meta.env.VITE_APP_VERSION || packageVersion)
@@ -287,6 +288,7 @@ const showUser = ref(false)
 const editingUserId = ref('')
 const userForm = reactive<{ username: string; name: string; password: string; role: User['role'] }>({ username: '', name: '', password: '', role: 'viewer' })
 const release = ref<{ kind: 'site' | 'jar'; site?: Site; container?: Container } | null>(null)
+const createContainerOpen = ref(false)
 const releaseMountReady = ref(false)
 const releaseForm = reactive({ scheduledFor: '', artifactId: '', sharedConfirmed: false, uploadDir: '', externalUpload: false })
 // 发布附带的数据库变更；每次打开发布弹窗都重建表单，避免沿用上一次的脚本。
@@ -779,6 +781,17 @@ function uploaded(artifact: Artifact) {
   toast(`${artifact.name} 已上传并通过校验${selectionNotice}`)
   // 上传后保留策略可能清理旧包，同步仓库和发布选择列表。
   void api<Artifact[]>('/api/artifacts').then(result => { if (user.value) artifacts.value = result }).catch(() => { /* 读取失败时保留当前展示，稍后可刷新仓库。 */ })
+}
+function createContainerUploaded(artifact: Artifact) {
+  artifacts.value = [artifact, ...artifacts.value.filter(a => a.id !== artifact.id)]
+  toast(`${artifact.name} 已上传并通过校验，已自动选中`)
+  void api<Artifact[]>('/api/artifacts').then(result => { if (user.value) artifacts.value = result }).catch(() => { /* 读取失败时保留当前展示。 */ })
+}
+async function jarContainerCreated(task: Task) {
+  createContainerOpen.value = false
+  await reload()
+  openTask(task.id)
+  toast('已提交新增容器任务，完成后将自动刷新列表')
 }
 function editNote(site: Site) { noteSite.value = site; siteNote.value = site.note || ''; noteOpen.value = true }
 async function saveNote() {
@@ -1345,7 +1358,7 @@ defineExpose({ openDesktopPanel })
             <button id="cleanup-tab" type="button" role="tab" aria-controls="cleanup-panel" :aria-selected="containerTab === 'cleanup'" :tabindex="containerTab === 'cleanup' ? 0 : -1" @click="containerTab = 'cleanup'">资源清理</button>
             <button v-if="canWrite" id="jar-batch-tab" type="button" role="tab" aria-controls="jar-batch-panel" :aria-selected="containerTab === 'batch'" :tabindex="containerTab === 'batch' ? 0 : -1" @click="containerTab = 'batch'">批量发布 JAR</button>
           </div>
-          <section id="containers-panel" v-show="containerTab === 'containers'" role="tabpanel" aria-labelledby="containers-tab" tabindex="0"><ContainerBrowser :key="JSON.stringify([user.id, authz.data?.permissionVersion, current])" :server-id="serverId" :active="containerTab === 'containers' && !!discovered" :discovery="discovered" :discovering="discovering" :busy="!!busy" :can-write="canWrite" :can-repair="can('container.release')" :read-only="!!current?.readOnly" :stale="discoveryStale" :task-active="activeTasks.some(t => t.serverId === serverId)" @control="controlContainer" @repair="repairContainerBuild" @discover="discover" @logs="openLogs" @release="c => openRelease('jar', undefined, c)" /></section>
+          <section id="containers-panel" v-show="containerTab === 'containers'" role="tabpanel" aria-labelledby="containers-tab" tabindex="0"><ContainerBrowser :key="JSON.stringify([user.id, authz.data?.permissionVersion, current])" :server-id="serverId" :active="containerTab === 'containers' && !!discovered" :discovery="discovered" :discovering="discovering" :busy="!!busy" :can-write="canWrite" :can-create="can('container.release')" :can-repair="can('container.release')" :read-only="!!current?.readOnly" :stale="discoveryStale" :task-active="activeTasks.some(t => t.serverId === serverId)" @create="createContainerOpen = true" @control="controlContainer" @repair="repairContainerBuild" @discover="discover" @logs="openLogs" @release="c => openRelease('jar', undefined, c)" /></section>
           <section id="images-panel" v-show="containerTab === 'images'" role="tabpanel" aria-labelledby="images-tab" tabindex="0"><ContainerBrowser mode="images" :key="JSON.stringify([user.id, authz.data?.permissionVersion, current])" :server-id="serverId" :active="false" :discovery="discovered" :discovering="discovering" :busy="!!busy" :can-write="canWrite" :can-repair="can('container.release')" :read-only="!!current?.readOnly" :stale="discoveryStale" :task-active="activeTasks.some(t => t.serverId === serverId)" @control="controlContainer" @repair="repairContainerBuild" @discover="discover" @logs="openLogs" @release="c => openRelease('jar', undefined, c)" /></section>
           <section id="cleanup-panel" v-show="containerTab === 'cleanup'" role="tabpanel" aria-labelledby="cleanup-tab" tabindex="0"><DockerCleanup :key="JSON.stringify([user.id, authz.data?.permissionVersion, current])" :server-id="serverId" :server-name="current?.name || ''" :active="containerTab === 'cleanup'" :read-only="current?.readOnly ?? true" :can-clean="can('container.cleanup')" :task-active="activeTasks.some(t => t.serverId === serverId)" @task="id => { openTask(id); void reload() }" /></section>
           <section id="jar-batch-panel" v-show="containerTab === 'batch' && canWrite" role="tabpanel" aria-labelledby="jar-batch-tab" tabindex="0">
@@ -1396,6 +1409,7 @@ defineExpose({ openDesktopPanel })
   <AIAskDialog :open="aiOpen" :task-id="aiTaskId || undefined" :record-id="aiRecordId || undefined" @close="aiOpen = false" @changed="reloadAINotifications" />
   <TaskDialog v-if="chosenTask" :key="chosenTask.id" :task="chosenTask" :can-schedule="(user?.id === chosenTask.actorId || authz.data?.super) && can(chosenTask.kind === 'site' ? 'site.release' : 'container.release')" @schedule-changed="reload" :open="taskOpen" :can-write="canAny('backup.restore', 'task.resolve')" :busy="!!busy" @close="taskOpen = false" @closed="taskId = ''" @resolve-remote="resolveRemote" :can-resolve-database="!!(user?.id === chosenTask.actorId || authz.data?.super) && can('task.resolve') && can('database.release')" @resolve-database="resolveDatabase" @inspect="inspect" @rollback="rollback" @ask="t => openAIQuestion(t.id)" :admin="can('backup.delete')" @restore-database="restoreDatabase" @drop-database-backups="dropDatabaseBackups" />
   <CommandPalette v-if="user" :open="commandPaletteOpen" :items="commandPaletteItems" @close="commandPaletteOpen = false" />
+  <JarContainerCreateModal :open="createContainerOpen" :server="current || null" :discovery="discovered" :artifacts="artifacts" @close="createContainerOpen = false" @uploaded="createContainerUploaded" @created="jarContainerCreated" />
   <JarReuseDialog />
   <SpringModal :open="localCredOpen" :locked="localCredSaving" @close="localCredOpen = false">
     <form class="modal" @submit.prevent="submitLocalCredentials(false)">
