@@ -11,10 +11,12 @@ const props = { windowId: new URLSearchParams(location.search).get('window') || 
 
 const view = ref<'usage' | 'settings'>(props.windowId === 'settings' ? 'settings' : 'usage')
 const floating = computed(() => props.windowId === 'floating')
+const floatingEnabled = computed(() => Boolean(snap.value?.floatingEnabled))
 const collapsed = ref(false)
 const edgeHidden = ref(false)
 const dockEdge = ref('')
 const busy = ref(false)
+const floatingBusy = ref(false)
 const testing = ref(false)
 const message = ref('')
 const error = ref('')
@@ -268,6 +270,7 @@ function proxyPayload() {
 let stateLoading = false
 let disposed = false
 let refreshTimer: ReturnType<typeof setInterval> | undefined
+let floatingWatchTimer: ReturnType<typeof setInterval> | undefined
 async function load() {
   if (stateLoading || disposed) return
   stateLoading = true
@@ -382,11 +385,59 @@ async function clearConfig() {
   }
 }
 
-async function openFloating() {
+async function toggleFloating() {
+  if (floatingBusy.value || snap.value === null) return
+  floatingBusy.value = true
+  error.value = ''
+  message.value = ''
+  const next = !floatingEnabled.value
   try {
-    await invoke('open-window', { window: 'floating' })
+    const res = await invoke('floating-set', { enabled: next })
+    hydrate(res, false)
+    if (next) {
+      let bgEnabled = true
+      try {
+        const bg = await host?.background?.status?.()
+        if (bg && bg.enabled === false) bgEnabled = false
+      } catch {
+        // 旧版宿主不支持读取后台状态时忽略提示。
+      }
+      message.value = bgEnabled
+        ? '已开启悬浮窗，下次启动客户端将自动打开'
+        : '已开启悬浮窗（如需启动时自动打开，请在插件市场开启后台常驻）'
+    } else {
+      message.value = '已关闭悬浮窗及启动自启'
+    }
   } catch (e) {
     error.value = (e as Error).message
+  } finally {
+    floatingBusy.value = false
+  }
+}
+
+let closingFloating = false
+async function closeFloating() {
+  if (closingFloating) return
+  closingFloating = true
+  try {
+    const res = await invoke('floating-set', { enabled: false })
+    hydrate(res, false)
+  } catch {
+    // 即使写入状态失败，仍继续关闭悬浮窗避免卡在桌面。
+  }
+  await floatOp('close')
+}
+
+async function checkFloatingEnabled() {
+  if (!floating.value || disposed || closingFloating) return
+  try {
+    const cfg = await host?.storage?.get?.('config')
+    if (cfg && cfg.floatingEnabled === false) {
+      closingFloating = true
+      await floatOp('close')
+    }
+  } catch {
+    // 读取暂不可用时不误关悬浮窗。
   }
 }
 
@@ -427,6 +478,7 @@ onMounted(() => {
   if (floating.value) {
     window.addEventListener('yunduo:floating-state', syncFloatingState)
     window.addEventListener('blur', finishFloatDrag)
+    floatingWatchTimer = setInterval(() => { void checkFloatingEnabled() }, 1000)
     void floatOp('floating-state').then(state => {
       if (!disposed && state) syncFloatingState(new CustomEvent('yunduo:floating-state', { detail: state }))
     })
@@ -435,6 +487,7 @@ onMounted(() => {
 onUnmounted(() => {
   disposed = true
   clearInterval(refreshTimer)
+  clearInterval(floatingWatchTimer)
   window.removeEventListener('yunduo:plugin-refresh', load)
   window.removeEventListener('yunduo:floating-state', syncFloatingState)
   window.removeEventListener('blur', finishFloatDrag)
@@ -664,7 +717,7 @@ onUnmounted(() => {
       <button title="打开 AI 用量主窗" @click.stop="invoke('open-window', { window: 'usage' })">
         <Icon name="settings" :size="12" />
       </button>
-      <button class="close" title="关闭悬浮窗" @click.stop="floatOp('close')">×</button>
+      <button class="close" title="关闭悬浮窗（同时关闭自启）" @click.stop="closeFloating()">×</button>
     </div>
   </main>
 
@@ -688,9 +741,19 @@ onUnmounted(() => {
         </button>
       </div>
       <div class="ws-ai-toolbar-right">
-        <button type="button" class="ws-ai-btn" @click="openFloating()">
+        <button
+          type="button"
+          role="switch"
+          class="ws-ai-switch toolbar-switch"
+          :class="{ checked: floatingEnabled }"
+          :aria-checked="floatingEnabled"
+          :disabled="floatingBusy || snap === null"
+          :title="floatingEnabled ? '已开启：每次启动自动打开悬浮窗，点击关闭' : '已关闭：点击打开悬浮窗并设为启动时自动打开'"
+          @click="toggleFloating()"
+        >
           <Icon name="sparkles" :size="13" />
-          <span>悬浮窗</span>
+          <span class="ws-ai-switch-label">悬浮窗</span>
+          <span class="ws-ai-switch-track"><span class="ws-ai-switch-knob"></span></span>
         </button>
         <button type="button" class="ws-ai-btn primary" :disabled="busy" @click="refreshUsage()">
           <Icon name="refresh" :size="13" />
@@ -1546,6 +1609,30 @@ onUnmounted(() => {
   transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .ws-ai-switch.checked .ws-ai-switch-knob { transform: translateX(20px); }
+.ws-ai-switch.toolbar-switch {
+  box-sizing: border-box;
+  height: 32px;
+  gap: 7px;
+  padding: 0 9px 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--ai-border);
+  background: var(--ai-soft);
+  color: var(--ai-ink);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.ws-ai-switch.toolbar-switch:hover:not(:disabled) { border-color: var(--ai-border-strong); }
+.ws-ai-switch.toolbar-switch:disabled { opacity: 0.55; cursor: not-allowed; }
+.ws-ai-switch.toolbar-switch.checked {
+  border-color: rgba(59, 130, 246, 0.35);
+  background: rgba(59, 130, 246, 0.08);
+}
+.ws-ai-switch-label { line-height: 1; }
+.ws-ai-switch.toolbar-switch .ws-ai-switch-track { box-sizing: border-box; width: 34px; height: 18px; }
+.ws-ai-switch.toolbar-switch .ws-ai-switch-knob { width: 12px; height: 12px; }
+.ws-ai-switch.toolbar-switch.checked .ws-ai-switch-knob { transform: translateX(16px); }
 
 .ws-ai-form-foot { display: flex; align-items: center; justify-content: space-between; padding-top: 2px; }
 .ws-ai-danger-link { border: 0; background: transparent; padding: 6px 8px; border-radius: 7px; font-size: 12px; color: #f87171; cursor: pointer; }

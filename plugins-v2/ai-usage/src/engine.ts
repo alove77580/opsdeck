@@ -29,6 +29,7 @@ export interface ProxySettings {
 
 const defaults = () => ({
   enabled: false,
+  floatingEnabled: false,
   provider: 'sub2api' as ProviderType,
   baseUrl: '',
   accountId: 0,
@@ -137,6 +138,7 @@ async function config() {
   return {
     ...defaults(),
     ...raw,
+    floatingEnabled: Boolean(raw.floatingEnabled),
     provider: normalizeProvider(raw.provider),
     primaryGroup: normalizePrimaryGroup(raw.primaryGroup),
     proxy: normalizeProxy(raw.proxy)
@@ -608,6 +610,22 @@ export async function invoke(command: string, v: any = {}): Promise<any> {
   if (['open', 'open-window'].includes(command)) return host().window.open(v.window || 'usage')
   if (['ready', 'snapshot'].includes(command)) return snapshot()
   if (command === 'usage-refresh') return refresh()
+  if (command === 'floating-set') {
+    const old = await config()
+    const nextEnabled = Boolean(v.enabled)
+    const cfg = { ...old, floatingEnabled: nextEnabled }
+    await host().storage.set('config', cfg)
+    if (nextEnabled) {
+      try {
+        await host().window.open('floating')
+      } catch (e) {
+        // 打开悬浮窗失败时回滚状态，避免开关与窗口实际状态不一致。
+        await host().storage.set('config', old).catch(() => {})
+        throw e
+      }
+    }
+    return publish(true)
+  }
   if (command === 'usage-test') {
     const old = await config()
     const provider = normalizeProvider(v.provider ?? old.provider)
@@ -670,6 +688,7 @@ export async function invoke(command: string, v: any = {}): Promise<any> {
     await applyProxy(proxy, typeof v.proxyPassword === 'string' && v.proxyPassword.length > 0 ? v.proxyPassword : undefined)
     const cfg = {
       enabled: v.enabled !== false,
+      floatingEnabled: v.floatingEnabled !== undefined ? Boolean(v.floatingEnabled) : old.floatingEnabled,
       provider,
       baseUrl,
       accountId: provider === 'sub2api' ? Number(v.accountId) : 0,
