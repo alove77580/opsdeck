@@ -3,7 +3,7 @@
   "name": "AI 用量",
   "description": "AI 用量独立插件，界面与业务逻辑随插件包更新。",
   "author": "云舵官方",
-  "version": "2.1.4",
+  "version": "2.1.5",
   "apiVersion": 2,
   "dataVersion": 1,
   "engines": {
@@ -31,7 +31,7 @@
   "files": [
     "dist"
   ],
-  "releaseNotes": "修复 Sub2API 强制绕过服务端与反代旧缓存读取、7 天/5 小时窗口统计归零与统计范围标签展示，并确保每次刷新均更新时间戳（兼容旧版客户端请求头白名单回退）。",
+  "releaseNotes": "统一桌面端、网页版与插件主按钮为 WinShun 克制中性风格，移除刺眼蓝紫渐变大按钮；将悬浮窗按钮改为持久化开关并支持启动自动打开。",
   "contributes": {
     "windows": [
       {

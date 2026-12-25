@@ -3,7 +3,7 @@
   "name": "本地 Nginx 管理器",
   "description": "本地 Nginx 管理器独立插件，界面与业务逻辑随插件包更新。",
   "author": "云舵官方",
-  "version": "2.1.5",
+  "version": "2.1.6",
   "apiVersion": 2,
   "dataVersion": 1,
   "engines": {
@@ -28,7 +28,7 @@
   "files": [
     "dist"
   ],
-  "releaseNotes": "界面统一升级为 WinShun 风格，引入共享样式表并重构目录连接工具栏、站点可视化配置、路径代理、HTTPS 开关与端口联动、源码编辑、备份恢复及日志探测界面。",
+  "releaseNotes": "统一桌面端、网页版与插件主按钮为 WinShun 克制中性风格，移除刺眼蓝紫渐变大按钮。",
   "contributes": {
     "windows": [
       {

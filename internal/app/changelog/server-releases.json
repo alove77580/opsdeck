@@ -1,5 +1,53 @@
 [
   {
+    "version": "0.2.88",
+    "date": "2026-12-25",
+    "summary": [
+      "统一桌面端、网页版与插件主按钮为 WinShun 克制中性风格，移除刺眼蓝紫渐变大按钮",
+      "修复新增 JAR 容器复核发现的安全、鉴权与网关兼容问题",
+      "新增基于 JAR 创建容器并接入后续发布更新功能"
+    ],
+    "items": [
+      {
+        "category": "upgrade",
+        "title": "统一桌面端、网页版与插件主按钮为 WinShun 克制中性风格，移除刺眼蓝紫渐变大按钮",
+        "description": "统一桌面端、网页版与插件主按钮为 WinShun 克制中性风格，移除刺眼蓝紫渐变大按钮"
+      },
+      {
+        "category": "fix",
+        "title": "修复新增 JAR 容器复核发现的安全、鉴权与网关兼容问题",
+        "description": "修复新增 JAR 容器复核发现的安全、鉴权与网关兼容问题"
+      },
+      {
+        "category": "feature",
+        "title": "新增基于 JAR 创建容器并接入后续发布更新功能",
+        "description": "新增基于 JAR 创建容器并接入后续发布更新功能"
+      },
+      {
+        "category": "feature",
+        "title": "新增 NodeLoc 能量支付双模式接入与独立能量定价单位切换",
+        "description": "新增 NodeLoc 能量支付双模式接入与独立能量定价单位切换"
+      },
+      {
+        "category": "feature",
+        "title": "新增后台圣诞装扮开关与官网全站暖冬皮肤，修复兑换码空列表报错",
+        "description": "新增后台圣诞装扮开关与官网全站暖冬皮肤，修复兑换码空列表报错"
+      },
+      {
+        "category": "fix",
+        "title": "sync path routes and filter queries for plugins, console, admin, and changelog",
+        "description": "sync path routes and filter queries for plugins, console, admin, and changelog"
+      }
+    ],
+    "fnosItems": [
+      {
+        "category": "upgrade",
+        "title": "同步内置服务端 v0.2.88",
+        "description": "本次未涉及飞牛 .fpk 打包模板与脚本改动，仅随服务端同步重新打包 x86 / arm 原生安装包。"
+      }
+    ]
+  },
+  {
     "version": "0.2.83",
     "date": "2026-12-24",
     "summary": [
