@@ -2666,6 +2666,87 @@ mod csp_tests {
             "非回环地址禁止注入本机令牌"
         );
     }
+
+    #[test]
+    fn plugin_open_deep_link_parser_and_args_filter() {
+        assert_eq!(
+            parse_plugin_open_deep_link(
+                "opsdeck://plugins/open?id=cn.opsdeck.ai-usage&channel=stable"
+            ),
+            Some(("cn.opsdeck.ai-usage".into(), Some("stable".into())))
+        );
+        assert_eq!(
+            parse_plugin_open_deep_link(
+                "opsdeck://plugins/open?id=cn.opsdeck.ai-usage&channel=beta"
+            ),
+            Some(("cn.opsdeck.ai-usage".into(), Some("beta".into())))
+        );
+        assert_eq!(
+            parse_plugin_open_deep_link(
+                "opsdeck://plugins/open?id=cn.opsdeck.ai-usage&channel=unknown"
+            ),
+            Some(("cn.opsdeck.ai-usage".into(), None))
+        );
+        assert_eq!(
+            parse_plugin_open_deep_link("opsdeck://plugins/open?id=../bad"),
+            None
+        );
+        assert_eq!(
+            parse_plugin_open_deep_link("opsdeck://plugins/open?channel=stable"),
+            None
+        );
+        assert_eq!(
+            parse_plugin_open_deep_link("opsdeck://auth/callback?code=1&state=2"),
+            None
+        );
+
+        let exe = "C:\\Program Files\\yunduo\\yunduo.exe".to_owned();
+        assert!(is_plugin_open_args(&[
+            exe.clone(),
+            "opsdeck://plugins/open?id=cn.opsdeck.ai-usage&channel=stable".into(),
+        ]));
+        assert!(!is_plugin_open_args(&[exe.clone()]));
+        assert!(!is_plugin_open_args(&[
+            exe.clone(),
+            "opsdeck://plugins/open?id=cn.opsdeck.ai-usage".into(),
+            "--extra".into(),
+        ]));
+        assert!(!is_plugin_open_args(&[
+            exe,
+            "opsdeck://auth/callback?code=1&state=2".into(),
+        ]));
+    }
+}
+
+/// 解析插件市场深链参数，严格校验插件编号与可选通道，不执行静默安装。
+pub fn parse_plugin_open_deep_link(raw: &str) -> Option<(String, Option<String>)> {
+    if !raw.starts_with("opsdeck://plugins/open?") {
+        return None;
+    }
+    let parsed = url::Url::parse(raw).ok()?;
+    let mut plugin_id: Option<String> = None;
+    let mut channel: Option<String> = None;
+    for (k, v) in parsed.query_pairs() {
+        match k.as_ref() {
+            "id" => plugin_id = Some(v.into_owned()),
+            "channel" => {
+                if matches!(v.as_ref(), "stable" | "beta") {
+                    channel = Some(v.into_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+    let id = plugin_id?;
+    if !crate::plugin_package::valid_id(&id) {
+        return None;
+    }
+    Some((id, channel))
+}
+
+/// 判断单实例转发参数是否为有效的插件市场深链（与 tauri-plugin-deep-link 单参数规则保持一致）。
+pub fn is_plugin_open_args(args: &[String]) -> bool {
+    args.len() == 2 && parse_plugin_open_deep_link(&args[1]).is_some()
 }
 
 /// 统一分发客户端深链协议：授权回调与插件市场详情唤起，均严格校验参数且不执行静默安装。
@@ -2674,28 +2755,8 @@ pub fn receive_deep_link(app: &tauri::AppHandle, raw: &str) {
         receive_auth_callback(app, raw);
         return;
     }
-    if raw.starts_with("opsdeck://plugins/open?") {
-        let Ok(parsed) = url::Url::parse(raw) else {
-            return;
-        };
-        let mut plugin_id: Option<String> = None;
-        let mut channel: Option<String> = None;
-        for (k, v) in parsed.query_pairs() {
-            match k.as_ref() {
-                "id" => plugin_id = Some(v.into_owned()),
-                "channel" => {
-                    if matches!(v.as_ref(), "stable" | "beta") {
-                        channel = Some(v.into_owned());
-                    }
-                }
-                _ => {}
-            }
-        }
-        if let Some(id) = plugin_id {
-            if crate::plugin_package::valid_id(&id) {
-                let _ = crate::desktop::open_plugin_market_for_plugin(app, &id, channel.as_deref());
-            }
-        }
+    if let Some((id, channel)) = parse_plugin_open_deep_link(raw) {
+        let _ = crate::desktop::open_plugin_market_for_plugin(app, &id, channel.as_deref());
     }
 }
 

@@ -698,6 +698,17 @@ pub fn open_plugin_market_for_plugin(
     open_plugin_market_with_target(app, Some(plugin_id), clean_channel)
 }
 
+/// 恢复并临时置顶再取消，确保跨进程深链调起时窗口直接压过浏览器等前台窗口，且不永久霸占最前。
+fn bring_window_to_front(window: &tauri::WebviewWindow) -> Result<(), String> {
+    let _ = window.unminimize();
+    let _ = window.set_always_on_top(true);
+    window.show().map_err(|_| "无法显示插件市场")?;
+    let focus_result = window.set_focus().map_err(|_| "无法聚焦插件市场".to_owned());
+    let _ = window.set_always_on_top(false);
+    let _ = window.request_user_attention(None);
+    focus_result
+}
+
 fn open_plugin_market_with_target(
     app: &tauri::AppHandle,
     plugin_id: Option<&str>,
@@ -710,8 +721,6 @@ fn open_plugin_market_with_target(
             Some(json!({ "id": id, "channel": channel.unwrap_or("") }));
     }
     if let Some(window) = app.get_webview_window("plugin-market") {
-        let _ = window.unminimize();
-        window.show().map_err(|_| "无法显示插件市场")?;
         if let Some(id) = plugin_id {
             let payload = json!({ "id": id, "channel": channel.unwrap_or("") });
             let _ = window.eval(format!(
@@ -719,7 +728,7 @@ fn open_plugin_market_with_target(
                 payload
             ));
         }
-        return window.set_focus().map_err(|_| "无法聚焦插件市场".into());
+        return bring_window_to_front(&window);
     }
     let origin = gateway_origin(app).ok_or("本机桌面服务尚未就绪")?;
     let allowed_origin = origin.clone();
@@ -747,12 +756,13 @@ fn open_plugin_market_with_target(
     .center()
     .prevent_overflow()
     .decorations(false)
+    .visible(false)
     .initialization_script(&crate::gateway::appearance_sync_script())
     .on_navigation(move |url| url.origin().ascii_serialization() == allowed_origin)
     .build()
     .map_err(|_| "无法创建插件市场窗口")?;
     let _ = window.set_zoom(1.0);
-    window.set_focus().map_err(|_| "无法聚焦插件市场".into())
+    bring_window_to_front(&window)
 }
 
 /// 统一构建主工作台窗口，供首次启动与取消更新后返回主界面复用。

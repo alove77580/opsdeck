@@ -30,9 +30,12 @@ fn main() {
         );
     }
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            // single-instance 的 deep-link 功能将协议参数转交给 on_open_url。
-            desktop::show(app)
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            // 插件市场深链已由 on_open_url 单独打开并置前，跳过拉起主窗口以免抢走焦点。
+            if gateway::is_plugin_open_args(&args) {
+                return;
+            }
+            desktop::show(app);
         }))
         .plugin(
             tauri_plugin_autostart::Builder::new()
@@ -64,9 +67,15 @@ fn main() {
             app.deep_link().on_open_url(move |event| {
                 for url in event.urls() { gateway::receive_deep_link(&auth_handle, url.as_str()); }
             });
-            if let Ok(Some(urls)) = app.deep_link().get_current() {
-                for url in urls { gateway::receive_deep_link(app.handle(), url.as_str()); }
-            }
+            let startup_urls = app
+                .deep_link()
+                .get_current()
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let startup_opens_plugin_market = startup_urls
+                .iter()
+                .any(|url| gateway::parse_plugin_open_deep_link(url.as_str()).is_some());
             plugins::init(
                 app.handle(),
                 data_dir,
@@ -78,10 +87,13 @@ fn main() {
                 app.handle(),
                 &gateway.entry,
                 &gateway.origin,
-                !preferences.start_hidden,
+                !preferences.start_hidden && !startup_opens_plugin_market,
             )?;
             desktop::install_tray(app.handle(), gateway.origin.clone())?;
             star_support::start(app.handle());
+            for url in startup_urls {
+                gateway::receive_deep_link(app.handle(), url.as_str());
+            }
             Ok(())
         })
         .on_window_event(move |window, event| {
