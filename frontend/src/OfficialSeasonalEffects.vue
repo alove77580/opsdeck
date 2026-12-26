@@ -63,13 +63,22 @@ function shouldRun(): boolean {
   return props.active && props.preset !== 'off' && props.preset !== 'snow' && !document.hidden && !isPerformanceMode() && !prefersReducedMotion()
 }
 
+function hexWithAlpha(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '')
+  if (clean.length !== 6) return `rgba(255, 224, 160, ${alpha})`
+  const r = parseInt(clean.slice(0, 2), 16)
+  const g = parseInt(clean.slice(2, 4), 16)
+  const b = parseInt(clean.slice(4, 6), 16)
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`
+}
+
 function paletteFor(preset: Exclude<FxPreset, 'snow'>, dark: boolean): string[] {
-  if (preset === 'lantern') return dark ? ['#f5c46b', '#f28b5b', '#e25343'] : ['#d48a1e', '#c83e37', '#e5a33d']
-  if (preset === 'fireworks') return dark ? ['#fff0b8', '#f0c46c', '#8ab4f8'] : ['#3b6ec9', '#c48f22', '#6e8ed1']
-  if (preset === 'bamboo') return dark ? ['#7cd4a6', '#52b788', '#e8d08e'] : ['#2d6a4f', '#40916c', '#95b89e']
-  if (preset === 'osmanthus') return dark ? ['#f6d884', '#e5b954', '#b8ccf5'] : ['#c98b1e', '#d9a43d', '#6e82b4']
-  if (preset === 'gold_bokeh') return dark ? ['#f6cb6a', '#e8a24a', '#de5b52'] : ['#c98f1d', '#b83c3a', '#e0b34f']
-  return dark ? ['#f5a044', '#b794f4', '#fbcf7a'] : ['#c25914', '#6d4c9e', '#d97b2c']
+  if (preset === 'lantern') return dark ? ['#f5c46b', '#f28b5b', '#e25343'] : ['#f6c86b', '#f39f63', '#f5b87a']
+  if (preset === 'fireworks') return dark ? ['#fff0b8', '#f0c46c', '#8ab4f8'] : ['#7ca2e8', '#eac15f', '#9cb7ed']
+  if (preset === 'bamboo') return dark ? ['#7cd4a6', '#52b788', '#e8d08e'] : ['#5ca882', '#7ac09a', '#d7be7a']
+  if (preset === 'osmanthus') return dark ? ['#f6d884', '#e5b954', '#b8ccf5'] : ['#ebc15e', '#f0d07a', '#9eb0dc']
+  if (preset === 'gold_bokeh') return dark ? ['#f6cb6a', '#e8a24a', '#de5b52'] : ['#f6d27a', '#f2b166', '#e88b76']
+  return dark ? ['#f5a044', '#b794f4', '#fbcf7a'] : ['#eb9d54', '#9e7fd4', '#f4c77c']
 }
 
 function seedParticles(): void {
@@ -137,7 +146,8 @@ function drawParticle(ctx: CanvasRenderingContext2D, p: Particle, preset: Exclud
   const twinkle = preset === 'fireworks' || preset === 'spooky'
     ? 0.55 + 0.45 * Math.sin(elapsed * 2.1 + p.phase)
     : 1
-  ctx.globalAlpha = Math.max(0.05, Math.min(0.82, p.alpha * twinkle))
+  const lightScale = props.dark ? 1 : (preset === 'gold_bokeh' || preset === 'lantern' ? 0.46 : 0.56)
+  ctx.globalAlpha = Math.max(0.04, Math.min(0.82, p.alpha * twinkle * lightScale))
   ctx.fillStyle = p.color
 
   if (p.kind === 'star') {
@@ -165,12 +175,14 @@ function drawParticle(ctx: CanvasRenderingContext2D, p: Particle, preset: Exclud
     ctx.ellipse(0, 0, p.size, p.size * 0.55, 0, 0, Math.PI * 2)
     ctx.fill()
   } else if (preset === 'gold_bokeh' || preset === 'lantern' || preset === 'spooky') {
-    const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, p.size * 1.45)
-    grad.addColorStop(0, p.color)
-    grad.addColorStop(1, 'rgba(0,0,0,0)')
+    const radius = p.size * 1.55
+    const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, radius)
+    grad.addColorStop(0, hexWithAlpha(p.color, 0.95))
+    grad.addColorStop(0.45, hexWithAlpha(p.color, 0.38))
+    grad.addColorStop(1, hexWithAlpha(p.color, 0))
     ctx.fillStyle = grad
     ctx.beginPath()
-    ctx.arc(0, 0, p.size * 1.45, 0, Math.PI * 2)
+    ctx.arc(0, 0, radius, 0, Math.PI * 2)
     ctx.fill()
   } else {
     ctx.beginPath()

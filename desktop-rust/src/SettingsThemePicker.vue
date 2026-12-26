@@ -18,7 +18,7 @@ const themes = [
 </script>
 
 <template>
-  <div class="ws-theme-grid" :class="{ 'is-christmas': christmas }" role="radiogroup" aria-label="外观主题">
+  <div class="ws-theme-grid" role="radiogroup" aria-label="外观主题">
     <button
       v-for="item in themes"
       :key="item.value"
@@ -191,54 +191,6 @@ const themes = [
   --ws-tp-border: rgba(255, 255, 255, 0.13);
   --ws-tp-border-hover: rgba(255, 255, 255, 0.26);
   --ws-radio-border: rgba(255, 255, 255, 0.38);
-  --ws-radio-inner: #1d1f26;
-}
-.ws-theme-grid.is-christmas .ws-tp-light,
-:global(:root[data-rust-skin=christmas]) .ws-theme-grid .ws-tp-light {
-  background: linear-gradient(180deg, #fff8ea 0%, #f1dec4 100%);
-}
-.ws-theme-grid.is-christmas .ws-tp-dark,
-.ws-theme-grid.is-christmas .mode-dark .ws-tp-light,
-:global(:root[data-rust-skin=christmas]) .ws-theme-grid .ws-tp-dark,
-:global(:root[data-rust-skin=christmas]) .ws-theme-grid .mode-dark .ws-tp-light {
-  background: linear-gradient(180deg, #241915 0%, #160f0d 100%);
-}
-.ws-theme-grid.is-christmas .ws-tp-bar,
-:global(:root[data-rust-skin=christmas]) .ws-theme-grid .ws-tp-bar {
-  background: #fffdf9;
-  border-color: rgba(168, 122, 82, 0.22);
-}
-.ws-theme-grid.is-christmas .ws-tp-dark .ws-tp-bar,
-.ws-theme-grid.is-christmas .mode-dark .ws-tp-bar,
-:global(:root[data-rust-skin=christmas]) .ws-theme-grid .ws-tp-dark .ws-tp-bar,
-:global(:root[data-rust-skin=christmas]) .ws-theme-grid .mode-dark .ws-tp-bar {
-  background: rgba(242, 175, 92, 0.14);
-  border-color: rgba(235, 184, 108, 0.22);
-}
-.ws-theme-grid.is-christmas .ws-tp-row i,
-:global(:root[data-rust-skin=christmas]) .ws-theme-grid .ws-tp-row i {
-  background: rgba(38, 94, 66, 0.42);
-}
-.ws-theme-grid.is-christmas .ws-tp-dark .ws-tp-row i,
-.ws-theme-grid.is-christmas .mode-dark .ws-tp-row i,
-:global(:root[data-rust-skin=christmas]) .ws-theme-grid .ws-tp-dark .ws-tp-row i,
-:global(:root[data-rust-skin=christmas]) .ws-theme-grid .mode-dark .ws-tp-row i {
-  background: rgba(242, 175, 92, 0.46);
-}
-.ws-theme-grid.is-christmas .ws-tp-row span,
-:global(:root[data-rust-skin=christmas]) .ws-theme-grid .ws-tp-row span {
-  background: rgba(138, 96, 62, 0.18);
-}
-.ws-theme-grid.is-christmas .ws-tp-dark .ws-tp-row span,
-.ws-theme-grid.is-christmas .mode-dark .ws-tp-row span,
-:global(:root[data-rust-skin=christmas]) .ws-theme-grid .ws-tp-dark .ws-tp-row span,
-:global(:root[data-rust-skin=christmas]) .ws-theme-grid .mode-dark .ws-tp-row span {
-  background: rgba(255, 226, 196, 0.18);
-}
-:global(:root[data-rust-skin=christmas][data-rust-theme=dark] .ws-theme-option.active .ws-theme-check) {
-  color: #22160f;
-}
-:global(:root[data-rust-skin=christmas][data-rust-theme=dark] .ws-theme-option.active .ws-theme-radio) {
-  box-shadow: inset 0 0 0 3px #1b1412;
+  --ws-radio-inner: var(--glass-solid, #1d1f26);
 }
 </style>

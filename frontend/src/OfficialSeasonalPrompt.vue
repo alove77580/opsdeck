@@ -13,6 +13,7 @@ const props = defineProps<{
   holidayId: string
   greeting: string
   endsAt: string
+  dock?: 'top' | 'bottom'
 }>()
 
 const emit = defineEmits<{
@@ -46,6 +47,7 @@ const accentStyle = computed(() => {
     <aside
       v-if="visible"
       class="yd-seasonal-prompt"
+      :class="{ 'is-bottom': props.dock === 'bottom' }"
       :style="accentStyle"
       role="status"
       aria-live="polite"
@@ -217,6 +219,10 @@ const accentStyle = computed(() => {
   opacity: 1;
   background: rgba(127, 127, 127, 0.14);
 }
+.yd-seasonal-prompt.is-bottom {
+  top: auto;
+  bottom: 20px;
+}
 .osp-slide-enter-active,
 .osp-slide-leave-active {
   transition: opacity 0.22s ease, transform 0.22s ease;
@@ -226,12 +232,20 @@ const accentStyle = computed(() => {
   opacity: 0;
   transform: translate(-50%, -10px);
 }
+.yd-seasonal-prompt.is-bottom.osp-slide-enter-from,
+.yd-seasonal-prompt.is-bottom.osp-slide-leave-to {
+  transform: translate(-50%, 10px);
+}
 @media (max-width: 760px) {
   .yd-seasonal-prompt {
     top: 68px;
     flex-wrap: wrap;
     padding: 9px 10px;
     gap: 8px;
+  }
+  .yd-seasonal-prompt.is-bottom {
+    top: auto;
+    bottom: 12px;
   }
   .osp-copy {
     flex: 1;

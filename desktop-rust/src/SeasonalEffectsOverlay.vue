@@ -71,13 +71,22 @@ function shouldRun(): boolean {
   return props.active && props.preset !== 'off' && !document.hidden && !isPerformanceMode() && !prefersReducedMotion()
 }
 
+function hexWithAlpha(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '')
+  if (clean.length !== 6) return `rgba(255, 224, 160, ${alpha})`
+  const r = parseInt(clean.slice(0, 2), 16)
+  const g = parseInt(clean.slice(2, 4), 16)
+  const b = parseInt(clean.slice(4, 6), 16)
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`
+}
+
 function paletteFor(preset: FxPreset, dark: boolean): string[] {
-  if (preset === 'lantern') return dark ? ['#f5c46b', '#f28b5b', '#e25343'] : ['#d48a1e', '#c83e37', '#e5a33d']
-  if (preset === 'fireworks') return dark ? ['#fff0b8', '#f0c46c', '#8ab4f8'] : ['#3b6ec9', '#c48f22', '#6e8ed1']
-  if (preset === 'bamboo') return dark ? ['#7cd4a6', '#52b788', '#e8d08e'] : ['#2d6a4f', '#40916c', '#95b89e']
-  if (preset === 'osmanthus') return dark ? ['#f6d884', '#e5b954', '#b8ccf5'] : ['#c98b1e', '#d9a43d', '#6e82b4']
-  if (preset === 'gold_bokeh') return dark ? ['#f6cb6a', '#e8a24a', '#de5b52'] : ['#c98f1d', '#b83c3a', '#e0b34f']
-  if (preset === 'spooky') return dark ? ['#f5a044', '#b794f4', '#fbcf7a'] : ['#c25914', '#6d4c9e', '#d97b2c']
+  if (preset === 'lantern') return dark ? ['#f5c46b', '#f28b5b', '#e25343'] : ['#f6c86b', '#f39f63', '#f5b87a']
+  if (preset === 'fireworks') return dark ? ['#fff0b8', '#f0c46c', '#8ab4f8'] : ['#7ca2e8', '#eac15f', '#9cb7ed']
+  if (preset === 'bamboo') return dark ? ['#7cd4a6', '#52b788', '#e8d08e'] : ['#5ca882', '#7ac09a', '#d7be7a']
+  if (preset === 'osmanthus') return dark ? ['#f6d884', '#e5b954', '#b8ccf5'] : ['#ebc15e', '#f0d07a', '#9eb0dc']
+  if (preset === 'gold_bokeh') return dark ? ['#f6cb6a', '#e8a24a', '#de5b52'] : ['#f6d27a', '#f2b166', '#e88b76']
+  if (preset === 'spooky') return dark ? ['#f5a044', '#b794f4', '#fbcf7a'] : ['#eb9d54', '#9e7fd4', '#f4c77c']
   return dark ? ['#fff8ea', '#f5ead6', '#ffffff'] : ['#ffffff', '#eaf2f6', '#dce6ed']
 }
 
@@ -208,7 +217,8 @@ function drawFrame(ts: number): void {
     ctx.save()
     ctx.translate(p.x, p.y)
     ctx.rotate(p.rot)
-    ctx.globalAlpha = Math.max(0.05, Math.min(0.92, p.alpha * twinkle * (props.dark ? 1 : 0.72)))
+    const lightScale = props.dark ? 1 : (preset === 'gold_bokeh' || preset === 'lantern' || preset === 'spooky' ? 0.46 : preset === 'snow' ? 0.72 : 0.56)
+    ctx.globalAlpha = Math.max(0.04, Math.min(0.92, p.alpha * twinkle * lightScale))
     ctx.fillStyle = p.color
     ctx.strokeStyle = p.color
 
@@ -224,6 +234,16 @@ function drawFrame(ts: number): void {
     } else if (p.kind === 'petal') {
       ctx.beginPath()
       ctx.ellipse(0, 0, p.size * 0.85, p.size * 0.5, 0, 0, Math.PI * 2)
+      ctx.fill()
+    } else if (preset === 'gold_bokeh' || preset === 'lantern' || preset === 'spooky') {
+      const radius = p.size * 1.55
+      const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, radius)
+      grad.addColorStop(0, hexWithAlpha(p.color, 0.95))
+      grad.addColorStop(0.45, hexWithAlpha(p.color, 0.38))
+      grad.addColorStop(1, hexWithAlpha(p.color, 0))
+      ctx.fillStyle = grad
+      ctx.beginPath()
+      ctx.arc(0, 0, radius, 0, Math.PI * 2)
       ctx.fill()
     } else {
       ctx.beginPath()

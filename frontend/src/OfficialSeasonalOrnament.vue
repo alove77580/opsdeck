@@ -68,11 +68,11 @@ onUnmounted(() => {
 <style scoped>
 .yd-seasonal-ornament {
   position: fixed;
-  top: 0;
-  right: max(18px, calc(var(--yd-page-gutter, 24px) - 2px));
-  width: 40px;
-  height: 82px;
-  z-index: 62;
+  top: 62px;
+  right: max(10px, calc(var(--yd-page-gutter, 24px) - 6px));
+  width: 34px;
+  height: 68px;
+  z-index: 54;
   pointer-events: none;
   user-select: none;
   transform-origin: 50% 0%;
@@ -95,9 +95,10 @@ onUnmounted(() => {
 }
 @media (max-width: 960px) {
   .yd-seasonal-ornament {
-    width: 30px;
-    height: 62px;
-    right: 8px;
+    top: 58px;
+    width: 28px;
+    height: 56px;
+    right: 6px;
   }
 }
 </style>
