@@ -95,7 +95,7 @@ const accentStyle = computed(() => {
   top: 76px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 64;
+  z-index: 56;
   display: flex;
   align-items: center;
   gap: 11px;
@@ -238,14 +238,19 @@ const accentStyle = computed(() => {
 }
 @media (max-width: 760px) {
   .yd-seasonal-prompt {
-    top: 68px;
+    top: auto;
+    bottom: 14px;
     flex-wrap: wrap;
     padding: 9px 10px;
     gap: 8px;
   }
   .yd-seasonal-prompt.is-bottom {
     top: auto;
-    bottom: 12px;
+    bottom: 14px;
+  }
+  .yd-seasonal-prompt.osp-slide-enter-from,
+  .yd-seasonal-prompt.osp-slide-leave-to {
+    transform: translate(-50%, 10px);
   }
   .osp-copy {
     flex: 1;
