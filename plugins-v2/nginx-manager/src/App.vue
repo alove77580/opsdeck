@@ -5,7 +5,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import Icon from '../../shared/Icon.vue'
 import PluginWindowChrome from '../../shared/PluginWindowChrome.vue'
 import '../../shared/winshun.css'
-import { invoke } from './engine'
+import { invoke, lookupHostsIp, samePath } from './engine'
 
 interface NginxRoute {
   path: string
@@ -36,6 +36,7 @@ interface NginxSite {
 const tab = ref<'form' | 'source' | 'history' | 'logs'>('form')
 const busy = ref(false)
 const error = ref('')
+const warning = ref('')
 const message = ref('')
 const status = ref<any>(null)
 const nginxDirInput = ref('')
@@ -46,6 +47,7 @@ const selectedSiteId = ref('')
 const isNewSite = ref(true)
 const syncHosts = ref(true)
 const hostsIp = ref('127.0.0.1')
+const hostsIpTouched = ref(false)
 const applyAction = ref<'reload' | 'start' | 'save'>('reload')
 
 function blankSite(): NginxSite {
@@ -85,6 +87,7 @@ const probeRes = ref<any>(null)
 const restoreTarget = ref('')
 
 const sites = computed<NginxSite[]>(() => status.value?.sites || [])
+const formReadOnly = computed(() => !isNewSite.value && !form.managed)
 const filteredSites = computed(() => {
   const q = search.value.trim().toLowerCase()
   if (!q) return sites.value
@@ -100,16 +103,33 @@ function hydrateSite(site: NginxSite) {
     ...site,
     routes: (site.routes || []).map(r => ({ ...r }))
   })
+  hostsIpTouched.value = false
+  hostsIp.value = lookupHostsIp(hostsContent.value, site.domains) || '127.0.0.1'
+}
+
+function selectSite(site: NginxSite) {
+  error.value = ''
+  warning.value = ''
+  message.value = ''
+  hydrateSite(site)
+  tab.value = 'form'
 }
 
 function startNewSite() {
+  error.value = ''
+  warning.value = ''
+  message.value = ''
   isNewSite.value = true
   selectedSiteId.value = ''
+  hostsIpTouched.value = false
+  hostsIp.value = '127.0.0.1'
   Object.assign(form, blankSite())
   tab.value = 'form'
 }
 
 function duplicateSite() {
+  error.value = ''
+  warning.value = ''
   isNewSite.value = true
   selectedSiteId.value = ''
   form.id = ''
@@ -117,7 +137,15 @@ function duplicateSite() {
   form.fileName = ''
   form.managed = true
   form.domains = form.domains ? `${form.domains}.copy` : 'dev.example.test'
+  hostsIpTouched.value = false
+  hostsIp.value = '127.0.0.1'
   message.value = '已复制为新站点草稿，修改域名后点击「预览并应用」保存'
+}
+
+async function openSiteSource() {
+  if (!form.file) return
+  tab.value = 'source'
+  await openConf(form.file)
 }
 
 function toggleTls() {
@@ -159,6 +187,7 @@ async function loadStatus() {
 async function saveDir() {
   busy.value = true
   error.value = ''
+  warning.value = ''
   message.value = ''
   try {
     status.value = await invoke('set-dir', { nginxDir: nginxDirInput.value })
@@ -174,6 +203,7 @@ async function saveDir() {
 async function control(action: string) {
   busy.value = true
   error.value = ''
+  warning.value = ''
   message.value = ''
   try {
     const res = await invoke('control', { action })
@@ -187,12 +217,17 @@ async function control(action: string) {
 }
 
 async function previewSite() {
+  if (formReadOnly.value) {
+    warning.value = '主配置 nginx.conf 中的站点不支持从可视化表单直接保存，请前往「配置源码」修改或点击「复制站点」。'
+    return
+  }
   if (!form.domains.trim()) {
     error.value = '请先填写至少一个域名（server_name）'
     return
   }
   busy.value = true
   error.value = ''
+  warning.value = ''
   try {
     const res = await invoke('save-site', {
       site: { ...form, routes: form.routes.map(r => ({ ...r })) },
@@ -207,9 +242,27 @@ async function previewSite() {
   }
 }
 
+async function refreshHostsOnly() {
+  try {
+    const hosts = await invoke('read-hosts')
+    hostsContent.value = hosts.content || ''
+    if (!hostsIpTouched.value && !isNewSite.value && form.domains) {
+      hostsIp.value = lookupHostsIp(hostsContent.value, form.domains) || '127.0.0.1'
+    }
+  } catch {
+    // 忽略局部 hosts 读取刷新异常，避免覆盖保存结果提示。
+  }
+}
+
 async function applySite() {
+  if (formReadOnly.value) {
+    previewOpen.value = false
+    warning.value = '主配置 nginx.conf 中的站点不支持从可视化表单直接保存，请前往「配置源码」修改或点击「复制站点」。'
+    return
+  }
   busy.value = true
   error.value = ''
+  warning.value = ''
   message.value = ''
   try {
     const res = await invoke('save-site', {
@@ -222,8 +275,18 @@ async function applySite() {
     previewOpen.value = false
     status.value = res
     message.value = res.output || '站点配置已应用'
+    if (res.hostsResult) {
+      if (!res.hostsResult.ok) {
+        warning.value = `Nginx 配置已应用，但本机 hosts 未同步：${res.hostsResult.message}`
+      }
+      await refreshHostsOnly()
+    }
     if (res.savedPath) {
-      const matched = (res.sites || []).find((s: NginxSite) => s.file === res.savedPath)
+      const list = (res.sites || []) as NginxSite[]
+      const matched =
+        list.find(s => samePath(s.file, res.savedPath) && s.blockIndex === res.savedBlockIndex) ||
+        list.find(s => samePath(s.file, res.savedPath) && s.domains === res.savedDomains && s.port === res.savedPort) ||
+        list.find(s => samePath(s.file, res.savedPath))
       if (matched) hydrateSite(matched)
     }
   } catch (e) {
@@ -237,6 +300,7 @@ async function toggleSite() {
   if (!form.file || !form.managed) return
   busy.value = true
   error.value = ''
+  warning.value = ''
   message.value = ''
   try {
     const res = await invoke('toggle-site', { file: form.file })
@@ -255,12 +319,19 @@ async function deleteSite() {
   if (!form.file || !form.managed) return
   busy.value = true
   error.value = ''
+  warning.value = ''
   message.value = ''
   try {
     const res = await invoke('delete-site', { file: form.file, domains: form.domains })
     status.value = res
-    message.value = res.output || '站点已删除'
+    const msg = res.output || '站点已删除'
+    const warnMsg = res.hostsResult && !res.hostsResult.ok
+      ? `站点已删除，但本机 hosts 清理失败：${res.hostsResult.message}`
+      : ''
+    if (res.hostsResult) await refreshHostsOnly()
     startNewSite()
+    message.value = msg
+    warning.value = warnMsg
   } catch (e) {
     error.value = (e as Error).message
   } finally {
@@ -282,6 +353,7 @@ async function saveConf() {
   if (!activeConfPath.value) return
   busy.value = true
   error.value = ''
+  warning.value = ''
   message.value = ''
   try {
     const res = await invoke('save-conf', { path: activeConfPath.value, content: confContent.value })
@@ -301,6 +373,7 @@ async function restoreBackup(backupPath: string) {
   }
   busy.value = true
   error.value = ''
+  warning.value = ''
   message.value = ''
   try {
     const res = await invoke('restore-backup', { backupPath, targetPath: restoreTarget.value })
@@ -318,6 +391,9 @@ async function loadLogsAndHosts() {
     const [logs, hosts] = await Promise.all([invoke('read-logs'), invoke('read-hosts')])
     logContent.value = logs.content || ''
     hostsContent.value = hosts.content || ''
+    if (!hostsIpTouched.value && !isNewSite.value && form.domains) {
+      hostsIp.value = lookupHostsIp(hostsContent.value, form.domains) || '127.0.0.1'
+    }
   } catch (e) {
     error.value = (e as Error).message
   }
@@ -395,6 +471,7 @@ onMounted(() => {
       </section>
 
       <div v-if="error" class="ws-notice error" role="alert">{{ error }}</div>
+      <div v-if="warning" class="ws-notice warn" role="alert">{{ warning }}</div>
       <div v-if="message" class="ws-notice ok" role="status">{{ message }}</div>
 
       <div class="ngx-layout">
@@ -415,7 +492,7 @@ onMounted(() => {
               type="button"
               class="ws-list-item"
               :class="{ active: !isNewSite && selectedSiteId === s.id }"
-              @click="hydrateSite(s); tab = 'form'"
+              @click="selectSite(s)"
             >
               <div class="ngx-site-top">
                 <strong class="ngx-site-domain">{{ s.domains }}</strong>
@@ -440,13 +517,18 @@ onMounted(() => {
               <button type="button" role="tab" :class="{ active: tab === 'history' }" :aria-selected="tab === 'history'" @click="tab = 'history'">备份与恢复 ({{ (status?.backups || []).length }})</button>
               <button type="button" role="tab" :class="{ active: tab === 'logs' }" :aria-selected="tab === 'logs'" @click="tab = 'logs'; loadLogsAndHosts()">错误日志与探测</button>
             </div>
-            <span v-if="tab === 'form'" class="ws-tag">
-              {{ isNewSite ? '新建独立站点（conf.d/*.conf）' : `${form.fileName} · ${form.managed ? '独立站点' : '主配置只读派生'}` }}
+            <span v-if="tab === 'form'" class="ws-tag" :class="formReadOnly ? 'warn' : ''">
+              {{ isNewSite ? '新建独立站点（conf.d/*.conf）' : `${form.fileName} · ${form.managed ? '独立站点' : '主配置只读'}` }}
             </span>
           </div>
 
           <!-- Tab 1：可视化站点配置表单 -->
           <div v-if="tab === 'form'" class="ngx-tab-body">
+            <div v-if="formReadOnly" class="ws-notice warn ngx-readonly-banner" role="status">
+              <span>该站点位于主配置 nginx.conf 中，当前表单为只读，避免保存时重复生成 conf.d 配置。如需修改原配置请前往「配置源码」，如需迁移为独立站点可点击「复制站点」。</span>
+              <button type="button" class="ws-btn sm" @click="openSiteSource()">打开 nginx.conf 源码</button>
+            </div>
+            <fieldset class="ngx-fieldset" :disabled="formReadOnly">
             <div class="ngx-listen-grid">
               <div class="ws-field">
                 <label>域名（server_name，多个以空格分隔）</label>
@@ -531,9 +613,10 @@ onMounted(() => {
               </button>
               <div v-if="syncHosts" class="ngx-hosts-ip">
                 <span class="ws-muted">指向 IP</span>
-                <input v-model.trim="hostsIp" class="ws-input" style="width:128px" />
+                <input v-model.trim="hostsIp" class="ws-input" style="width:128px" @input="hostsIpTouched = true" />
               </div>
             </div>
+            </fieldset>
 
             <!-- 底部操作栏 -->
             <div class="ngx-form-foot">
@@ -545,12 +628,12 @@ onMounted(() => {
                 <button v-if="!isNewSite && form.managed" type="button" class="ws-danger-link" :disabled="busy" @click="deleteSite()">删除站点</button>
               </div>
               <div class="ngx-foot-right">
-                <select v-model="applyAction" class="ws-select" style="width:156px" aria-label="保存后操作">
+                <select v-model="applyAction" class="ws-select" style="width:156px" aria-label="保存后操作" :disabled="formReadOnly">
                   <option value="reload">保存、校验并重载</option>
                   <option value="start">保存、校验并启动</option>
                   <option value="save">仅保存并校验</option>
                 </select>
-                <button type="button" class="ws-btn primary" :disabled="busy" @click="previewSite()">预览并应用</button>
+                <button type="button" class="ws-btn primary" :disabled="busy || formReadOnly" @click="previewSite()">预览并应用</button>
               </div>
             </div>
           </div>
@@ -780,6 +863,31 @@ onMounted(() => {
   .ngx-route-row {
     grid-template-columns: 1fr 1fr;
   }
+}
+
+.ws-notice.warn {
+  border-color: var(--ws-warn-border);
+  background: var(--ws-warn-soft);
+  color: var(--ws-warn);
+}
+
+.ngx-readonly-banner {
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.ngx-fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+
+.ngx-fieldset:disabled {
+  opacity: 0.72;
 }
 
 .ngx-hosts-row {

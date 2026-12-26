@@ -239,6 +239,237 @@ fn valid_pid(value: &str) -> bool {
         && value.parse::<u32>().is_ok_and(|pid| pid > 0)
 }
 
+// 仅判定当前系统唯一的 hosts 文件路径，用于受限按需提权与错误提示。
+fn is_hosts_path(raw: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    let mapped = if raw.starts_with("/etc/") {
+        format!("/private{raw}")
+    } else {
+        raw.to_owned()
+    };
+    #[cfg(target_os = "macos")]
+    let raw = mapped.as_str();
+    let normalized = raw.replace('\\', "/");
+    #[cfg(windows)]
+    let normalized = normalized.to_lowercase();
+    let value = normalized.trim_end_matches('/');
+    #[cfg(windows)]
+    {
+        let windows = std::env::var("SystemRoot")
+            .unwrap_or_else(|_| "C:/Windows".into())
+            .replace('\\', "/")
+            .to_lowercase();
+        let windows = windows.trim_end_matches('/');
+        value == format!("{windows}/system32/drivers/etc/hosts")
+    }
+    #[cfg(not(windows))]
+    {
+        matches!(value, "/etc/hosts" | "/private/etc/hosts")
+    }
+}
+
+fn should_elevate_hosts_write(
+    is_hosts: bool,
+    err_kind: std::io::ErrorKind,
+    allow_elevate: bool,
+) -> bool {
+    is_hosts && err_kind == std::io::ErrorKind::PermissionDenied && allow_elevate
+}
+
+#[cfg(any(windows, test))]
+fn ps_quote(raw: &str) -> String {
+    format!("'{}'", raw.replace('\'', "''"))
+}
+
+// 构造固定提权写入脚本：校验暂存文件 SHA-256，原地覆盖 hosts 以保留原有 ACL，并尝试刷新 DNS 缓存。
+#[cfg(any(windows, test))]
+fn build_elevated_hosts_script(src: &Path, dst: &Path, expected_sha256: &str) -> String {
+    let src_text = src.to_string_lossy().replace('/', "\\");
+    let dst_text = dst.to_string_lossy().replace('/', "\\");
+    format!(
+        "$ErrorActionPreference = 'Stop'\n\
+try {{\n\
+  $src = {src}\n\
+  $dst = {dst}\n\
+  $expected = {expected}\n\
+  $bytes = [System.IO.File]::ReadAllBytes($src)\n\
+  $sha = [System.Security.Cryptography.SHA256]::Create()\n\
+  try {{\n\
+    $actual = [System.BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '').ToLowerInvariant()\n\
+  }} finally {{\n\
+    $sha.Dispose()\n\
+  }}\n\
+  if ($actual -ne $expected) {{ exit 3 }}\n\
+  if ([System.IO.File]::Exists($dst)) {{\n\
+    $attr = [System.IO.File]::GetAttributes($dst)\n\
+    if ($attr -band [System.IO.FileAttributes]::ReadOnly) {{\n\
+      [System.IO.File]::SetAttributes($dst, ($attr -band (-bnot [System.IO.FileAttributes]::ReadOnly)))\n\
+    }}\n\
+  }}\n\
+  $fs = [System.IO.File]::Open($dst, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::Write, [System.IO.FileShare]::Read)\n\
+  try {{\n\
+    $fs.SetLength(0)\n\
+    $fs.Write($bytes, 0, $bytes.Length)\n\
+    $fs.Flush($true)\n\
+  }} finally {{\n\
+    $fs.Dispose()\n\
+  }}\n\
+  try {{ Clear-DnsClientCache -ErrorAction SilentlyContinue }} catch {{}}\n\
+  exit 0\n\
+}} catch {{\n\
+  exit 2\n\
+}}",
+        src = ps_quote(&src_text),
+        dst = ps_quote(&dst_text),
+        expected = ps_quote(expected_sha256),
+    )
+}
+
+#[cfg(windows)]
+fn to_wide_null(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(windows)]
+fn encode_ps_command(script: &str) -> String {
+    let mut bytes = Vec::with_capacity(script.len() * 2);
+    for unit in script.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    BASE64.encode(bytes)
+}
+
+// 仅在普通写入系统 hosts 出现权限不足时，通过 ShellExecuteExW(runas) 按需弹一次 UAC 授权。
+#[cfg(windows)]
+fn write_hosts_elevated(dst: &Path, text: &str, data: &Path) -> Result<(), String> {
+    use std::io::Write;
+    const SEE_MASK_NOCLOSEPROCESS: u32 = 0x0000_0040;
+    const SW_HIDE: i32 = 0;
+    const WAIT_OBJECT_0: u32 = 0;
+    const WAIT_TIMEOUT: u32 = 0x0000_0102;
+    const ERROR_CANCELLED: i32 = 1223;
+
+    #[repr(C)]
+    struct ShellExecuteInfoW {
+        cb_size: u32,
+        f_mask: u32,
+        hwnd: *mut std::ffi::c_void,
+        lp_verb: *const u16,
+        lp_file: *const u16,
+        lp_parameters: *const u16,
+        lp_directory: *const u16,
+        n_show: i32,
+        h_inst_app: *mut std::ffi::c_void,
+        lp_id_list: *mut std::ffi::c_void,
+        lp_class: *const u16,
+        hkey_class: *mut std::ffi::c_void,
+        dw_hot_key: u32,
+        h_icon_or_monitor: *mut std::ffi::c_void,
+        h_process: *mut std::ffi::c_void,
+    }
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteExW(exec_info: *mut ShellExecuteInfoW) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn WaitForSingleObject(handle: *mut std::ffi::c_void, milliseconds: u32) -> u32;
+        fn GetExitCodeProcess(handle: *mut std::ffi::c_void, exit_code: *mut u32) -> i32;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    }
+    struct StageCleanup(PathBuf);
+    impl Drop for StageCleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+    struct HandleGuard(*mut std::ffi::c_void);
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    let _ = CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    if !is_hosts_path(&dst.to_string_lossy()) {
+        return Err("仅允许对系统 hosts 文件执行按需提权写入".into());
+    }
+    fs::create_dir_all(data).map_err(|_| "创建 hosts 暂存目录失败")?;
+    let stage = data.join(format!("hosts-stage-{}.tmp", uuid::Uuid::new_v4().simple()));
+    let stage_str = stage.to_str().ok_or("hosts 暂存路径无效")?;
+    checked_path(stage_str)?;
+    let _cleanup = StageCleanup(stage.clone());
+    {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&stage)
+            .map_err(|_| "创建 hosts 暂存文件失败")?;
+        file.write_all(text.as_bytes())
+            .and_then(|_| file.sync_all())
+            .map_err(|_| "写入 hosts 暂存文件失败")?;
+    }
+    let expected = crate::plugin_package::hash(text.as_bytes());
+    let script = build_elevated_hosts_script(&stage, dst, &expected);
+    let encoded = encode_ps_command(&script);
+    let ps_exe = PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| "C:/Windows".into()))
+        .join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    let verb = to_wide_null("runas");
+    let file = to_wide_null(&ps_exe.to_string_lossy());
+    let params = to_wide_null(&format!(
+        "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -EncodedCommand {encoded}"
+    ));
+    let mut info = ShellExecuteInfoW {
+        cb_size: std::mem::size_of::<ShellExecuteInfoW>() as u32,
+        f_mask: SEE_MASK_NOCLOSEPROCESS,
+        hwnd: std::ptr::null_mut(),
+        lp_verb: verb.as_ptr(),
+        lp_file: file.as_ptr(),
+        lp_parameters: params.as_ptr(),
+        lp_directory: std::ptr::null(),
+        n_show: SW_HIDE,
+        h_inst_app: std::ptr::null_mut(),
+        lp_id_list: std::ptr::null_mut(),
+        lp_class: std::ptr::null(),
+        hkey_class: std::ptr::null_mut(),
+        dw_hot_key: 0,
+        h_icon_or_monitor: std::ptr::null_mut(),
+        h_process: std::ptr::null_mut(),
+    };
+    let ok = unsafe { ShellExecuteExW(&mut info) };
+    if ok == 0 {
+        return match std::io::Error::last_os_error().raw_os_error() {
+            Some(ERROR_CANCELLED) => Err("已取消管理员授权，本机 hosts 未修改".into()),
+            Some(code) => Err(format!("请求管理员权限写入 hosts 失败（错误码 {code}）")),
+            None => Err("请求管理员权限写入 hosts 失败".into()),
+        };
+    }
+    if info.h_process.is_null() {
+        return Err("无法确认管理员写入 hosts 的执行结果".into());
+    }
+    let _handle = HandleGuard(info.h_process);
+    let wait_res = unsafe { WaitForSingleObject(info.h_process, 60_000) };
+    if wait_res == WAIT_TIMEOUT {
+        return Err("等待管理员写入 hosts 超时".into());
+    }
+    if wait_res != WAIT_OBJECT_0 {
+        return Err("等待管理员写入 hosts 状态异常".into());
+    }
+    let mut exit_code: u32 = 1;
+    let code_ok = unsafe { GetExitCodeProcess(info.h_process, &mut exit_code) };
+    if code_ok == 0 {
+        return Err("读取管理员写入 hosts 结果失败".into());
+    }
+    match exit_code {
+        0 => Ok(()),
+        3 => Err("hosts 临时内容校验失败，已中止写入".into()),
+        _ => Err(format!("管理员写入 hosts 失败（退出码 {exit_code}）")),
+    }
+}
+
 pub fn files(method: &str, v: &Value, data: &Path) -> Result<Value, String> {
     if method == "paths" {
         let legacy = data
@@ -252,7 +483,8 @@ pub fn files(method: &str, v: &Value, data: &Path) -> Result<Value, String> {
             json!({"platform":std::env::consts::OS,"data":data,"legacyData":legacy,"home":std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_default(),"systemRoot":std::env::var("SystemRoot").unwrap_or_default()}),
         );
     }
-    let path = checked_file_path(v["path"].as_str().ok_or("缺少本机路径")?, method)?;
+    let raw_path = v["path"].as_str().ok_or("缺少本机路径")?;
+    let path = checked_file_path(raw_path, method)?;
     match method {
         "stat" => match fs::metadata(&path) {
             Ok(m) => {
@@ -299,8 +531,30 @@ pub fn files(method: &str, v: &Value, data: &Path) -> Result<Value, String> {
             if text.len() > 4 * 1024 * 1024 {
                 return Err("本机写入内容过大".into());
             }
-            fs::write(path, text).map_err(|_| "写入本机文件失败，请检查权限")?;
-            Ok(Value::Null)
+            let hosts_target = is_hosts_path(raw_path);
+            let allow_elevate = v["elevate"].as_bool().unwrap_or(true);
+            match fs::write(&path, text) {
+                Ok(()) => Ok(Value::Null),
+                Err(err)
+                    if should_elevate_hosts_write(hosts_target, err.kind(), allow_elevate) =>
+                {
+                    #[cfg(windows)]
+                    {
+                        write_hosts_elevated(&path, text, data)?;
+                        Ok(json!({"elevated": true}))
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        Err("写入本机 hosts 需要管理员权限，请使用管理员权限运行或手动修改".into())
+                    }
+                }
+                Err(err)
+                    if hosts_target && err.kind() == std::io::ErrorKind::PermissionDenied =>
+                {
+                    Err("写入本机 hosts 需要管理员权限".into())
+                }
+                Err(_) => Err("写入本机文件失败，请检查权限".into()),
+            }
         }
         "remove" => {
             fs::remove_file(path).map_err(|_| "删除本机文件失败")?;
@@ -671,5 +925,51 @@ mod boundary_tests {
             assert!(crate::gateway::MAIN_CSP.contains(directive));
         }
         assert!(!crate::gateway::MAIN_CSP.contains("https:"));
+    }
+    #[test]
+    fn hosts_elevation_guards_and_script() {
+        assert!(should_elevate_hosts_write(
+            true,
+            std::io::ErrorKind::PermissionDenied,
+            true
+        ));
+        assert!(!should_elevate_hosts_write(
+            false,
+            std::io::ErrorKind::PermissionDenied,
+            true
+        ));
+        assert!(!should_elevate_hosts_write(
+            true,
+            std::io::ErrorKind::NotFound,
+            true
+        ));
+        assert!(!should_elevate_hosts_write(
+            true,
+            std::io::ErrorKind::PermissionDenied,
+            false
+        ));
+        #[cfg(windows)]
+        {
+            assert!(is_hosts_path("C:/Windows/System32/drivers/etc/hosts"));
+            assert!(is_hosts_path(
+                "c:\\windows\\System32\\Drivers\\etc\\HOSTS"
+            ));
+            assert!(!is_hosts_path("C:/nginx/conf/nginx.conf"));
+        }
+        #[cfg(not(windows))]
+        {
+            assert!(is_hosts_path("/etc/hosts"));
+            assert!(is_hosts_path("/private/etc/hosts"));
+            assert!(!is_hosts_path("/etc/nginx/conf.d/site.conf"));
+        }
+        let script = build_elevated_hosts_script(
+            Path::new("C:/tmp/it's/hosts-stage.tmp"),
+            Path::new("C:/Windows/System32/drivers/etc/hosts"),
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        );
+        assert!(script.contains("'C:\\tmp\\it''s\\hosts-stage.tmp'"));
+        assert!(script.contains("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"));
+        assert!(script.contains("FileMode]::OpenOrCreate"));
+        assert!(script.contains("Clear-DnsClientCache"));
     }
 }

@@ -2,9 +2,14 @@
 // 本地 Nginx 的解析、配置生成、实例选择、备份、校验与回滚均属于独立插件。
 const host = () => (window as any).opsdeckPlugin
 const local = () => host().localSystem
-const join = (...parts: string[]) => parts.filter(Boolean).join('/').replace(/\\/g, '/').replace(/\/+/g, '/')
-const basename = (p: string) => p.replace(/\\/g, '/').split('/').at(-1) || ''
-const parent = (p: string) => p.replace(/\\/g, '/').replace(/\/[^/]+$/, '')
+export const normPath = (p: string) => String(p || '').replace(/\\/g, '/').replace(/\/+/g, '/')
+export function samePath(a: string, b: string, platform?: string) {
+  const x = normPath(a), y = normPath(b)
+  return (platform ?? paths?.platform) === 'windows' ? x.toLowerCase() === y.toLowerCase() : x === y
+}
+const join = (...parts: string[]) => normPath(parts.filter(Boolean).join('/'))
+const basename = (p: string) => normPath(p).split('/').at(-1) || ''
+const parent = (p: string) => normPath(p).replace(/\/[^/]+$/, '')
 const read = async (path: string, tailBytes = 0) => (await local().read({ path, tailBytes })).content as string
 const exists = async (path: string) => (await local().stat({ path })).exists as boolean
 const list = async (path: string): Promise<any[]> => { try { return await local().list({ path }) } catch { return [] } }
@@ -77,12 +82,131 @@ function directives(text: string) {
   }
   return out
 }
+function domainKey(domains: string) {
+  return String(domains || '').trim().toLowerCase().split(/\s+/).filter(Boolean).sort().join(' ')
+}
+function parseServerBlock(b: { start: number; end: number; header: string; body: string; open: number; close: number }, blockIndex: number) {
+  const ds = directives(b.body), listen = (ds.listen?.[0] || '80').split(/\s+/), address = listen[0], match = address.match(/^(.*):(\d+)$/)
+  const port = Number(match?.[2] || address) || 80, bind = match?.[1] || '0.0.0.0'
+  const domains = (ds.server_name?.[0] || 'localhost').trim()
+  const tls = listen.includes('ssl') || !!ds.ssl_certificate
+  const locBlocks = blocks(b.body, 'location')
+  const returnVal = (ds.return?.[0] || '').trim()
+  const hasInlineRedirect = /return\s+30[12]\s+https:\/\//.test(b.body)
+  const isRedirect = !tls && port === 80 && locBlocks.length === 0 && /^30[12]\s+https:\/\//i.test(returnVal)
+  return {
+    blockIndex,
+    domains,
+    bind,
+    port,
+    tls,
+    certificate: ds.ssl_certificate?.[0] || '',
+    key: ds.ssl_certificate_key?.[0] || '',
+    hasInlineRedirect,
+    isRedirect,
+    root: ds.root?.[0] || '',
+    index: ds.index?.[0] || 'index.html index.htm',
+    routes: locBlocks.map(loc => { const d = directives(loc.body); return { path: loc.header || '/', proxyPass: d.proxy_pass?.[0] || '', root: d.root?.[0] || d.alias?.[0] || '', websocket: /[Uu]pgrade/.test(loc.body) } })
+  }
+}
 export function scanSites(content: string, file: string, name: string) {
-  return blocks(content, 'server').map((b, blockIndex) => {
-    const ds = directives(b.body), listen = (ds.listen?.[0] || '80').split(/\s+/), address = listen[0], match = address.match(/^(.*):(\d+)$/)
-    const port = Number(match?.[2] || address) || 80, bind = match?.[1] || '0.0.0.0'
-    return { id: `${file}#${blockIndex}`, file, fileName: name, enabled: !file.endsWith('.disabled'), managed: name !== 'nginx.conf', blockIndex, domains: ds.server_name?.[0] || 'localhost', bind, port, tls: listen.includes('ssl') || !!ds.ssl_certificate, certificate: ds.ssl_certificate?.[0] || '', key: ds.ssl_certificate_key?.[0] || '', redirect: /return\s+30[12]\s+https:\/\//.test(b.body), root: ds.root?.[0] || '', index: ds.index?.[0] || 'index.html index.htm', routes: blocks(b.body, 'location').map(loc => { const d = directives(loc.body); return { path: loc.header || '/', proxyPass: d.proxy_pass?.[0] || '', root: d.root?.[0] || d.alias?.[0] || '', websocket: /[Uu]pgrade/.test(loc.body) } }) }
+  const normalizedFile = normPath(file)
+  const parsed = blocks(content, 'server').map((b, blockIndex) => parseServerBlock(b, blockIndex))
+  const pairedRedirectIndices = new Set<number>()
+  const redirectByDomain = new Map<string, number[]>()
+  for (const p of parsed) {
+    if (!p.isRedirect) continue
+    const key = domainKey(p.domains)
+    const bucket = redirectByDomain.get(key) || []
+    bucket.push(p.blockIndex)
+    redirectByDomain.set(key, bucket)
+  }
+  const sites = parsed.map(p => {
+    let redirect = p.hasInlineRedirect
+    let redirectBlockIndices: number[] = []
+    // 将同文件内与 HTTPS 站点域名匹配的 HTTP 80 跳转块归并为一个可视化站点，避免重复展示与重复生成。
+    if (p.tls && p.port !== 80) {
+      const matches = redirectByDomain.get(domainKey(p.domains)) || []
+      if (matches.length) {
+        redirect = true
+        redirectBlockIndices = matches
+        for (const idx of matches) pairedRedirectIndices.add(idx)
+      }
+    }
+    return {
+      id: `${normalizedFile}#${p.blockIndex}`,
+      file: normalizedFile,
+      fileName: name,
+      enabled: !normalizedFile.endsWith('.disabled'),
+      managed: name !== 'nginx.conf',
+      blockIndex: p.blockIndex,
+      redirectBlockIndices,
+      domains: p.domains,
+      bind: p.bind,
+      port: p.port,
+      tls: p.tls,
+      certificate: p.certificate,
+      key: p.key,
+      redirect,
+      root: p.root,
+      index: p.index,
+      routes: p.routes
+    }
   })
+  return sites.filter(s => !pairedRedirectIndices.has(s.blockIndex))
+}
+const GENERATED_COMMENT = '# 由云舵本地 Nginx 管理器生成'
+function expandLeadingGeneratedComment(text: string, start: number) {
+  const prefix = text.slice(0, start)
+  const matched = prefix.match(/(?:^|\r?\n)([ \t]*# 由云舵本地 Nginx 管理器生成[ \t]*\r?\n[ \t]*)$/)
+  if (!matched) return start
+  return start - matched[1].length
+}
+function expandTrailingBlank(text: string, end: number) {
+  let cursor = end
+  while (cursor < text.length && (text[cursor] === ' ' || text[cursor] === '\t')) cursor++
+  if (text.slice(cursor, cursor + 2) === '\r\n') cursor += 2
+  else if (text[cursor] === '\n') cursor += 1
+  return cursor
+}
+// 替换目标 server 块，并同步清理同文件内配对的 HTTP 80 跳转块与重复生成注释，确保重复保存幂等。
+export function replaceSiteBlock(before: string, site: any, rendered: string) {
+  const allBlocks = blocks(before, 'server')
+  const targetIdx = Number(site.blockIndex || 0)
+  const target = allBlocks[targetIdx]
+  if (!target) throw Error('原站点块已经改变，请重新加载')
+  const oldParsed = parseServerBlock(target, targetIdx)
+  const oldDomains = oldParsed.domains
+  const oldKey = domainKey(oldDomains)
+  const targetKey = domainKey(site.domains)
+  const newIsTlsNon80 = Boolean(site.tls) && Number(site.port) !== 80
+  const oldIsTlsNon80 = oldParsed.tls && oldParsed.port !== 80
+  const removeIndices = new Set<number>()
+  if (oldIsTlsNon80 || newIsTlsNon80) {
+    const matchKeys = new Set<string>([oldKey])
+    if (newIsTlsNon80 && site.redirect) matchKeys.add(targetKey)
+    for (let idx = 0; idx < allBlocks.length; idx++) {
+      if (idx === targetIdx) continue
+      const p = parseServerBlock(allBlocks[idx], idx)
+      if (p.isRedirect && matchKeys.has(domainKey(p.domains))) removeIndices.add(idx)
+    }
+  }
+  const edits: { start: number; end: number; text: string }[] = [
+    { start: expandLeadingGeneratedComment(before, target.start), end: target.end, text: rendered.trimEnd() }
+  ]
+  for (const idx of removeIndices) {
+    const b = allBlocks[idx]
+    edits.push({ start: expandLeadingGeneratedComment(before, b.start), end: expandTrailingBlank(before, b.end), text: '' })
+  }
+  edits.sort((a, b) => b.start - a.start)
+  let after = before
+  for (const edit of edits) after = after.slice(0, edit.start) + edit.text + after.slice(edit.end)
+  after = after.replace(/(\r?\n[ \t]*){3,}/g, '\n\n')
+  if (!after.endsWith('\n')) after += '\n'
+  const afterParsed = blocks(after, 'server').map((b, idx) => parseServerBlock(b, idx))
+  const exact = afterParsed.find(p => domainKey(p.domains) === targetKey && p.port === Number(site.port) && p.tls === Boolean(site.tls))
+  const fallback = afterParsed.filter(p => domainKey(p.domains) === targetKey).at(-1)
+  return { after, oldDomains, savedBlockIndex: (exact || fallback)?.blockIndex ?? 0 }
 }
 function safe(value: any, label: string) { const s = String(value || '').trim(); if (/[;{}#\r\n"'\0]/.test(s)) throw Error(`${label}包含不允许的配置字符`); return s }
 export function renderSite(site: any) {
@@ -90,7 +214,7 @@ export function renderSite(site: any) {
   if (!domains || !domains.split(/\s+/).every(d => /^[\w.*-]+$/.test(d))) throw Error('请填写有效域名')
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('监听端口无效')
   const address = (p: number) => !bind || bind === '0.0.0.0' ? String(p) : `${bind.includes(':') && !bind.startsWith('[') ? '[' + bind + ']' : bind}:${p}`
-  const out = ['# 由云舵本地 Nginx 管理器生成']
+  const out = [GENERATED_COMMENT]
   if (site.tls && site.redirect && port !== 80) out.push(`server {\n    listen ${address(80)};\n    server_name ${domains};\n    return 301 https://$host$request_uri;\n}\n`)
   out.push(`server {\n    listen ${address(port)}${site.tls ? ' ssl' : ''};\n    server_name ${domains};`)
   if (site.tls) {
@@ -114,8 +238,8 @@ async function selected() {
   const cfg = await host().storage.get('config'), candidates = cfg.nginxDir ? [cfg.nginxDir] : paths.platform === 'windows' ? ['C:/nginx', 'D:/nginx', 'E:/nginx', 'C:/tools/nginx', 'D:/tools/nginx'] : ['/usr/local/nginx', '/etc/nginx', '/opt/homebrew/etc/nginx']
   if (!cfg.nginxDir && paths.platform === 'windows') for (const drive of ['C:/', 'D:/', 'E:/']) for (const e of await list(drive)) if (e.directory && /^nginx-/i.test(e.name)) candidates.push(e.path)
   const instances: string[] = []
-  for (const dir of [...new Set(candidates)]) if (await exists(join(dir, 'conf/nginx.conf')) || await exists(join(dir, 'nginx.conf'))) instances.push(dir)
-  const dir = instances[0] || cfg.nginxDir || '', conf = dir && await exists(join(dir, 'conf/nginx.conf')) ? join(dir, 'conf') : dir
+  for (const dir of [...new Set(candidates)]) if (await exists(join(dir, 'conf/nginx.conf')) || await exists(join(dir, 'nginx.conf'))) instances.push(normPath(dir))
+  const dir = instances[0] || normPath(cfg.nginxDir || ''), conf = dir && await exists(join(dir, 'conf/nginx.conf')) ? join(dir, 'conf') : dir
   return { dir, conf, instances }
 }
 async function processInfo(dir: string, conf: string) {
@@ -131,7 +255,7 @@ async function confFiles(conf: string) {
   const out: any[] = []
   if (!conf) return out
   if (await exists(join(conf, 'nginx.conf'))) out.push({ name: 'nginx.conf', path: join(conf, 'nginx.conf'), kind: '主配置' })
-  for (const sub of ['', 'conf.d', 'sites-enabled']) for (const item of await list(join(conf, sub))) if (item.file && item.name !== 'nginx.conf' && /\.conf(?:\.disabled)?$/.test(item.name)) out.push({ name: sub ? sub + '/' + item.name : item.name, path: item.path, kind: item.name.endsWith('.disabled') ? '已停用站点' : '站点配置' })
+  for (const sub of ['', 'conf.d', 'sites-enabled']) for (const item of await list(join(conf, sub))) if (item.file && item.name !== 'nginx.conf' && /\.conf(?:\.disabled)?$/.test(item.name)) out.push({ name: sub ? sub + '/' + item.name : item.name, path: normPath(item.path), kind: item.name.endsWith('.disabled') ? '已停用站点' : '站点配置' })
   return out
 }
 async function status() {
@@ -280,14 +404,125 @@ function ensureInclude(main: string) {
   return main.slice(0, http.close) + '\n    include conf.d/*.conf;\n' + main.slice(http.close)
 }
 function hostsPath() { return paths.platform === 'windows' ? join(paths.systemRoot || 'C:/Windows', 'System32/drivers/etc/hosts') : '/etc/hosts' }
-async function syncHosts(domains: string, ip: string, deleting = false) {
-  const names = domains.split(/\s+/).filter(d => d && d !== '_' && d !== 'localhost' && !d.includes('*'))
-  if (!names.every(d => /^[\w.-]+$/.test(d)) || !/^[\da-fA-F:.]+$/.test(ip || '127.0.0.1')) throw Error('hosts 域名或 IP 无效')
-  if (!names.length) return ''
-  const path = hostsPath(), old = await read(path), lines = old.split(/\r?\n/).filter(l => !names.some(d => l.trimEnd().endsWith(`# opsdeck-nginx:${d}`)))
-  if (!deleting) for (const d of names) lines.push(`${ip || '127.0.0.1'} ${d} # opsdeck-nginx:${d}`)
-  await backup(path, old); await local().write({ path, content: lines.join('\n') + '\n' })
-  return '已同步 hosts'
+function validHostsNames(domains: string) {
+  return String(domains || '').split(/\s+/).filter(d => d && d !== '_' && d !== 'localhost' && !d.includes('*'))
+}
+// 从系统 hosts 读取指定站点首个域名的当前生效 IP（首条匹配优先），用于表单反显。
+export function lookupHostsIp(content: string, domains: string): string {
+  const names = new Set(validHostsNames(domains).map(d => d.toLowerCase()))
+  if (!names.size) return ''
+  const body = String(content || '').replace(/^\uFEFF/, '')
+  for (const line of body.split(/\r?\n/)) {
+    const trimmed = line.trimStart()
+    if (!trimmed || trimmed.startsWith('#')) continue
+    const hashIdx = line.indexOf('#')
+    const rawEntry = (hashIdx >= 0 ? line.slice(0, hashIdx) : line).trim()
+    const parts = rawEntry.split(/\s+/)
+    if (parts.length < 2) continue
+    const entryIp = parts[0]
+    if (!/^[\da-fA-F:.]+$/.test(entryIp)) continue
+    if (parts.slice(1).some(h => names.has(h.toLowerCase()))) return entryIp
+  }
+  return ''
+}
+const HOSTS_MARKER_RE = /#\s*opsdeck-nginx:([^\s#]+)\s*$/i
+// 生成原地替换后的 hosts 内容：保留 BOM 与换行风格，替换已有同名行以避免首条旧记录遮蔽，并去除重复项。
+export function updateHostsContent(old: string, domains: string, ip: string, deleting = false, oldDomains = ''): { content: string; changed: boolean } {
+  const names = [...new Set(validHostsNames(domains))]
+  const targetIp = (ip || '127.0.0.1').trim()
+  if (!names.every(d => /^[\w.-]+$/.test(d)) || !/^[\da-fA-F:.]+$/.test(targetIp)) throw Error('hosts 域名或 IP 无效')
+  const canonicalByLower = new Map(names.map(d => [d.toLowerCase(), d]))
+  const targetSet = new Set(canonicalByLower.keys())
+  const removedSet = new Set(
+    deleting
+      ? []
+      : validHostsNames(oldDomains).map(d => d.toLowerCase()).filter(d => !targetSet.has(d))
+  )
+  if (!targetSet.size && !removedSet.size) return { content: old, changed: false }
+  const hasBom = old.startsWith('\uFEFF')
+  const eol = old.includes('\r\n') ? '\r\n' : '\n'
+  const rawBody = hasBom ? old.slice(1) : old
+  const lines = rawBody.split(/\r?\n/)
+  if (rawBody.endsWith('\n') && lines.length && lines[lines.length - 1] === '') lines.pop()
+  const out: string[] = []
+  const placed = new Set<string>()
+  for (const line of lines) {
+    const markerMatch = line.match(HOSTS_MARKER_RE)
+    const markerDomain = markerMatch?.[1]?.toLowerCase() || ''
+    if (deleting) {
+      if (markerDomain && targetSet.has(markerDomain)) continue
+      out.push(line)
+      continue
+    }
+    if (markerDomain && removedSet.has(markerDomain)) continue
+    const trimmed = line.trimStart()
+    if (!trimmed || trimmed.startsWith('#')) {
+      out.push(line)
+      continue
+    }
+    const hashIdx = line.indexOf('#')
+    const rawEntry = hashIdx >= 0 ? line.slice(0, hashIdx) : line
+    const comment = hashIdx >= 0 ? line.slice(hashIdx) : ''
+    const parts = rawEntry.trim().split(/\s+/)
+    if (parts.length < 2 || !/^[\da-fA-F:.]+$/.test(parts[0])) {
+      out.push(line)
+      continue
+    }
+    const entryIp = parts[0]
+    const entryHosts = parts.slice(1)
+    const matched = entryHosts.filter(h => targetSet.has(h.toLowerCase()))
+    if (!matched.length) {
+      if (markerDomain && targetSet.has(markerDomain)) continue
+      out.push(line)
+      continue
+    }
+    const keptHosts = entryHosts.filter(h => !targetSet.has(h.toLowerCase()))
+    const emitted: string[] = []
+    for (const h of matched) {
+      const lower = h.toLowerCase()
+      if (placed.has(lower)) continue
+      placed.add(lower)
+      const canonical = canonicalByLower.get(lower) || h
+      emitted.push(`${targetIp} ${canonical} # opsdeck-nginx:${canonical}`)
+    }
+    if (keptHosts.length) {
+      const keepComment = markerDomain && targetSet.has(markerDomain) ? '' : (comment ? ` ${comment}` : '')
+      out.push(`${entryIp} ${keptHosts.join(' ')}${keepComment}`)
+    }
+    out.push(...emitted)
+  }
+  if (!deleting) {
+    for (const d of names) {
+      const lower = d.toLowerCase()
+      if (!placed.has(lower)) {
+        placed.add(lower)
+        out.push(`${targetIp} ${d} # opsdeck-nginx:${d}`)
+      }
+    }
+  }
+  const content = (hasBom ? '\uFEFF' : '') + (out.length ? out.join(eol) + eol : '')
+  return { content, changed: content !== old }
+}
+interface HostsSyncResult {
+  ok: boolean
+  status: 'updated' | 'unchanged' | 'elevated' | 'error' | 'skipped'
+  message: string
+}
+async function syncHosts(domains: string, ip: string, deleting = false, oldDomains = ''): Promise<HostsSyncResult> {
+  const path = hostsPath()
+  const old = await read(path)
+  const next = updateHostsContent(old, domains, ip, deleting, oldDomains)
+  if (!next.changed) return { ok: true, status: 'unchanged', message: 'hosts 已是最新，无需写入' }
+  const bakPath = await backup(path, old)
+  try {
+    const res = await local().write({ path, content: next.content, elevate: true })
+    if (res?.elevated) return { ok: true, status: 'elevated', message: '已通过管理员授权同步 hosts 并刷新 DNS 缓存' }
+    return { ok: true, status: 'updated', message: '已原地同步 hosts' }
+  } catch (e) {
+    // 写入失败或用户取消 UAC 时清理未生效的备份文件，避免堆积冗余 hosts 备份。
+    await remove(bakPath).catch(() => {})
+    throw e
+  }
 }
 let mutationQueue = Promise.resolve()
 export async function invoke(command: string, v: any = {}): Promise<any> {
@@ -319,15 +554,29 @@ export async function invoke(command: string, v: any = {}): Promise<any> {
       const output = await run(dir, conf, arg); return { ...await status(), output }
     }
     const changes = new Map<string, string | null>()
-    let savedPath = '', note = '配置已备份、校验并保存', applyAction = 'save'
+    let savedPath = '', savedBlockIndex = 0, savedDomains = '', savedPort = 0, oldDomains = '', note = '配置已备份、校验并保存', applyAction = 'save'
     if (command === 'save-site') {
-      const site = v.site, rendered = renderSite(site), slug = site.domains.split(/\s+/)[0].replace(/[^a-zA-Z0-9.-]/g, '_')
+      const site = v.site
+      if (site.file && (!site.managed || basename(site.file).toLowerCase() === 'nginx.conf')) {
+        throw Error('主配置 nginx.conf 中的站点不支持从可视化表单直接保存，请前往「配置源码」修改，或点击「复制站点」另存为独立配置')
+      }
+      const rendered = renderSite(site), slug = site.domains.split(/\s+/)[0].replace(/[^a-zA-Z0-9.-]/g, '_')
       savedPath = site.file && site.managed ? confined(site.file, conf) : join(conf, 'conf.d', slug + '.conf')
+      savedDomains = String(site.domains || '').trim()
+      savedPort = Number(site.port)
       const before = await exists(savedPath) ? await read(savedPath) : ''
-      // 多个 server 共用一个文件时，仅替换选中的块，保留同文件的其他站点与注释。
+      // 多个 server 共用一个文件时，替换目标块并合并/清理配对的 HTTP 80 跳转块，保留同文件的其他站点与注释。
       let after = rendered
-      if (site.file && site.managed) { const b = blocks(before, 'server')[site.blockIndex || 0]; if (!b) throw Error('原站点块已经改变，请重新加载'); after = before.slice(0, b.start) + rendered + before.slice(b.end) }
-      else if (await exists(savedPath)) throw Error('同名配置已存在，请选择已有站点或更换域名')
+      if (site.file && site.managed) {
+        const replaced = replaceSiteBlock(before, site, rendered)
+        after = replaced.after
+        oldDomains = replaced.oldDomains
+        savedBlockIndex = replaced.savedBlockIndex
+      } else {
+        if (await exists(savedPath)) throw Error('同名配置已存在，请选择已有站点或更换域名')
+        const created = blocks(after, 'server').map((b, idx) => parseServerBlock(b, idx))
+        savedBlockIndex = (created.find(p => domainKey(p.domains) === domainKey(savedDomains) && p.port === savedPort && p.tls === Boolean(site.tls)) || created.at(-1))?.blockIndex ?? 0
+      }
       if (v.previewOnly) return { preview: true, path: savedPath, before, after }
       changes.set(savedPath, after)
       const mainPath = join(conf, 'nginx.conf'), main = await read(mainPath), next = ensureInclude(main)
@@ -336,7 +585,9 @@ export async function invoke(command: string, v: any = {}): Promise<any> {
     } else if (command === 'save-conf') changes.set(confined(v.path, conf), String(v.content ?? ''))
     else if (command === 'restore-backup') {
       const backupPath = String(v.backupPath), target = confined(v.targetPath, conf), backupRoot = join(paths.data, 'backups') + '/'
-      if (!backupPath.replace(/\\/g, '/').startsWith(backupRoot) || basename(backupPath).includes('..') || !backupPath.endsWith('.bak')) throw Error('备份文件不在插件备份目录中')
+      const normBackup = normPath(backupPath)
+      const insideBackup = paths.platform === 'windows' ? normBackup.toLowerCase().startsWith(backupRoot.toLowerCase()) : normBackup.startsWith(backupRoot)
+      if (!insideBackup || basename(backupPath).includes('..') || !backupPath.endsWith('.bak')) throw Error('备份文件不在插件备份目录中')
       changes.set(target, await read(backupPath)); applyAction = 'reload'; note = '历史备份已校验并恢复'
     } else if (['toggle-site', 'delete-site'].includes(command)) {
       const file = confined(v.file, conf)
@@ -346,8 +597,16 @@ export async function invoke(command: string, v: any = {}): Promise<any> {
       changes.set(file, null); applyAction = 'reload'
     } else throw Error('Nginx 插件命令不存在')
     await transaction(dir, conf, changes, applyAction)
-    if (command === 'save-site' && v.syncHosts || command === 'delete-site' && v.domains) try { note += ' · ' + await syncHosts(v.site?.domains || v.domains, v.hostsIp || '127.0.0.1', command === 'delete-site') } catch (e) { note += ' · hosts 提示：' + (e as Error).message }
-    return { ...await status(), output: note, savedPath }
+    let hostsResult: HostsSyncResult | undefined
+    if ((command === 'save-site' && v.syncHosts) || (command === 'delete-site' && v.domains)) {
+      try {
+        hostsResult = await syncHosts(v.site?.domains || v.domains, v.hostsIp || '127.0.0.1', command === 'delete-site', oldDomains)
+        if (hostsResult.status !== 'skipped') note += ' · ' + hostsResult.message
+      } catch (e) {
+        hostsResult = { ok: false, status: 'error', message: (e as Error).message || 'hosts 同步失败' }
+      }
+    }
+    return { ...await status(), output: note, savedPath, savedBlockIndex, savedDomains, savedPort, hostsResult }
   }
   const result = mutationQueue.then(action, action); mutationQueue = result.then(() => {}, () => {}); return result
 }
