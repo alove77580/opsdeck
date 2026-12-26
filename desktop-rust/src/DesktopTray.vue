@@ -5,13 +5,17 @@ import Icon from './Icon.vue'
 import { desktopAction, desktopRequest } from './desktopClient'
 import { themeWaveTransition } from './uiEffects'
 import { resolveSeasonalState } from './seasonalTheme'
+import { getHolidayById, isValidHolidayId } from './holidayRegistry'
 
 const state = ref<any>(null)
 const error = ref('')
 const pending = ref(false)
 const localTheme = ref<'dark' | 'light'>('dark')
-const localSkin = ref<'default' | 'christmas'>('default')
-const localDecor = ref<'none' | 'christmas'>('none')
+const localSkin = ref<string>('default')
+const localDecor = ref<string>('none')
+const trayBadgeSrc = computed(() =>
+  getHolidayById(localDecor.value)?.assets.badge || '/seasonal/santa-hat.svg'
+)
 
 const resolvedTheme = computed<'dark' | 'light'>(() => {
   const configured = state.value?.config?.theme
@@ -41,8 +45,8 @@ const routeLabel = computed(() => {
 function applyTheme(theme: 'dark' | 'light', glass = 'full', skin?: string, decor?: string) {
   document.documentElement.dataset.rustTheme = theme
   document.documentElement.dataset.rustGlass = glass
-  if (skin === 'christmas' || skin === 'default') localSkin.value = skin
-  if (decor === 'christmas' || decor === 'none') localDecor.value = decor
+  if (skin === 'default' || isValidHolidayId(skin)) localSkin.value = skin!
+  if (decor === 'none' || isValidHolidayId(decor)) localDecor.value = decor!
   document.documentElement.dataset.rustSkin = localSkin.value
   document.documentElement.dataset.rustDecor = localDecor.value
 }
@@ -69,7 +73,7 @@ async function refresh() {
       const prefs = state.value?.desktop?.preferences
       if (prefs) {
         const s = resolveSeasonalState(prefs, { appVersion: state.value?.desktop?.version })
-        applyTheme(resolvedTheme.value, state.value?.config?.glass || 'full', s.fullThemeActive ? 'christmas' : 'default', s.decorActive ? 'christmas' : 'none')
+        applyTheme(resolvedTheme.value, state.value?.config?.glass || 'full', s.skinId, s.decorId)
       } else {
         applyTheme(resolvedTheme.value, state.value?.config?.glass || 'full')
       }
@@ -80,8 +84,8 @@ async function refresh() {
     try {
       const saved = JSON.parse(localStorage.getItem('opsdeck-rust-appearance') || '{}')
       localTheme.value = saved.theme === 'light' ? 'light' : 'dark'
-      if (saved.skin === 'christmas' || saved.skin === 'default') localSkin.value = saved.skin
-      if (saved.decor === 'christmas' || saved.decor === 'none') localDecor.value = saved.decor
+      if (saved.skin === 'default' || isValidHolidayId(saved.skin)) localSkin.value = saved.skin
+      if (saved.decor === 'none' || isValidHolidayId(saved.decor)) localDecor.value = saved.decor
     } catch {
       localTheme.value = 'dark'
     }
@@ -110,6 +114,8 @@ async function toggleTheme(event?: MouseEvent) {
       await desktopRequest('preferences', {
         theme: next,
         glass: state.value.config.glass || 'full',
+        skin: localSkin.value,
+        decor: localDecor.value,
         desktop: state.value.desktop?.preferences
       })
     } catch { /* 静默忽略后台同步失败 */ }
@@ -205,7 +211,7 @@ onUnmounted(() => {
   <main ref="trayEl" class="desktop-tray">
     <header class="tray-hero">
       <div class="desktop-tray-brand">
-        <span class="tray-emblem"><img v-if="localDecor === 'christmas'" class="tray-christmas-hat" src="/seasonal/santa-hat.svg" alt="" draggable="false"><Icon name="compass" :size="18" /></span>
+        <span class="tray-emblem"><img v-if="localDecor !== 'none'" class="tray-christmas-hat" :src="trayBadgeSrc" alt="" draggable="false"><Icon name="compass" :size="18" /></span>
         <div class="tray-brand-text">
           <div class="tray-brand-row">
             <strong>云舵</strong>

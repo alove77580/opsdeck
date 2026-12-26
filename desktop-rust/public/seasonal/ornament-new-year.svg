@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 88 176" fill="none" role="img" aria-label="元旦星坠挂饰">
+  <defs>
+    <linearGradient id="ony-gold" x1="16" y1="0" x2="72" y2="160" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fff4c4"/>
+      <stop offset="55%" stop-color="#f0c46c"/>
+      <stop offset="100%" stop-color="#b87d1c"/>
+    </linearGradient>
+    <linearGradient id="ony-blue" x1="20" y1="54" x2="68" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5c95f5"/>
+      <stop offset="100%" stop-color="#1e407a"/>
+    </linearGradient>
+  </defs>
+  <line x1="44" y1="0" x2="44" y2="46" stroke="url(#ony-gold)" stroke-width="2.6" stroke-linecap="round"/>
+  <circle cx="44" cy="49" r="5" fill="none" stroke="url(#ony-gold)" stroke-width="2.4"/>
+  <path d="M44 54l8.8 21.2L74 84l-21.2 8.8L44 114l-8.8-21.2L14 84l21.2-8.8L44 54Z" fill="url(#ony-gold)"/>
+  <circle cx="44" cy="84" r="11" fill="url(#ony-blue)" stroke="#fff4c4" stroke-width="2"/>
+  <path d="M44 76l2.4 5.6L52 84l-5.6 2.4L44 92l-2.4-5.6L36 84l5.6-2.4L44 76Z" fill="#fff4c4"/>
+  <path d="M44 114v36M34 112l-4 26M54 112l4 26" stroke="url(#ony-gold)" stroke-width="2.2" stroke-linecap="round" opacity="0.86"/>
+  <circle cx="44" cy="154" r="4" fill="#f0c46c"/>
+  <circle cx="29" cy="142" r="2.8" fill="#6ea8fe"/>
+  <circle cx="59" cy="142" r="2.8" fill="#6ea8fe"/>
+</svg>

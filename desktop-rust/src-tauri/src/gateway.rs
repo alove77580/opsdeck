@@ -77,16 +77,36 @@ fn set_current_seasonal(skin: &str, decor: &str) {
     }
 }
 
-/// 生成跨窗口外观同步脚本：兼容 `system` 跟随系统解析及节日皮肤状态，供新开插件窗口首帧注入与运行中广播复用。
+/// 生成跨窗口外观同步脚本：兼容 `system` 跟随系统解析及多节日皮肤状态，供新开插件窗口首帧注入与运行中广播复用。
 pub fn appearance_sync_script() -> String {
     let (theme, glass, skin, decor) = CURRENT_APPEARANCE
         .get_or_init(|| std::sync::Mutex::new(("dark".into(), "full".into(), "default".into(), "none".into())))
         .lock()
         .map(|g| g.clone())
         .unwrap_or_else(|_| ("dark".into(), "full".into(), "default".into(), "none".into()));
+    let safe_theme = if matches!(theme.as_str(), "system" | "light" | "dark") {
+        theme.as_str()
+    } else {
+        "dark"
+    };
+    let safe_glass = if matches!(glass.as_str(), "full" | "reduced") {
+        glass.as_str()
+    } else {
+        "full"
+    };
+    let safe_skin = if skin == "default" || crate::desktop::is_valid_holiday_id(&skin) {
+        skin.as_str()
+    } else {
+        "default"
+    };
+    let safe_decor = if decor == "none" || crate::desktop::is_valid_holiday_id(&decor) {
+        decor.as_str()
+    } else {
+        "none"
+    };
     format!(
         "(function(){{var t='{}',g='{}',s='{}',d='{}';var apply=function(){{var r=t==='system'?(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):t;if(document.documentElement){{document.documentElement.dataset.rustTheme=r;document.documentElement.dataset.rustGlass=g;document.documentElement.dataset.rustSkin=s;document.documentElement.dataset.rustDecor=d;}}window.dispatchEvent(new CustomEvent('yunduo:theme-sync',{{detail:{{theme:t,resolvedTheme:r,glass:g,skin:s,decor:d}}}}));}};apply();if(document.readyState==='loading'){{document.addEventListener('DOMContentLoaded',apply,{{once:true}});}}}})();",
-        theme, glass, skin, decor
+        safe_theme, safe_glass, safe_skin, safe_decor
     )
 }
 
@@ -1058,11 +1078,11 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
         *state.config.write().await = config.clone();
         set_current_appearance(&config.theme, &config.glass);
         if let Some(skin) = value.get("skin").and_then(|v| v.as_str()) {
-            if matches!(skin, "default" | "christmas") {
+            if skin == "default" || crate::desktop::is_valid_holiday_id(skin) {
                 let decor = value
                     .get("decor")
                     .and_then(|v| v.as_str())
-                    .filter(|d| matches!(*d, "none" | "christmas"))
+                    .filter(|d| *d == "none" || crate::desktop::is_valid_holiday_id(d))
                     .unwrap_or("none");
                 set_current_seasonal(skin, decor);
             }

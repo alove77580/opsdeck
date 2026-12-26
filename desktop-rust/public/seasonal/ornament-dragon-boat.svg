@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 88 176" fill="none" role="img" aria-label="端午香囊挂饰">
+  <defs>
+    <linearGradient id="odb-cord" x1="44" y1="0" x2="44" y2="160" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f2cd78"/>
+      <stop offset="100%" stop-color="#b67c22"/>
+    </linearGradient>
+    <linearGradient id="odb-bag" x1="18" y1="54" x2="70" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#76cfa0"/>
+      <stop offset="100%" stop-color="#225b42"/>
+    </linearGradient>
+  </defs>
+  <line x1="44" y1="0" x2="44" y2="44" stroke="url(#odb-cord)" stroke-width="2.8"/>
+  <circle cx="44" cy="48" r="6" fill="#2d6a4f" stroke="url(#odb-cord)" stroke-width="2"/>
+  <path d="M44 54L72 104H16L44 54Z" fill="url(#odb-bag)" stroke="#f2cd78" stroke-width="2.4" stroke-linejoin="round"/>
+  <path d="M29 81l15 23M59 81L44 104M23 92h42" stroke="#dff9ea" stroke-width="2" stroke-linecap="round" opacity="0.68"/>
+  <circle cx="44" cy="83" r="4.5" fill="#f2cd78"/>
+  <path d="M38 106v38M44 106v48M50 106v36" stroke="url(#odb-cord)" stroke-width="2.6" stroke-linecap="round"/>
+  <circle cx="44" cy="116" r="3.8" fill="#52b788"/>
+</svg>

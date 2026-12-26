@@ -1,12 +1,18 @@
 <script setup lang="ts">
-// 作者：Lethe；创建日期：2026-12-24。
-// 官网右上角非交互圣诞挂饰：仅在启用/回到标签页时触发一次阻尼轻摆，平时零空闲重绘。
-import { onMounted, onUnmounted, ref, watch } from 'vue'
+// 作者：Lethe；创建日期：2026-12-24（2026-12-26 扩展为多节日阻尼轻摆挂饰）。
+// 仅在启用、回到标签页或切换节日时触发一次阻尼轻摆，平时零空闲重绘。
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { isPerformanceMode } from './performanceMode'
+import { getHolidayById } from './holidayRegistry'
 
 const props = defineProps<{
   visible: boolean
+  holidayId?: string
 }>()
+
+const ornamentSrc = computed(() =>
+  getHolidayById(props.holidayId || 'christmas')?.assets.ornament || '/seasonal/ornament-christmas.svg'
+)
 
 const swaying = ref(false)
 let resetTimer: ReturnType<typeof setTimeout> | undefined
@@ -33,7 +39,7 @@ function onVisibilityChange() {
   if (!document.hidden) triggerSway()
 }
 
-watch(() => props.visible, next => {
+watch(() => [props.visible, props.holidayId], ([next]) => {
   if (next) triggerSway()
 })
 
@@ -55,7 +61,7 @@ onUnmounted(() => {
     :class="{ 'is-swaying': swaying }"
     aria-hidden="true"
   >
-    <img src="/seasonal/ornament-christmas.svg" alt="" draggable="false">
+    <img :src="ornamentSrc" alt="" draggable="false">
   </div>
 </template>
 

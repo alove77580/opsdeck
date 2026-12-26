@@ -1,0 +1,293 @@
+<script setup lang="ts">
+// 作者：Lethe；创建日期：2026-12-26。
+// 统一多节日动态氛围特效层（零依赖 Canvas 2D）：
+// - snow（圣诞）：轻盈飘雪与柔和光斑；
+// - lantern（春节）：缓升暖金灯火微粒与微红花屑；
+// - fireworks（元旦）：微距星尘闪烁与克制香槟光粒；
+// - bamboo（端午）：斜风竹叶影与露光；
+// - osmanthus（中秋）：轻盈飘落的淡金桂花瓣与月华微尘；
+// - gold_bokeh（国庆）：慢速浮散的暖金光斑；
+// - spooky（万圣）：暖橘与幽紫萤火微光。
+// 未启用时不挂载 canvas 且零 RAF 开销；窗口隐藏、性能模式或系统减少动效时自动暂停。
+import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { isPerformanceMode, onPerformanceModeChange } from './performanceMode'
+import type { FxPreset } from './holidayRegistry'
+
+const props = defineProps<{
+  active: boolean
+  dark: boolean
+  preset?: FxPreset | 'off' | string
+}>()
+
+const canvasRef = ref<HTMLCanvasElement | null>(null)
+
+interface Particle {
+  x: number
+  y: number
+  size: number
+  vx: number
+  vy: number
+  swayAmp: number
+  swayFreq: number
+  phase: number
+  rot: number
+  rotSpeed: number
+  alpha: number
+  color: string
+  kind: 'circle' | 'star' | 'petal' | 'leaf' | 'flake'
+}
+
+let rafId: number | null = null
+let lastTs = 0
+let elapsed = 0
+let width = 0
+let height = 0
+let dpr = 1
+let particles: Particle[] = []
+let stopPerfWatch: (() => void) | undefined
+
+function currentPreset(): FxPreset {
+  switch (props.preset) {
+    case 'lantern':
+    case 'fireworks':
+    case 'bamboo':
+    case 'osmanthus':
+    case 'gold_bokeh':
+    case 'spooky':
+    case 'snow':
+      return props.preset
+    default:
+      return 'snow'
+  }
+}
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    : false
+}
+
+function shouldRun(): boolean {
+  return props.active && props.preset !== 'off' && !document.hidden && !isPerformanceMode() && !prefersReducedMotion()
+}
+
+function paletteFor(preset: FxPreset, dark: boolean): string[] {
+  if (preset === 'lantern') return dark ? ['#f5c46b', '#f28b5b', '#e25343'] : ['#d48a1e', '#c83e37', '#e5a33d']
+  if (preset === 'fireworks') return dark ? ['#fff0b8', '#f0c46c', '#8ab4f8'] : ['#3b6ec9', '#c48f22', '#6e8ed1']
+  if (preset === 'bamboo') return dark ? ['#7cd4a6', '#52b788', '#e8d08e'] : ['#2d6a4f', '#40916c', '#95b89e']
+  if (preset === 'osmanthus') return dark ? ['#f6d884', '#e5b954', '#b8ccf5'] : ['#c98b1e', '#d9a43d', '#6e82b4']
+  if (preset === 'gold_bokeh') return dark ? ['#f6cb6a', '#e8a24a', '#de5b52'] : ['#c98f1d', '#b83c3a', '#e0b34f']
+  if (preset === 'spooky') return dark ? ['#f5a044', '#b794f4', '#fbcf7a'] : ['#c25914', '#6d4c9e', '#d97b2c']
+  return dark ? ['#fff8ea', '#f5ead6', '#ffffff'] : ['#ffffff', '#eaf2f6', '#dce6ed']
+}
+
+function seedParticles(): void {
+  const preset = currentPreset()
+  const colors = paletteFor(preset, props.dark)
+  const area = Math.max(1, width * height)
+  const baseCount = preset === 'snow' ? 68 : preset === 'fireworks' || preset === 'gold_bokeh' ? 44 : 40
+  const count = Math.max(20, Math.min(88, Math.round((area / (1280 * 800)) * baseCount)))
+  particles = []
+  for (let i = 0; i < count; i++) {
+    const color = colors[i % colors.length]
+    const rising = preset === 'lantern' || preset === 'gold_bokeh' || (preset === 'spooky' && i % 2 === 0)
+    const speedBase =
+      preset === 'snow' ? 22 + Math.random() * 34
+        : preset === 'bamboo' ? 20 + Math.random() * 24
+          : preset === 'osmanthus' ? 18 + Math.random() * 20
+            : preset === 'lantern' ? 14 + Math.random() * 20
+              : 8 + Math.random() * 14
+    const kind: Particle['kind'] =
+      preset === 'snow' ? (i % 5 === 0 ? 'flake' : 'circle')
+        : preset === 'fireworks' ? (i % 3 === 0 ? 'star' : 'circle')
+          : preset === 'bamboo' ? (i % 2 === 0 ? 'leaf' : 'circle')
+            : preset === 'osmanthus' ? (i % 2 === 0 ? 'petal' : 'circle')
+              : 'circle'
+    const size =
+      preset === 'gold_bokeh' ? 6 + Math.random() * 16
+        : kind === 'flake' ? 5 + Math.random() * 7
+          : kind === 'leaf' ? 5 + Math.random() * 6
+            : kind === 'petal' ? 3.5 + Math.random() * 4
+              : kind === 'star' ? 3.5 + Math.random() * 4.5
+                : 1.8 + Math.random() * 3.8
+    particles.push({
+      x: Math.random() * width,
+      y: Math.random() * height,
+      size,
+      vx: preset === 'bamboo' ? 14 + Math.random() * 16 : (Math.random() - 0.5) * 10,
+      vy: rising ? -speedBase : speedBase,
+      swayAmp: 8 + Math.random() * 18,
+      swayFreq: 0.4 + Math.random() * 0.9,
+      phase: Math.random() * Math.PI * 2,
+      rot: Math.random() * Math.PI * 2,
+      rotSpeed: (Math.random() - 0.5) * 0.85,
+      alpha: preset === 'gold_bokeh' ? (0.12 + Math.random() * 0.2) : (0.28 + Math.random() * 0.46),
+      color,
+      kind,
+    })
+  }
+}
+
+function resizeCanvas(): void {
+  const c = canvasRef.value
+  if (!c) return
+  dpr = Math.min(2, window.devicePixelRatio || 1)
+  width = window.innerWidth
+  height = window.innerHeight
+  c.width = Math.round(width * dpr)
+  c.height = Math.round(height * dpr)
+  c.style.width = `${width}px`
+  c.style.height = `${height}px`
+  seedParticles()
+}
+
+function drawFlake(ctx: CanvasRenderingContext2D, r: number): void {
+  ctx.lineWidth = Math.max(0.9, r * 0.14)
+  ctx.lineCap = 'round'
+  for (let i = 0; i < 6; i++) {
+    ctx.save()
+    ctx.rotate((Math.PI / 3) * i)
+    ctx.beginPath()
+    ctx.moveTo(0, 0)
+    ctx.lineTo(0, -r)
+    ctx.moveTo(0, -r * 0.55)
+    ctx.lineTo(-r * 0.26, -r * 0.78)
+    ctx.moveTo(0, -r * 0.55)
+    ctx.lineTo(r * 0.26, -r * 0.78)
+    ctx.stroke()
+    ctx.restore()
+  }
+}
+
+function drawStar(ctx: CanvasRenderingContext2D, r: number): void {
+  ctx.beginPath()
+  ctx.moveTo(0, -r)
+  ctx.quadraticCurveTo(0, 0, r, 0)
+  ctx.quadraticCurveTo(0, 0, 0, r)
+  ctx.quadraticCurveTo(0, 0, -r, 0)
+  ctx.quadraticCurveTo(0, 0, 0, -r)
+  ctx.fill()
+}
+
+function drawFrame(ts: number): void {
+  if (!shouldRun()) {
+    stopLoop()
+    return
+  }
+  const c = canvasRef.value
+  const ctx = c?.getContext('2d')
+  if (!c || !ctx) return
+
+  const dt = lastTs ? Math.min(0.05, (ts - lastTs) / 1000) : 0.016
+  lastTs = ts
+  elapsed += dt
+
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.clearRect(0, 0, width, height)
+
+  const preset = currentPreset()
+  const wind = Math.sin(elapsed * 0.22) * 10
+  for (const p of particles) {
+    p.x += (p.vx + wind * 0.25 + Math.sin(elapsed * p.swayFreq + p.phase) * p.swayAmp * 0.35) * dt
+    p.y += p.vy * dt
+    p.rot += p.rotSpeed * dt
+
+    if (p.vy > 0 && p.y > height + 24) {
+      p.y = -18
+      p.x = Math.random() * width
+    } else if (p.vy < 0 && p.y < -24) {
+      p.y = height + 18
+      p.x = Math.random() * width
+    }
+    if (p.x < -30) p.x = width + 24
+    else if (p.x > width + 30) p.x = -24
+
+    const twinkle = preset === 'fireworks' || preset === 'spooky' || preset === 'lantern'
+      ? 0.65 + 0.35 * Math.sin(elapsed * 2.2 + p.phase)
+      : 1
+    ctx.save()
+    ctx.translate(p.x, p.y)
+    ctx.rotate(p.rot)
+    ctx.globalAlpha = Math.max(0.05, Math.min(0.92, p.alpha * twinkle * (props.dark ? 1 : 0.72)))
+    ctx.fillStyle = p.color
+    ctx.strokeStyle = p.color
+
+    if (p.kind === 'flake') {
+      if (!props.dark) ctx.shadowColor = 'rgba(70, 96, 110, 0.36)', ctx.shadowBlur = 4
+      drawFlake(ctx, p.size)
+    } else if (p.kind === 'star') {
+      drawStar(ctx, p.size)
+    } else if (p.kind === 'leaf') {
+      ctx.beginPath()
+      ctx.ellipse(0, 0, p.size * 1.15, p.size * 0.36, 0, 0, Math.PI * 2)
+      ctx.fill()
+    } else if (p.kind === 'petal') {
+      ctx.beginPath()
+      ctx.ellipse(0, 0, p.size * 0.85, p.size * 0.5, 0, 0, Math.PI * 2)
+      ctx.fill()
+    } else {
+      ctx.beginPath()
+      ctx.arc(0, 0, p.size, 0, Math.PI * 2)
+      ctx.fill()
+    }
+    ctx.restore()
+  }
+
+  rafId = requestAnimationFrame(drawFrame)
+}
+
+function stopLoop(): void {
+  if (rafId !== null) {
+    cancelAnimationFrame(rafId)
+    rafId = null
+  }
+  lastTs = 0
+}
+
+function syncLoop(): void {
+  if (!shouldRun()) {
+    stopLoop()
+    return
+  }
+  void nextTick(() => {
+    if (!canvasRef.value) return
+    resizeCanvas()
+    if (rafId === null) rafId = requestAnimationFrame(drawFrame)
+  })
+}
+
+watch(() => [props.active, props.dark, props.preset], syncLoop)
+
+onMounted(() => {
+  window.addEventListener('resize', resizeCanvas)
+  document.addEventListener('visibilitychange', syncLoop)
+  stopPerfWatch = onPerformanceModeChange(syncLoop)
+  syncLoop()
+})
+
+onUnmounted(() => {
+  stopLoop()
+  window.removeEventListener('resize', resizeCanvas)
+  document.removeEventListener('visibilitychange', syncLoop)
+  stopPerfWatch?.()
+})
+</script>
+
+<template>
+  <canvas
+    v-if="active && preset !== 'off'"
+    ref="canvasRef"
+    class="seasonal-effects-canvas"
+    aria-hidden="true"
+  ></canvas>
+</template>
+
+<style scoped>
+.seasonal-effects-canvas {
+  position: fixed;
+  inset: 0;
+  z-index: 65;
+  pointer-events: none;
+  user-select: none;
+}
+</style>

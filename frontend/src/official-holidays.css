@@ -1,0 +1,560 @@
+/* 作者：Lethe；创建日期：2026-12-26。
+   云舵官网多节日主题样式表（保留 official-seasonal.css 承担圣诞暖冬主题）：
+   - 覆盖春节、元旦、端午、中秋、国庆、万圣节 6 个节日的浅/深色双套变量；
+   - 严格限定在 .yd-shell[data-skin="<id>"] 与 [data-decor="<id>"]，零泄露到默认皮肤。 */
+
+/* ========== 通用多节日结构规则（排除 default 与 christmas） ========== */
+.yd-shell.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) {
+  background: var(--holiday-bg-grad);
+}
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-bg {
+  background:
+    radial-gradient(48% 36% at 95% 4%, color-mix(in srgb, var(--holiday-glow-a) 14%, transparent) 0%, transparent 66%),
+    radial-gradient(48% 40% at 6% 96%, color-mix(in srgb, var(--holiday-glow-b) 14%, transparent) 0%, transparent 68%);
+}
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-blob.b1 { background: var(--holiday-glow-a); opacity: 0.2; }
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-blob.b2 { background: var(--holiday-glow-b); opacity: 0.16; }
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-blob.b3 { background: var(--holiday-glow-c); opacity: 0.18; }
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"])[data-theme="light"] .yd-blob.b1 { opacity: 0.22; }
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"])[data-theme="light"] .yd-blob.b2 { opacity: 0.12; }
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"])[data-theme="light"] .yd-blob.b3 { opacity: 0.12; }
+
+.yd-shell[data-decor]:not([data-decor="none"]):not([data-decor="christmas"]) .yd-brand-dot {
+  position: relative;
+  overflow: visible;
+}
+.yd-shell[data-decor]:not([data-decor="none"]) .yd-nav {
+  position: relative;
+}
+.yd-shell[data-decor]:not([data-decor="none"]):not([data-decor="christmas"]) .yd-nav::after {
+  content: "";
+  position: absolute;
+  left: 26px;
+  right: 26px;
+  bottom: -1px;
+  height: 1.5px;
+  border-radius: 999px;
+  pointer-events: none;
+  background: var(--holiday-rim, linear-gradient(90deg, transparent, var(--accent) 50%, transparent));
+}
+
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-brand-dot {
+  background: var(--holiday-brand-bg);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 34%, transparent);
+}
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-nav-cta,
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-drawer-primary,
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-state-primary,
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-btn-primary,
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .adm-btn-primary,
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .console-primary,
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .authorize-primary,
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .invite-primary,
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .cloud-submit-btn,
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .pr-cycle-bar button.active,
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .pr-cta.primary {
+  background: var(--holiday-cta-bg);
+  color: var(--holiday-cta-ink);
+  border-color: transparent;
+  box-shadow: 0 1px 4px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-btn-primary small {
+  color: inherit;
+  opacity: 0.86;
+}
+.yd-shell.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-hero-accent,
+.yd-shell.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-legend-metric {
+  background: var(--holiday-hero-grad);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.yd-shell.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-badge,
+.yd-shell.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .pr-eyebrow {
+  border-color: color-mix(in srgb, var(--accent-2) 38%, var(--border));
+  background: color-mix(in srgb, var(--accent) 10%, var(--card));
+  color: var(--accent);
+}
+.yd-shell.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-nav-links a.active,
+.yd-shell.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-nav-tab.active {
+  color: var(--holiday-nav-active-ink);
+  background: var(--holiday-nav-active-bg);
+}
+.yd-shell.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-dl-card.recommended,
+.yd-shell.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .pr-card.highlighted {
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--border));
+  box-shadow: 0 18px 44px -18px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+.yd-shell.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-card,
+.yd-shell.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-dl-card,
+.yd-shell.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .adm-card,
+.yd-shell.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-state-card {
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+}
+.yd-shell.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-plan-tag,
+.yd-shell.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .pr-badge,
+.yd-shell.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .adm-count.is-seasonal {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+.yd-shell.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-plugin-bar,
+.yd-shell.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-progress-fill {
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+}
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .adm-nav a.active,
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .sidebar-nav a.active {
+  position: relative;
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 13%, var(--card-hover));
+}
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .adm-nav a.active::before,
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .sidebar-nav a.active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 999px;
+  background: var(--holiday-pill-grad);
+}
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-account-footer,
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-footer {
+  border-top-color: transparent;
+  position: relative;
+}
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-account-footer::before,
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-footer::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: var(--holiday-rim);
+  pointer-events: none;
+}
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-mobile-drawer,
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-community-dropdown,
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-account-dropdown,
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-holiday-dropdown {
+  background: var(--holiday-popover-bg);
+}
+.yd-shell.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) input[type="checkbox"],
+.yd-shell.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) input[type="radio"] {
+  accent-color: var(--accent);
+}
+.yd-shell.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-preview-card {
+  --pv-ok-text: var(--holiday-ok-text, var(--accent-2));
+}
+
+/* ========== 春节 · 新春红金 ========== */
+.yd-shell.yd-shell[data-skin="spring_festival"][data-theme="light"],
+.yd-shell.yd-shell[data-skin="spring_festival"][data-theme="light"] .yd-landing {
+  --bg: #fbf0e3;
+  --bg-soft: #f5e2cf;
+  --text: #2c1716;
+  --muted: #6f4c49;
+  --card: rgba(255, 252, 248, 0.86);
+  --card-hover: rgba(255, 254, 251, 0.96);
+  --border: rgba(184, 98, 76, 0.2);
+  --border-strong: rgba(164, 68, 58, 0.34);
+  --nav-bg: rgba(255, 250, 243, 0.86);
+  --nav-bg-scrolled: rgba(255, 247, 237, 0.96);
+  --nav-border: rgba(184, 98, 76, 0.26);
+  --accent: #b82e2b;
+  --accent-2: #c98c1c;
+  --accent-3: #8f1d1d;
+  --holiday-bg-grad: linear-gradient(180deg, #fff9f0 0%, #f9ebd8 50%, #f1d9c1 100%);
+  --holiday-glow-a: #e04b3e;
+  --holiday-glow-b: #d99a26;
+  --holiday-glow-c: #b82e2b;
+  --holiday-brand-bg: linear-gradient(135deg, #c8322c 0%, #d99a26 100%);
+  --holiday-cta-bg: linear-gradient(135deg, #b82e2b 0%, #8f1d1d 100%);
+  --holiday-cta-ink: #ffffff;
+  --holiday-pill-grad: linear-gradient(180deg, #d99a26 0%, #b82e2b 100%);
+  --holiday-hero-grad: linear-gradient(110deg, #962220 0%, #b82e2b 48%, #c98c1c 100%);
+  --holiday-rim: linear-gradient(90deg, rgba(184, 46, 43, 0), rgba(217, 154, 38, 0.62) 32%, rgba(184, 46, 43, 0.56) 66%, rgba(184, 46, 43, 0));
+  --holiday-nav-active-bg: rgba(184, 46, 43, 0.12);
+  --holiday-nav-active-ink: #8f1d1d;
+  --holiday-popover-bg: rgba(255, 250, 243, 0.97);
+  --holiday-ok-text: #1d6b47;
+  color-scheme: light;
+}
+.yd-shell.yd-shell[data-skin="spring_festival"][data-theme="dark"],
+.yd-shell.yd-shell[data-skin="spring_festival"][data-theme="dark"] .yd-landing {
+  --bg: #1c1112;
+  --bg-soft: #261617;
+  --text: #fbf0e8;
+  --muted: #ccb2aa;
+  --card: rgba(42, 26, 27, 0.8);
+  --card-hover: rgba(56, 35, 36, 0.92);
+  --border: rgba(243, 182, 89, 0.18);
+  --border-strong: rgba(243, 182, 89, 0.32);
+  --nav-bg: rgba(32, 19, 20, 0.82);
+  --nav-bg-scrolled: rgba(25, 15, 16, 0.95);
+  --nav-border: rgba(243, 182, 89, 0.25);
+  --accent: #f3b659;
+  --accent-2: #e05245;
+  --accent-3: #f7d28a;
+  --holiday-bg-grad: linear-gradient(180deg, #241516 0%, #1c1112 52%, #130b0c 100%);
+  --holiday-glow-a: #e05245;
+  --holiday-glow-b: #f3b659;
+  --holiday-glow-c: #9e2a2b;
+  --holiday-brand-bg: linear-gradient(135deg, #d93f34 0%, #e09f34 100%);
+  --holiday-cta-bg: linear-gradient(135deg, #f3b659 0%, #d99536 100%);
+  --holiday-cta-ink: #241312;
+  --holiday-pill-grad: linear-gradient(180deg, #f7d28a 0%, #e05245 100%);
+  --holiday-hero-grad: linear-gradient(110deg, #fde68a 0%, #f3b659 50%, #f07b63 100%);
+  --holiday-rim: linear-gradient(90deg, rgba(243, 182, 89, 0), rgba(243, 182, 89, 0.65) 30%, rgba(224, 82, 69, 0.56) 66%, rgba(243, 182, 89, 0));
+  --holiday-nav-active-bg: rgba(243, 182, 89, 0.16);
+  --holiday-nav-active-ink: #fbf0e8;
+  --holiday-popover-bg: rgba(34, 21, 22, 0.97);
+  --holiday-ok-text: #56c28e;
+  color-scheme: dark;
+}
+
+/* ========== 元旦 · 曙光星辰 ========== */
+.yd-shell.yd-shell[data-skin="new_year"][data-theme="light"],
+.yd-shell.yd-shell[data-skin="new_year"][data-theme="light"] .yd-landing {
+  --bg: #eef2fa;
+  --bg-soft: #e3e9f6;
+  --text: #162038;
+  --muted: #526280;
+  --card: rgba(255, 255, 255, 0.86);
+  --card-hover: rgba(255, 255, 255, 0.97);
+  --border: rgba(43, 74, 150, 0.16);
+  --border-strong: rgba(43, 74, 150, 0.3);
+  --nav-bg: rgba(246, 249, 255, 0.86);
+  --nav-bg-scrolled: rgba(240, 245, 254, 0.95);
+  --nav-border: rgba(194, 139, 34, 0.25);
+  --accent: #274a96;
+  --accent-2: #c28b22;
+  --accent-3: #4f79d4;
+  --holiday-bg-grad: linear-gradient(180deg, #f7f9fe 0%, #edf2fb 52%, #e1e8f6 100%);
+  --holiday-glow-a: #3b6ec9;
+  --holiday-glow-b: #d4a33b;
+  --holiday-glow-c: #5f86db;
+  --holiday-brand-bg: linear-gradient(135deg, #274a96 0%, #c28b22 100%);
+  --holiday-cta-bg: linear-gradient(135deg, #274a96 0%, #1d3975 100%);
+  --holiday-cta-ink: #ffffff;
+  --holiday-pill-grad: linear-gradient(180deg, #c28b22 0%, #274a96 100%);
+  --holiday-hero-grad: linear-gradient(110deg, #1d3975 0%, #274a96 52%, #c28b22 100%);
+  --holiday-rim: linear-gradient(90deg, rgba(39, 74, 150, 0), rgba(194, 139, 34, 0.56) 35%, rgba(39, 74, 150, 0.54) 70%, rgba(39, 74, 150, 0));
+  --holiday-nav-active-bg: rgba(39, 74, 150, 0.12);
+  --holiday-nav-active-ink: #1d3975;
+  --holiday-popover-bg: rgba(248, 251, 255, 0.97);
+  --holiday-ok-text: #1c7c54;
+  color-scheme: light;
+}
+.yd-shell.yd-shell[data-skin="new_year"][data-theme="dark"],
+.yd-shell.yd-shell[data-skin="new_year"][data-theme="dark"] .yd-landing {
+  --bg: #0f1626;
+  --bg-soft: #162038;
+  --text: #eef3fc;
+  --muted: #9eb0cf;
+  --card: rgba(22, 32, 54, 0.8);
+  --card-hover: rgba(30, 44, 72, 0.92);
+  --border: rgba(235, 196, 110, 0.18);
+  --border-strong: rgba(235, 196, 110, 0.32);
+  --nav-bg: rgba(17, 24, 42, 0.82);
+  --nav-bg-scrolled: rgba(13, 19, 34, 0.95);
+  --nav-border: rgba(235, 196, 110, 0.24);
+  --accent: #f0c46c;
+  --accent-2: #7da8f5;
+  --accent-3: #fde4a1;
+  --holiday-bg-grad: linear-gradient(180deg, #131c31 0%, #0f1626 55%, #0a0f1b 100%);
+  --holiday-glow-a: #3b6ec9;
+  --holiday-glow-b: #f0c46c;
+  --holiday-glow-c: #5d8ae2;
+  --holiday-brand-bg: linear-gradient(135deg, #2b54a8 0%, #d4a33b 100%);
+  --holiday-cta-bg: linear-gradient(135deg, #f0c46c 0%, #d49f3d 100%);
+  --holiday-cta-ink: #121a2d;
+  --holiday-pill-grad: linear-gradient(180deg, #fde4a1 0%, #7da8f5 100%);
+  --holiday-hero-grad: linear-gradient(110deg, #fef0bd 0%, #f0c46c 48%, #8ab4f8 100%);
+  --holiday-rim: linear-gradient(90deg, rgba(240, 196, 108, 0), rgba(240, 196, 108, 0.6) 35%, rgba(125, 168, 245, 0.56) 70%, rgba(240, 196, 108, 0));
+  --holiday-nav-active-bg: rgba(240, 196, 108, 0.16);
+  --holiday-nav-active-ink: #eef3fc;
+  --holiday-popover-bg: rgba(18, 26, 44, 0.97);
+  --holiday-ok-text: #56c28e;
+  color-scheme: dark;
+}
+
+/* ========== 端午 · 青竹艾香 ========== */
+.yd-shell.yd-shell[data-skin="dragon_boat"][data-theme="light"],
+.yd-shell.yd-shell[data-skin="dragon_boat"][data-theme="light"] .yd-landing {
+  --bg: #edf5f0;
+  --bg-soft: #dfece4;
+  --text: #162820;
+  --muted: #4b685a;
+  --card: rgba(250, 254, 251, 0.86);
+  --card-hover: rgba(255, 255, 255, 0.96);
+  --border: rgba(45, 106, 79, 0.18);
+  --border-strong: rgba(45, 106, 79, 0.32);
+  --nav-bg: rgba(243, 250, 245, 0.86);
+  --nav-bg-scrolled: rgba(235, 245, 239, 0.95);
+  --nav-border: rgba(45, 106, 79, 0.24);
+  --accent: #246448;
+  --accent-2: #b58428;
+  --accent-3: #3e8968;
+  --holiday-bg-grad: linear-gradient(180deg, #f5fbf7 0%, #e8f3ec 54%, #d9eadf 100%);
+  --holiday-glow-a: #3b916b;
+  --holiday-glow-b: #c79a3a;
+  --holiday-glow-c: #52a47e;
+  --holiday-brand-bg: linear-gradient(135deg, #246448 0%, #b58428 100%);
+  --holiday-cta-bg: linear-gradient(135deg, #246448 0%, #194b35 100%);
+  --holiday-cta-ink: #ffffff;
+  --holiday-pill-grad: linear-gradient(180deg, #c79a3a 0%, #246448 100%);
+  --holiday-hero-grad: linear-gradient(110deg, #194b35 0%, #246448 54%, #b58428 100%);
+  --holiday-rim: linear-gradient(90deg, rgba(36, 100, 72, 0), rgba(181, 132, 40, 0.5) 35%, rgba(36, 100, 72, 0.55) 70%, rgba(36, 100, 72, 0));
+  --holiday-nav-active-bg: rgba(36, 100, 72, 0.12);
+  --holiday-nav-active-ink: #194b35;
+  --holiday-popover-bg: rgba(244, 251, 246, 0.97);
+  --holiday-ok-text: #1c7c54;
+  color-scheme: light;
+}
+.yd-shell.yd-shell[data-skin="dragon_boat"][data-theme="dark"],
+.yd-shell.yd-shell[data-skin="dragon_boat"][data-theme="dark"] .yd-landing {
+  --bg: #101b17;
+  --bg-soft: #162620;
+  --text: #eaf6f0;
+  --muted: #98b8aa;
+  --card: rgba(22, 38, 32, 0.8);
+  --card-hover: rgba(30, 50, 42, 0.92);
+  --border: rgba(110, 200, 158, 0.18);
+  --border-strong: rgba(110, 200, 158, 0.32);
+  --nav-bg: rgba(16, 28, 24, 0.82);
+  --nav-bg-scrolled: rgba(12, 22, 19, 0.95);
+  --nav-border: rgba(110, 200, 158, 0.24);
+  --accent: #6ec89e;
+  --accent-2: #e5c36c;
+  --accent-3: #95e0bd;
+  --holiday-bg-grad: linear-gradient(180deg, #14221d 0%, #101b17 55%, #0b1411 100%);
+  --holiday-glow-a: #3b916b;
+  --holiday-glow-b: #e5c36c;
+  --holiday-glow-c: #52a47e;
+  --holiday-brand-bg: linear-gradient(135deg, #2b7a57 0%, #c9a145 100%);
+  --holiday-cta-bg: linear-gradient(135deg, #6ec89e 0%, #48a87c 100%);
+  --holiday-cta-ink: #0c1813;
+  --holiday-pill-grad: linear-gradient(180deg, #e5c36c 0%, #6ec89e 100%);
+  --holiday-hero-grad: linear-gradient(110deg, #b5f0d2 0%, #6ec89e 50%, #e5c36c 100%);
+  --holiday-rim: linear-gradient(90deg, rgba(110, 200, 158, 0), rgba(110, 200, 158, 0.58) 35%, rgba(229, 195, 108, 0.52) 70%, rgba(110, 200, 158, 0));
+  --holiday-nav-active-bg: rgba(110, 200, 158, 0.16);
+  --holiday-nav-active-ink: #eaf6f0;
+  --holiday-popover-bg: rgba(17, 30, 25, 0.97);
+  --holiday-ok-text: #6ec89e;
+  color-scheme: dark;
+}
+
+/* ========== 中秋 · 月白桂金 ========== */
+.yd-shell.yd-shell[data-skin="mid_autumn"][data-theme="light"],
+.yd-shell.yd-shell[data-skin="mid_autumn"][data-theme="light"] .yd-landing {
+  --bg: #f1f0ea;
+  --bg-soft: #e6e4da;
+  --text: #1f2536;
+  --muted: #5a6175;
+  --card: rgba(254, 252, 245, 0.86);
+  --card-hover: rgba(255, 255, 250, 0.97);
+  --border: rgba(58, 74, 120, 0.18);
+  --border-strong: rgba(58, 74, 120, 0.3);
+  --nav-bg: rgba(248, 246, 238, 0.86);
+  --nav-bg-scrolled: rgba(241, 239, 229, 0.95);
+  --nav-border: rgba(196, 140, 32, 0.24);
+  --accent: #32467a;
+  --accent-2: #c98b1e;
+  --accent-3: #6c7fb0;
+  --holiday-bg-grad: linear-gradient(180deg, #faf8f1 0%, #eeece2 54%, #e2e0d4 100%);
+  --holiday-glow-a: #d9a43d;
+  --holiday-glow-b: #4e639e;
+  --holiday-glow-c: #b98f32;
+  --holiday-brand-bg: linear-gradient(135deg, #32467a 0%, #c98b1e 100%);
+  --holiday-cta-bg: linear-gradient(135deg, #32467a 0%, #24335c 100%);
+  --holiday-cta-ink: #ffffff;
+  --holiday-pill-grad: linear-gradient(180deg, #c98b1e 0%, #32467a 100%);
+  --holiday-hero-grad: linear-gradient(110deg, #24335c 0%, #32467a 52%, #c98b1e 100%);
+  --holiday-rim: linear-gradient(90deg, rgba(50, 70, 122, 0), rgba(201, 139, 30, 0.6) 40%, rgba(50, 70, 122, 0.5) 72%, rgba(50, 70, 122, 0));
+  --holiday-nav-active-bg: rgba(50, 70, 122, 0.12);
+  --holiday-nav-active-ink: #24335c;
+  --holiday-popover-bg: rgba(250, 248, 240, 0.97);
+  --holiday-ok-text: #1c7c54;
+  color-scheme: light;
+}
+.yd-shell.yd-shell[data-skin="mid_autumn"][data-theme="dark"],
+.yd-shell.yd-shell[data-skin="mid_autumn"][data-theme="dark"] .yd-landing {
+  --bg: #131726;
+  --bg-soft: #1a2034;
+  --text: #f5f2e8;
+  --muted: #b0b4c7;
+  --card: rgba(26, 32, 52, 0.8);
+  --card-hover: rgba(34, 42, 66, 0.92);
+  --border: rgba(246, 216, 132, 0.18);
+  --border-strong: rgba(246, 216, 132, 0.32);
+  --nav-bg: rgba(20, 24, 40, 0.82);
+  --nav-bg-scrolled: rgba(15, 19, 32, 0.95);
+  --nav-border: rgba(246, 216, 132, 0.25);
+  --accent: #f6d884;
+  --accent-2: #8fa3dc;
+  --accent-3: #e5b954;
+  --holiday-bg-grad: linear-gradient(180deg, #171c30 0%, #131726 55%, #0d101c 100%);
+  --holiday-glow-a: #f6d884;
+  --holiday-glow-b: #5166a3;
+  --holiday-glow-c: #c9a145;
+  --holiday-brand-bg: linear-gradient(135deg, #3a4f87 0%, #d4a33b 100%);
+  --holiday-cta-bg: linear-gradient(135deg, #f6d884 0%, #dcb048 100%);
+  --holiday-cta-ink: #161b2c;
+  --holiday-pill-grad: linear-gradient(180deg, #f6d884 0%, #8fa3dc 100%);
+  --holiday-hero-grad: linear-gradient(110deg, #fef3c7 0%, #f6d884 52%, #a5b8ed 100%);
+  --holiday-rim: linear-gradient(90deg, rgba(246, 216, 132, 0), rgba(246, 216, 132, 0.62) 38%, rgba(143, 163, 220, 0.5) 72%, rgba(246, 216, 132, 0));
+  --holiday-nav-active-bg: rgba(246, 216, 132, 0.16);
+  --holiday-nav-active-ink: #f5f2e8;
+  --holiday-popover-bg: rgba(21, 26, 44, 0.97);
+  --holiday-ok-text: #5cc494;
+  color-scheme: dark;
+}
+
+/* ========== 国庆 · 华彩赤金 ========== */
+.yd-shell.yd-shell[data-skin="national_day"][data-theme="light"],
+.yd-shell.yd-shell[data-skin="national_day"][data-theme="light"] .yd-landing {
+  --bg: #f9f1e8;
+  --bg-soft: #f2e4d5;
+  --text: #2e1917;
+  --muted: #6e4e4a;
+  --card: rgba(255, 253, 249, 0.86);
+  --card-hover: rgba(255, 254, 251, 0.96);
+  --border: rgba(184, 60, 58, 0.18);
+  --border-strong: rgba(184, 60, 58, 0.32);
+  --nav-bg: rgba(255, 250, 244, 0.86);
+  --nav-bg-scrolled: rgba(252, 244, 234, 0.95);
+  --nav-border: rgba(201, 143, 29, 0.25);
+  --accent: #b83c3a;
+  --accent-2: #c98f1d;
+  --accent-3: #8c2624;
+  --holiday-bg-grad: linear-gradient(180deg, #fffaf2 0%, #f7ebdc 52%, #eedbc7 100%);
+  --holiday-glow-a: #cf4a46;
+  --holiday-glow-b: #d9a12b;
+  --holiday-glow-c: #b83c3a;
+  --holiday-brand-bg: linear-gradient(135deg, #b83c3a 0%, #d49b24 100%);
+  --holiday-cta-bg: linear-gradient(135deg, #b83c3a 0%, #8c2624 100%);
+  --holiday-cta-ink: #ffffff;
+  --holiday-pill-grad: linear-gradient(180deg, #d49b24 0%, #b83c3a 100%);
+  --holiday-hero-grad: linear-gradient(110deg, #8c2624 0%, #b83c3a 48%, #c98f1d 100%);
+  --holiday-rim: linear-gradient(90deg, rgba(184, 60, 58, 0), rgba(201, 143, 29, 0.62) 34%, rgba(184, 60, 58, 0.54) 68%, rgba(184, 60, 58, 0));
+  --holiday-nav-active-bg: rgba(184, 60, 58, 0.12);
+  --holiday-nav-active-ink: #8c2624;
+  --holiday-popover-bg: rgba(255, 250, 244, 0.97);
+  --holiday-ok-text: #1d6b47;
+  color-scheme: light;
+}
+.yd-shell.yd-shell[data-skin="national_day"][data-theme="dark"],
+.yd-shell.yd-shell[data-skin="national_day"][data-theme="dark"] .yd-landing {
+  --bg: #1e1312;
+  --bg-soft: #291a18;
+  --text: #faf0e8;
+  --muted: #cab0a6;
+  --card: rgba(42, 26, 24, 0.8);
+  --card-hover: rgba(56, 36, 33, 0.92);
+  --border: rgba(240, 193, 92, 0.18);
+  --border-strong: rgba(240, 193, 92, 0.32);
+  --nav-bg: rgba(34, 21, 20, 0.82);
+  --nav-bg-scrolled: rgba(26, 16, 15, 0.95);
+  --nav-border: rgba(240, 193, 92, 0.25);
+  --accent: #f0c15c;
+  --accent-2: #de5b52;
+  --accent-3: #f7d98c;
+  --holiday-bg-grad: linear-gradient(180deg, #251715 0%, #1e1312 54%, #150d0c 100%);
+  --holiday-glow-a: #de5b52;
+  --holiday-glow-b: #f0c15c;
+  --holiday-glow-c: #b83c3a;
+  --holiday-brand-bg: linear-gradient(135deg, #c9463e 0%, #e0ab3e 100%);
+  --holiday-cta-bg: linear-gradient(135deg, #f0c15c 0%, #d49d38 100%);
+  --holiday-cta-ink: #241513;
+  --holiday-pill-grad: linear-gradient(180deg, #f7d98c 0%, #de5b52 100%);
+  --holiday-hero-grad: linear-gradient(110deg, #fde8aa 0%, #f0c15c 50%, #eb7c6c 100%);
+  --holiday-rim: linear-gradient(90deg, rgba(240, 193, 92, 0), rgba(240, 193, 92, 0.64) 34%, rgba(222, 91, 82, 0.56) 68%, rgba(240, 193, 92, 0));
+  --holiday-nav-active-bg: rgba(240, 193, 92, 0.16);
+  --holiday-nav-active-ink: #faf0e8;
+  --holiday-popover-bg: rgba(34, 21, 20, 0.97);
+  --holiday-ok-text: #56c28e;
+  color-scheme: dark;
+}
+
+/* ========== 万圣节 · 南瓜暮紫 ========== */
+.yd-shell.yd-shell[data-skin="halloween"][data-theme="light"],
+.yd-shell.yd-shell[data-skin="halloween"][data-theme="light"] .yd-landing {
+  --bg: #f6efe9;
+  --bg-soft: #ebe1d9;
+  --text: #271b2e;
+  --muted: #65526b;
+  --card: rgba(255, 252, 249, 0.86);
+  --card-hover: rgba(255, 254, 252, 0.97);
+  --border: rgba(109, 76, 158, 0.18);
+  --border-strong: rgba(194, 89, 20, 0.3);
+  --nav-bg: rgba(252, 247, 242, 0.86);
+  --nav-bg-scrolled: rgba(246, 238, 231, 0.95);
+  --nav-border: rgba(194, 89, 20, 0.24);
+  --accent: #c25914;
+  --accent-2: #6d4c9e;
+  --accent-3: #8e3c0e;
+  --holiday-bg-grad: linear-gradient(180deg, #fcf7f2 0%, #f2e8df 52%, #e8dbd2 100%);
+  --holiday-glow-a: #e07628;
+  --holiday-glow-b: #7e5aad;
+  --holiday-glow-c: #c25914;
+  --holiday-brand-bg: linear-gradient(135deg, #c25914 0%, #6d4c9e 100%);
+  --holiday-cta-bg: linear-gradient(135deg, #c25914 0%, #99430b 100%);
+  --holiday-cta-ink: #ffffff;
+  --holiday-pill-grad: linear-gradient(180deg, #c25914 0%, #6d4c9e 100%);
+  --holiday-hero-grad: linear-gradient(110deg, #8e3c0e 0%, #c25914 48%, #6d4c9e 100%);
+  --holiday-rim: linear-gradient(90deg, rgba(194, 89, 20, 0), rgba(194, 89, 20, 0.56) 35%, rgba(109, 76, 158, 0.52) 70%, rgba(109, 76, 158, 0));
+  --holiday-nav-active-bg: rgba(194, 89, 20, 0.12);
+  --holiday-nav-active-ink: #8e3c0e;
+  --holiday-popover-bg: rgba(252, 247, 242, 0.97);
+  --holiday-ok-text: #1c7c54;
+  color-scheme: light;
+}
+.yd-shell.yd-shell[data-skin="halloween"][data-theme="dark"],
+.yd-shell.yd-shell[data-skin="halloween"][data-theme="dark"] .yd-landing {
+  --bg: #171220;
+  --bg-soft: #20192d;
+  --text: #f5eef9;
+  --muted: #b5a7c4;
+  --card: rgba(34, 26, 46, 0.8);
+  --card-hover: rgba(45, 35, 62, 0.92);
+  --border: rgba(245, 160, 68, 0.18);
+  --border-strong: rgba(183, 148, 244, 0.3);
+  --nav-bg: rgba(26, 20, 36, 0.82);
+  --nav-bg-scrolled: rgba(20, 15, 28, 0.95);
+  --nav-border: rgba(245, 160, 68, 0.24);
+  --accent: #f5a044;
+  --accent-2: #b794f4;
+  --accent-3: #fbcf7a;
+  --holiday-bg-grad: linear-gradient(180deg, #1d1629 0%, #171220 55%, #110c18 100%);
+  --holiday-glow-a: #f5a044;
+  --holiday-glow-b: #8f6ad6;
+  --holiday-glow-c: #d97724;
+  --holiday-brand-bg: linear-gradient(135deg, #d96f1e 0%, #7d59bf 100%);
+  --holiday-cta-bg: linear-gradient(135deg, #f5a044 0%, #d97b24 100%);
+  --holiday-cta-ink: #1e1326;
+  --holiday-pill-grad: linear-gradient(180deg, #f5a044 0%, #b794f4 100%);
+  --holiday-hero-grad: linear-gradient(110deg, #fde2a8 0%, #f5a044 48%, #b794f4 100%);
+  --holiday-rim: linear-gradient(90deg, rgba(245, 160, 68, 0), rgba(245, 160, 68, 0.6) 35%, rgba(183, 148, 244, 0.56) 70%, rgba(183, 148, 244, 0));
+  --holiday-nav-active-bg: rgba(245, 160, 68, 0.16);
+  --holiday-nav-active-ink: #f5eef9;
+  --holiday-popover-bg: rgba(27, 20, 38, 0.97);
+  --holiday-ok-text: #56c28e;
+  color-scheme: dark;
+}
+
+/* ========== 导航栏通用节日角标样式（所有非圣诞节日） ========== */
+.yd-holiday-badge {
+  position: absolute;
+  top: -11px;
+  left: -7px;
+  width: 22px;
+  height: 20px;
+  transform: rotate(-12deg);
+  pointer-events: none;
+  user-select: none;
+  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.24));
+  z-index: 2;
+}

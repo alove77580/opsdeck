@@ -16,8 +16,10 @@ import DesktopUpdateNotesModal from './DesktopUpdateNotesModal.vue'
 import SeasonalBackdrop from './SeasonalBackdrop.vue'
 import SeasonalOrnament from './SeasonalOrnament.vue'
 import SeasonalSnowOverlay from './SeasonalSnowOverlay.vue'
+import SeasonalEffectsOverlay from './SeasonalEffectsOverlay.vue'
 import SeasonalPrompt from './SeasonalPrompt.vue'
 import { applySeasonalDom, readSeasonalPreviewOverride, resolveSeasonalState } from './seasonalTheme'
+import { getHolidayById, isValidHolidayId } from './holidayRegistry'
 import { buildUpdateModalData, type DesktopUpdateModalData } from './desktopReleases'
 import { desktopConfirm } from './desktopDialogs'
 import { defaultDesktopPreferences, desktopAction, desktopRequest as desktop, officialDesktopAuth, openExternalUrl, type OfficialDesktopSession } from './desktopClient'
@@ -246,6 +248,19 @@ const seasonalState = computed(() =>
     preview: seasonalPreview,
   })
 )
+const activeBackdropHolidayId = computed(() =>
+  seasonalState.value.skinId !== 'default'
+    ? seasonalState.value.skinId
+    : (seasonalState.value.holidayId || 'christmas')
+)
+const activeDecorHolidayId = computed(() =>
+  seasonalState.value.decorId !== 'none'
+    ? seasonalState.value.decorId
+    : (seasonalState.value.holidayId || 'christmas')
+)
+const activeDecorBadgeSrc = computed(() =>
+  getHolidayById(activeDecorHolidayId.value)?.assets.badge || '/seasonal/santa-hat.svg'
+)
 let focusBefore: HTMLElement | null = null, retryTimer: ReturnType<typeof setTimeout> | undefined, idleTimer: ReturnType<typeof setTimeout> | undefined
 let noticeTimer: ReturnType<typeof setInterval> | undefined, updateTimer: ReturnType<typeof setInterval> | undefined
 let disposed = false, polling = false, nativeSuspended = false, account = '', seen = new Set<string>()
@@ -261,8 +276,8 @@ watch(() => preferences.updateChannel, () => {
 }, { flush: 'sync' })
 let disposeSpotlight: (() => void) | undefined
 function persistAppearanceLocal() {
-  const skin = seasonalState.value.fullThemeActive ? 'christmas' : 'default'
-  const decor = seasonalState.value.decorActive ? 'christmas' : 'none'
+  const skin = seasonalState.value.skinId
+  const decor = seasonalState.value.decorId
   try {
     localStorage.setItem('opsdeck-rust-appearance', JSON.stringify({
       theme: config.theme,
@@ -270,6 +285,8 @@ function persistAppearanceLocal() {
       skin,
       decor,
       seasonalMode: preferences.seasonalMode,
+      seasonalThemeId: preferences.seasonalThemeId,
+      seasonalPromptEnabled: preferences.seasonalPromptEnabled,
       seasonalDecorations: preferences.seasonalDecorations,
       seasonalFullTheme: preferences.seasonalFullTheme,
       seasonalSnowfall: preferences.seasonalSnowfall,
@@ -295,8 +312,9 @@ watch(
     config.glass,
     preferences.desktopPet,
     preferences.auroraGlow,
-    seasonalState.value.fullThemeActive,
-    seasonalState.value.decorActive,
+    seasonalState.value.skinId,
+    seasonalState.value.decorId,
+    seasonalState.value.fxPreset,
     seasonalState.value.snowActive,
   ],
   appearance,
@@ -305,12 +323,17 @@ watch(
 async function applySeasonalAction(kind: 'full' | 'decor' | 'dismiss', event?: MouseEvent) {
   promptHiddenInSession.value = true
   const seasonKey = seasonalState.value.seasonKey
+  const holidayId = seasonalState.value.holidayId || 'christmas'
+  const holidayName = seasonalState.value.holiday?.name || '节日'
+  const holidayShort = seasonalState.value.holiday?.shortName || '节日'
+  const endsAtLabel = seasonalState.value.endsAtLabel
   const mutate = () => {
     preferences.seasonalLastVersion = appVersion.value || ''
     if (kind === 'dismiss') {
       preferences.seasonalDismissedSeason = seasonKey
     } else {
-      preferences.seasonalMode = seasonalState.value.inWindow ? 'auto' : 'christmas'
+      preferences.seasonalMode = seasonalState.value.inWindow ? 'auto' : 'manual'
+      preferences.seasonalThemeId = holidayId
       preferences.seasonalAcceptedSeason = seasonKey
       preferences.seasonalDismissedSeason = ''
       preferences.seasonalDecorations = true
@@ -326,22 +349,32 @@ async function applySeasonalAction(kind: 'full' | 'decor' | 'dismiss', event?: M
       await desktop('preferences', {
         theme: config.theme,
         glass: config.glass,
-        skin: seasonalState.value.fullThemeActive ? 'christmas' : 'default',
-        decor: seasonalState.value.decorActive ? 'christmas' : 'none',
+        skin: seasonalState.value.skinId,
+        decor: seasonalState.value.decorId,
         desktop: { ...preferences },
       })
     } catch { /* 本地状态已立即生效，静默忽略后台同步失败 */ }
   } else if (!seasonalPreview) {
     persistAppearanceLocal()
   }
-  if (kind === 'full') notify.aurora('已换上圣诞暖冬皮肤', { eyebrow: '节日装扮', body: '25 日过后将自动恢复原皮肤，随时可在「设置 › 外观」调整或开启飘雪。', duration: 6000 })
-  else if (kind === 'decor') notify.success('已开启圣诞节日装扮')
+  if (kind === 'full') {
+    const endDesc = endsAtLabel ? `${endsAtLabel} 过后将自动恢复默认外观，` : ''
+    notify.aurora(`已换上${holidayShort}主题`, {
+      eyebrow: '节日主题',
+      body: `${endDesc}随时可在「设置 › 外观 › 节日主题」切换或关闭特效。`,
+      duration: 6000,
+    })
+  } else if (kind === 'decor') {
+    notify.success(`已开启${holidayName}装扮`)
+  }
 }
 function checkSeasonalRollover() {
   const prevActive = seasonalState.value.active
+  const prevHolidayName = seasonalState.value.holiday?.name || '节日'
+  const prevSeasonKey = seasonalState.value.seasonKey
   seasonalNow.value = new Date()
-  if (prevActive && !seasonalState.value.active && seasonalState.value.expiredAuto && notifiedExpiredSeason !== seasonalState.value.seasonKey) {
-    notifiedExpiredSeason = seasonalState.value.seasonKey
+  if (prevActive && !seasonalState.value.active && seasonalState.value.expiredAuto && notifiedExpiredSeason !== prevSeasonKey) {
+    notifiedExpiredSeason = prevSeasonKey
     appearance()
     if (native.value) {
       void desktop('preferences', {
@@ -352,7 +385,11 @@ function checkSeasonalRollover() {
         desktop: { ...preferences },
       }).catch(() => {})
     }
-    notify.aurora('圣诞节已过，已自动恢复原外观', { eyebrow: '节日装扮', body: '如需重新体验圣诞暖冬皮肤，可在「设置 › 外观」随时开启。', duration: 7000 })
+    notify.aurora(`${prevHolidayName}已过，已自动恢复原外观`, {
+      eyebrow: '节日主题',
+      body: '如需继续体验该主题或其他节日皮肤，可在「设置 › 外观 › 节日主题」随时开启。',
+      duration: 7000,
+    })
   }
 }
 let themeToggleSeq = 0
@@ -372,8 +409,8 @@ async function toggleTheme(event?: MouseEvent) {
       await desktop('preferences', {
         theme: next,
         glass: config.glass,
-        skin: seasonalState.value.fullThemeActive ? 'christmas' : 'default',
-        decor: seasonalState.value.decorActive ? 'christmas' : 'none',
+        skin: seasonalState.value.skinId,
+        decor: seasonalState.value.decorId,
         desktop: { ...preferences },
       })
     } catch { /* 外观已即时生效，静默忽略后台同步失败。 */ }
@@ -506,8 +543,8 @@ async function saveSettings() {
       await desktop('preferences', {
         theme: config.theme,
         glass: config.glass,
-        skin: seasonalState.value.fullThemeActive ? 'christmas' : 'default',
-        decor: seasonalState.value.decorActive ? 'christmas' : 'none',
+        skin: seasonalState.value.skinId,
+        decor: seasonalState.value.decorId,
         desktop: { ...preferences },
       })
     }
@@ -812,7 +849,14 @@ onMounted(async () => {
       const saved = JSON.parse(localStorage.getItem('opsdeck-rust-appearance') || '{}')
       if (['system', 'light', 'dark'].includes(saved.theme)) config.theme = saved.theme
       if (['full', 'reduced'].includes(saved.glass)) config.glass = saved.glass
-      if (['auto', 'christmas', 'off'].includes(saved.seasonalMode)) preferences.seasonalMode = saved.seasonalMode
+      if (['auto', 'manual', 'christmas', 'off'].includes(saved.seasonalMode)) {
+        preferences.seasonalMode = saved.seasonalMode === 'christmas' ? 'manual' : saved.seasonalMode
+        if (saved.seasonalMode === 'christmas' && !saved.seasonalThemeId) preferences.seasonalThemeId = 'christmas'
+      }
+      if (typeof saved.seasonalThemeId === 'string' && (!saved.seasonalThemeId || isValidHolidayId(saved.seasonalThemeId))) {
+        preferences.seasonalThemeId = saved.seasonalThemeId
+      }
+      if (typeof saved.seasonalPromptEnabled === 'boolean') preferences.seasonalPromptEnabled = saved.seasonalPromptEnabled
       if (typeof saved.seasonalDecorations === 'boolean') preferences.seasonalDecorations = saved.seasonalDecorations
       if (typeof saved.seasonalFullTheme === 'boolean') preferences.seasonalFullTheme = saved.seasonalFullTheme
       if (typeof saved.seasonalSnowfall === 'boolean') preferences.seasonalSnowfall = saved.seasonalSnowfall
@@ -852,18 +896,20 @@ onUnmounted(() => { stopAuthPoll(); disposed = true; disposeSpotlight?.(); clear
   <DesktopUpdater v-else-if="updaterMode" />
   <div v-else class="rust-desktop">
     <div class="liquid-landscape" aria-hidden="true"><div class="landscape-orb orb-one"></div><div class="landscape-orb orb-two"></div><div class="landscape-orb orb-three"></div><div class="landscape-ridge"></div></div>
-    <SeasonalBackdrop :active="seasonalState.fullThemeActive" :dark="resolvedTheme === 'dark'" />
-    <SeasonalOrnament :visible="seasonalState.decorActive" />
-    <SeasonalSnowOverlay :active="seasonalState.snowActive" :dark="resolvedTheme === 'dark'" />
+    <SeasonalBackdrop :active="seasonalState.fullThemeActive" :dark="resolvedTheme === 'dark'" :holiday-id="activeBackdropHolidayId" />
+    <SeasonalOrnament :visible="seasonalState.decorActive" :holiday-id="activeDecorHolidayId" />
+    <SeasonalSnowOverlay v-if="seasonalState.snowActive && seasonalState.fxPreset === 'snow'" :active="true" :dark="resolvedTheme === 'dark'" />
+    <SeasonalEffectsOverlay v-else-if="seasonalState.snowActive" :active="true" :dark="resolvedTheme === 'dark'" :preset="seasonalState.fxPreset" />
     <SeasonalPrompt
       :visible="ready && seasonalState.shouldPrompt && !promptHiddenInSession && !settings"
       :greeting="seasonalState.greeting"
       :subtitle="seasonalState.promptSubtitle"
+      :holiday-id="seasonalState.holidayId"
       @apply-full="e => applySeasonalAction('full', e)"
       @apply-decor="e => applySeasonalAction('decor', e)"
       @dismiss="() => applySeasonalAction('dismiss')"
     />
-    <header class="desktop-titlebar"><div class="desktop-title" @pointerdown="event => { if (event.button === 0 && native) void windowAction('drag') }" @dblclick="windowAction('maximize')"><span class="desktop-app-mark"><img v-if="seasonalState.decorActive" class="christmas-logo-hat" src="/seasonal/santa-hat.svg" alt="" draggable="false"><Icon name="compass" :size="19" /></span><strong>云舵</strong><button type="button" class="desktop-version-pill" title="查看版本更新内容" @pointerdown.stop @dblclick.stop @click.stop="openUpdateNotes({ mode: 'history' })">v{{ appVersion || '0.2.27' }}</button></div><div class="desktop-title-actions"><button v-if="connected && config.service_profile === 'official' && officialSession.authenticated" class="desktop-secondary" @click="showWorkspaces()">{{ activeWorkspace?.name || '切换工作空间' }} ▾</button><button v-if="mandatoryUpdate" type="button" class="desktop-update-pill" @click="performMandatoryUpdate()"><span class="update-pill-dot"></span><span>{{ mandatoryUpdate.ready && mandatoryUpdate.installMode !== 'manual' ? `已下载 v${mandatoryUpdate.version} · 重启并更新` : `新版本 v${mandatoryUpdate.version} · 立即更新` }}</span></button><SettingsSegmented v-if="native && setupCompleted" class="titlebar-profile-switch" :model-value="config.service_profile" :options="serviceProfileQuickOptions" :disabled="pending" size="sm" aria-label="快速切换服务模式" @change="(v: string) => switchServiceProfile(v === 'self_hosted' ? 'self_hosted' : 'official')" /><div v-if="native" ref="pluginDockRef" class="desktop-plugin-dock" aria-label="快捷插件"><button type="button" class="plugin-dock-launcher" :class="{ active: pluginLauncherOpen }" :aria-expanded="pluginLauncherOpen" title="已安装插件快捷入口" @click="togglePluginLauncher()"><Icon name="grid" :size="14" /><span>插件</span><em v-if="enabledQuickPlugins.length" class="plugin-dock-count">{{ enabledQuickPlugins.length }}</em><Icon name="chevron-down" :size="12" /></button><div v-if="pluginLauncherOpen" class="plugin-launcher-popover" role="menu" aria-label="已安装插件列表"><div class="plugin-launcher-head"><strong>已安装插件</strong><button type="button" class="plugin-launcher-link" @click="openPluginMarket()">管理 / 市场</button></div><div v-if="quickPlugins.length" class="plugin-launcher-list"><div v-for="item in quickPlugins" :key="item.id" class="plugin-launcher-row" :class="{ disabled: !item.enabled }"><button type="button" class="plugin-launcher-main" role="menuitem" :title="item.enabled ? `打开 ${item.name}` : `启用并打开 ${item.name}`" @click="launchQuickPlugin(item)"><span class="plugin-launcher-icon"><Icon :name="item.icon" :size="15" /></span><span class="plugin-launcher-meta"><strong>{{ item.name }}</strong><small>{{ !item.enabled ? '已停用 · 点击启用并打开' : item.running ? (item.background ? '后台常驻中' : '运行中') : `v${item.version || '—'}` }}</small></span><span v-if="item.updateAvailable" class="plugin-launcher-badge">可更新</span></button><button v-if="item.enabled && item.settingsWindow" type="button" class="plugin-launcher-setting" :title="`${item.name}设置`" :aria-label="`${item.name}设置`" @click.stop="launchQuickPlugin(item, item.settingsWindow)"><Icon name="settings" :size="14" /></button></div></div><div v-else class="plugin-launcher-empty"><p>尚未安装任何插件</p><button type="button" class="desktop-primary plugin-launcher-empty-btn" @click="openPluginMarket()">前往插件市场安装</button></div></div></div><span v-if="native" class="desktop-connection" :class="{ online: connected, local: connected && localAccelerate }" :title="connected ? (localAccelerate ? '当前已连接远程工作台并开启本机直连加速（协作与历史留在远程）' : '当前为远程团队工作台模式') : '正在连接服务'"><i></i>{{ connected ? connectionLabel : pending ? '正在检测连接…' : '等待连接' }}</span><button
+    <header class="desktop-titlebar"><div class="desktop-title" @pointerdown="event => { if (event.button === 0 && native) void windowAction('drag') }" @dblclick="windowAction('maximize')"><span class="desktop-app-mark"><img v-if="seasonalState.decorActive" class="christmas-logo-hat" :src="activeDecorBadgeSrc" alt="" draggable="false"><Icon name="compass" :size="19" /></span><strong>云舵</strong><button type="button" class="desktop-version-pill" title="查看版本更新内容" @pointerdown.stop @dblclick.stop @click.stop="openUpdateNotes({ mode: 'history' })">v{{ appVersion || '0.2.27' }}</button></div><div class="desktop-title-actions"><button v-if="connected && config.service_profile === 'official' && officialSession.authenticated" class="desktop-secondary" @click="showWorkspaces()">{{ activeWorkspace?.name || '切换工作空间' }} ▾</button><button v-if="mandatoryUpdate" type="button" class="desktop-update-pill" @click="performMandatoryUpdate()"><span class="update-pill-dot"></span><span>{{ mandatoryUpdate.ready && mandatoryUpdate.installMode !== 'manual' ? `已下载 v${mandatoryUpdate.version} · 重启并更新` : `新版本 v${mandatoryUpdate.version} · 立即更新` }}</span></button><SettingsSegmented v-if="native && setupCompleted" class="titlebar-profile-switch" :model-value="config.service_profile" :options="serviceProfileQuickOptions" :disabled="pending" size="sm" aria-label="快速切换服务模式" @change="(v: string) => switchServiceProfile(v === 'self_hosted' ? 'self_hosted' : 'official')" /><div v-if="native" ref="pluginDockRef" class="desktop-plugin-dock" aria-label="快捷插件"><button type="button" class="plugin-dock-launcher" :class="{ active: pluginLauncherOpen }" :aria-expanded="pluginLauncherOpen" title="已安装插件快捷入口" @click="togglePluginLauncher()"><Icon name="grid" :size="14" /><span>插件</span><em v-if="enabledQuickPlugins.length" class="plugin-dock-count">{{ enabledQuickPlugins.length }}</em><Icon name="chevron-down" :size="12" /></button><div v-if="pluginLauncherOpen" class="plugin-launcher-popover" role="menu" aria-label="已安装插件列表"><div class="plugin-launcher-head"><strong>已安装插件</strong><button type="button" class="plugin-launcher-link" @click="openPluginMarket()">管理 / 市场</button></div><div v-if="quickPlugins.length" class="plugin-launcher-list"><div v-for="item in quickPlugins" :key="item.id" class="plugin-launcher-row" :class="{ disabled: !item.enabled }"><button type="button" class="plugin-launcher-main" role="menuitem" :title="item.enabled ? `打开 ${item.name}` : `启用并打开 ${item.name}`" @click="launchQuickPlugin(item)"><span class="plugin-launcher-icon"><Icon :name="item.icon" :size="15" /></span><span class="plugin-launcher-meta"><strong>{{ item.name }}</strong><small>{{ !item.enabled ? '已停用 · 点击启用并打开' : item.running ? (item.background ? '后台常驻中' : '运行中') : `v${item.version || '—'}` }}</small></span><span v-if="item.updateAvailable" class="plugin-launcher-badge">可更新</span></button><button v-if="item.enabled && item.settingsWindow" type="button" class="plugin-launcher-setting" :title="`${item.name}设置`" :aria-label="`${item.name}设置`" @click.stop="launchQuickPlugin(item, item.settingsWindow)"><Icon name="settings" :size="14" /></button></div></div><div v-else class="plugin-launcher-empty"><p>尚未安装任何插件</p><button type="button" class="desktop-primary plugin-launcher-empty-btn" @click="openPluginMarket()">前往插件市场安装</button></div></div></div><span v-if="native" class="desktop-connection" :class="{ online: connected, local: connected && localAccelerate }" :title="connected ? (localAccelerate ? '当前已连接远程工作台并开启本机直连加速（协作与历史留在远程）' : '当前为远程团队工作台模式') : '正在连接服务'"><i></i>{{ connected ? connectionLabel : pending ? '正在检测连接…' : '等待连接' }}</span><button
   type="button"
   class="theme-pill-switch"
   :class="{ 'is-dark': resolvedTheme === 'dark' }"

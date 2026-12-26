@@ -98,25 +98,25 @@ const themes = [
   gap: 7px;
 }
 .ws-tp-light {
-  background: #f5f7fb;
+  background: var(--skin-tp-light-bg, #f5f7fb);
 }
 .ws-tp-dark {
-  background: #1d1f26;
+  background: var(--skin-tp-dark-bg, #1d1f26);
   clip-path: inset(0 0 0 50%);
 }
 .mode-dark .ws-tp-light {
-  background: #1d1f26;
+  background: var(--skin-tp-dark-bg, #1d1f26);
 }
 .ws-tp-bar {
   height: 16px;
   border-radius: 5px;
-  border: 1px solid rgba(15, 23, 42, 0.12);
-  background: #ffffff;
+  border: 1px solid var(--skin-tp-bar-light-border, rgba(15, 23, 42, 0.12));
+  background: var(--skin-tp-bar-light, #ffffff);
 }
 .ws-tp-dark .ws-tp-bar,
 .mode-dark .ws-tp-bar {
-  border-color: rgba(255, 255, 255, 0.12);
-  background: rgba(255, 255, 255, 0.08);
+  border-color: var(--skin-tp-bar-dark-border, rgba(255, 255, 255, 0.12));
+  background: var(--skin-tp-bar-dark, rgba(255, 255, 255, 0.08));
 }
 .ws-tp-row {
   display: flex;
@@ -127,24 +127,24 @@ const themes = [
   width: 8px;
   height: 8px;
   border-radius: 2px;
-  background: rgba(15, 23, 42, 0.16);
+  background: var(--skin-tp-dot-light, rgba(15, 23, 42, 0.16));
   flex-shrink: 0;
 }
 .ws-tp-row span {
   height: 5px;
   width: 68%;
   border-radius: 99px;
-  background: rgba(15, 23, 42, 0.12);
+  background: var(--skin-tp-line-light, rgba(15, 23, 42, 0.12));
 }
 .ws-tp-row.short span { width: 46%; }
 .ws-tp-row.mid span { width: 58%; }
 .ws-tp-dark .ws-tp-row i,
 .mode-dark .ws-tp-row i {
-  background: rgba(255, 255, 255, 0.24);
+  background: var(--skin-tp-dot-dark, rgba(255, 255, 255, 0.24));
 }
 .ws-tp-dark .ws-tp-row span,
 .mode-dark .ws-tp-row span {
-  background: rgba(255, 255, 255, 0.16);
+  background: var(--skin-tp-line-dark, rgba(255, 255, 255, 0.16));
 }
 .ws-theme-check {
   position: absolute;
@@ -154,7 +154,7 @@ const themes = [
   height: 19px;
   border-radius: 50%;
   background: var(--glass-accent);
-  color: #ffffff;
+  color: var(--accent-text, #ffffff);
   display: inline-flex;
   align-items: center;
   justify-content: center;

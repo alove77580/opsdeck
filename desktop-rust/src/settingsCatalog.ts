@@ -54,7 +54,7 @@ export interface SettingsSearchMatch {
 
 export const SETTINGS_TABS: SettingsTabMeta[] = [
   { id: 'general', label: '通用', icon: 'settings', keywords: ['常规', '启动', '快捷键', '托盘', 'general'] },
-  { id: 'appearance', label: '外观', icon: 'palette', keywords: ['主题', '深色', '浅色', '暗色', '流光', '玻璃', '圣诞', '节日', '暖冬', '飘雪', '小柚', 'appearance'] },
+  { id: 'appearance', label: '外观', icon: 'palette', keywords: ['主题', '深色', '浅色', '暗色', '流光', '玻璃', '节日', '春节', '元旦', '端午', '中秋', '国庆', '万圣', '圣诞', '暖冬', '飘雪', '小柚', 'appearance', 'holiday'] },
   { id: 'notifications', label: '通知', icon: 'bell', keywords: ['消息', '提醒', '声音', '免打扰', '托盘', 'notification'] },
   { id: 'connection', label: '连接', icon: 'globe', keywords: ['网络', '服务', '中继', '内网', '外网', '直连', 'connection'] },
   { id: 'performance', label: '性能', icon: 'activity', keywords: ['内存', '进程', 'CPU', '回收', '流畅', 'performance'] },
@@ -66,7 +66,7 @@ export const SETTINGS_TABS: SettingsTabMeta[] = [
 export const SETTINGS_SECTIONS: Record<string, SettingsSectionMeta> = {
   'general-window': { id: 'general-window', page: 'general', title: '启动与窗口', icon: 'sliders' },
   'appearance-theme': { id: 'appearance-theme', page: 'appearance', title: '主题与窗口质感', icon: 'palette' },
-  'appearance-seasonal': { id: 'appearance-seasonal', page: 'appearance', title: '圣诞暖冬皮肤', icon: 'sparkles' },
+  'appearance-seasonal': { id: 'appearance-seasonal', page: 'appearance', title: '节日主题', icon: 'sparkles' },
   'appearance-effects': { id: 'appearance-effects', page: 'appearance', title: '视觉与显示', icon: 'sparkles' },
   'notif-alerts': { id: 'notif-alerts', page: 'notifications', title: '消息提醒', icon: 'bell' },
   'notif-quiet': { id: 'notif-quiet', page: 'notifications', title: '免打扰时段', icon: 'moon' },
@@ -145,34 +145,50 @@ export const SETTINGS_CATALOG: SettingsCatalogItem[] = [
     id: 'seasonalMode',
     page: 'appearance',
     section: 'appearance-seasonal',
-    title: '圣诞皮肤模式',
-    description: '“自动限时”会在 12 月 1–25 日提示，25 日过后自动恢复原皮肤；之后可随时切回“手动开启”。',
-    keywords: ['圣诞', '节日', '皮肤', '暖冬', '装扮', 'christmas', 'seasonal', 'holiday'],
-    options: ['自动限时', '手动开启', '关闭']
+    title: '节日主题模式',
+    description: '“自动跟随”在每个节日前 3 天提示换肤，节后自动恢复；“手动指定”可随时常驻任意中国或国际节日主题。',
+    keywords: ['节日', '主题', '皮肤', '春节', '元旦', '端午', '中秋', '国庆', '万圣', '圣诞', '暖冬', '装扮', 'holiday', 'seasonal', 'festival', 'christmas'],
+    options: ['自动跟随', '手动指定', '关闭']
+  },
+  {
+    id: 'seasonalThemePicker',
+    page: 'appearance',
+    section: 'appearance-seasonal',
+    title: '节日主题库',
+    description: '分类浏览中国传统/法定节日与国际节日主题，点击卡片即时预览并锁定启用。',
+    keywords: ['春节', '新春', '元旦', '端午', '中秋', '国庆', '万圣', '圣诞', '皮肤库', '画廊', '默认外观', 'holiday', 'gallery']
+  },
+  {
+    id: 'seasonalPromptEnabled',
+    page: 'appearance',
+    section: 'appearance-seasonal',
+    title: '节日前 3 天自动提醒',
+    description: '在自动模式下，进入节日窗口前 3 天弹出轻提示条，可一键换肤、仅装扮或本季暂不。',
+    keywords: ['提醒', '提示', '弹窗', '自动提示', '前三天', 'prompt', 'reminder']
   },
   {
     id: 'seasonalDecorations',
     page: 'appearance',
     section: 'appearance-seasonal',
     title: '节日装扮',
-    description: '为左上角云舵图标戴上圣诞帽，并在右上角挂起阻尼轻摆挂饰与金绿/金红导航细条。',
-    keywords: ['圣诞帽', '挂饰', '装扮', '装饰', 'ornament', 'hat']
+    description: '为左上角云舵图标点缀对应节日角标，并在右上角挂起阻尼轻摆挂饰与导航渐变细条。',
+    keywords: ['圣诞帽', '灯笼', '挂饰', '装扮', '装饰', '角标', 'ornament', 'hat', 'badge']
   },
   {
     id: 'seasonalFullTheme',
     page: 'appearance',
     section: 'appearance-seasonal',
-    title: '完整暖冬主题',
-    description: '启用暖奶油松绿（浅色）/ 烘焙可可烛光金（深色）配色、四角羽化松枝插画与边缘静雪点。',
-    keywords: ['暖冬', '奶油', '松绿', '可可', '插画', '圣诞主题']
+    title: '完整主题配色',
+    description: '启用当前节日专属明暗双套配色方案与四角氛围插画或矢量纹样。',
+    keywords: ['暖冬', '红金', '奶油', '松绿', '可可', '配色', '插画', '节日主题']
   },
   {
     id: 'seasonalSnowfall',
     page: 'appearance',
     section: 'appearance-seasonal',
-    title: '动态飘雪效果',
-    description: '六角枝晶冰花、焦外雪团与阵风景深飘雪动画（默认开启），窗口隐藏或开启性能模式时自动暂停。',
-    keywords: ['飘雪', '下雪', '雪花', 'snow', 'snowfall']
+    title: '动态氛围特效',
+    description: '随节日自动切换飘雪、灯火金屑、星尘礼花、竹影、桂花、暖金光斑或南瓜萤火，性能模式下自动暂停。',
+    keywords: ['飘雪', '下雪', '雪花', '特效', '动画', '桂花', '灯火', '烟花', 'snow', 'effects']
   },
 
   // 通知

@@ -1,0 +1,282 @@
+[
+  {
+    "id": "spring_festival",
+    "name": "春节",
+    "shortName": "新春",
+    "themeLabel": "新春红金",
+    "category": "cn",
+    "calendar": "lunar",
+    "month": 1,
+    "day": 1,
+    "dateLabel": "农历正月初一",
+    "leadDays": 3,
+    "holdAfterDays": 6,
+    "priority": 100,
+    "fxPreset": "lantern",
+    "fxLabel": "灯火金屑",
+    "decorDesc": "为左上角云舵图标点缀祥云金徽，右上角悬挂红灯笼流苏挂饰与绯金细线。",
+    "themeDesc": "浅色采用宣纸暖白与朱砂红，深色采用曜石绛墨与赤金主色。",
+    "fxDesc": "缓升暖金灯火光斑与微红花瓣粒子，性能模式或减少动效时自动暂停。",
+    "assets": {
+      "badge": "/seasonal/badge-spring-festival.svg",
+      "ornament": "/seasonal/ornament-spring-festival.svg"
+    },
+    "greetings": {
+      "preview": "距春节还有 {days} 天 · 换上新春红金主题",
+      "eve": "除夕快乐 · 换上新春红金限定皮肤",
+      "active": "新春快乐 · 万象更新，平安顺遂",
+      "hold": "新春假期中 · 新春红金主题生效中"
+    },
+    "preview": {
+      "lightBg": "#fbf2e5",
+      "lightBar": "#fffaf3",
+      "lightAccent": "#b82e2b",
+      "lightSecondary": "#c48b20",
+      "darkBg": "#1b1212",
+      "darkBar": "#2a1b1b",
+      "darkAccent": "#f3b659",
+      "darkSecondary": "#d94a3f"
+    },
+    "enabledByDefault": true
+  },
+  {
+    "id": "new_year",
+    "name": "元旦",
+    "shortName": "元旦",
+    "themeLabel": "星芒元旦",
+    "category": "intl",
+    "calendar": "solar",
+    "month": 1,
+    "day": 1,
+    "dateLabel": "1 月 1 日",
+    "leadDays": 3,
+    "holdAfterDays": 1,
+    "priority": 90,
+    "fxPreset": "fireworks",
+    "fxLabel": "星尘礼花",
+    "decorDesc": "为左上角云舵图标佩戴星芒金徽，右上角悬挂金色流苏星坠挂饰。",
+    "themeDesc": "浅色采用冰晶雪白与晴空靛蓝，深色采用午夜星海与香槟星金。",
+    "fxDesc": "柔和星尘闪烁与克制礼花微粒，性能模式或减少动效时自动暂停。",
+    "assets": {
+      "badge": "/seasonal/badge-new-year.svg",
+      "ornament": "/seasonal/ornament-new-year.svg"
+    },
+    "greetings": {
+      "preview": "距元旦还有 {days} 天 · 换上星芒新年主题",
+      "eve": "跨年将至 · 换上星芒元旦限定皮肤",
+      "active": "元旦快乐 · 新的一年诸事顺意",
+      "hold": "新年伊始 · 星芒元旦主题生效中"
+    },
+    "preview": {
+      "lightBg": "#f2f6fc",
+      "lightBar": "#ffffff",
+      "lightAccent": "#2857a8",
+      "lightSecondary": "#b8892a",
+      "darkBg": "#0f1627",
+      "darkBar": "#18223a",
+      "darkAccent": "#f0c46c",
+      "darkSecondary": "#6ea8fe"
+    },
+    "enabledByDefault": true
+  },
+  {
+    "id": "dragon_boat",
+    "name": "端午节",
+    "shortName": "端阳",
+    "themeLabel": "艾青端阳",
+    "category": "cn",
+    "calendar": "lunar",
+    "month": 5,
+    "day": 5,
+    "dateLabel": "农历五月初五",
+    "leadDays": 3,
+    "holdAfterDays": 1,
+    "priority": 80,
+    "fxPreset": "bamboo",
+    "fxLabel": "竹影清风",
+    "decorDesc": "为左上角云舵图标点缀艾叶徽标，右上角悬挂端午香囊粽结挂饰。",
+    "themeDesc": "浅色采用竹宣素白与艾青竹绿，深色采用墨竹幽夜与温润青玉。",
+    "fxDesc": "斜风竹叶微影与露珠星光，性能模式或减少动效时自动暂停。",
+    "assets": {
+      "badge": "/seasonal/badge-dragon-boat.svg",
+      "ornament": "/seasonal/ornament-dragon-boat.svg"
+    },
+    "greetings": {
+      "preview": "距端午节还有 {days} 天 · 换上艾青端阳主题",
+      "eve": "端午临近 · 艾香迎夏，换上限定皮肤",
+      "active": "端午安康 · 艾青端阳主题已就绪",
+      "hold": "端午安康 · 艾青端阳主题生效中"
+    },
+    "preview": {
+      "lightBg": "#f1f6f0",
+      "lightBar": "#fbfff9",
+      "lightAccent": "#2d6a4f",
+      "lightSecondary": "#b67c22",
+      "darkBg": "#111b17",
+      "darkBar": "#192821",
+      "darkAccent": "#6ec49c",
+      "darkSecondary": "#e8b85c"
+    },
+    "enabledByDefault": true
+  },
+  {
+    "id": "mid_autumn",
+    "name": "中秋节",
+    "shortName": "中秋",
+    "themeLabel": "桂月清秋",
+    "category": "cn",
+    "calendar": "lunar",
+    "month": 8,
+    "day": 15,
+    "dateLabel": "农历八月十五",
+    "leadDays": 3,
+    "holdAfterDays": 1,
+    "priority": 95,
+    "fxPreset": "osmanthus",
+    "fxLabel": "飘落桂花",
+    "decorDesc": "为左上角云舵图标点缀弯月云徽，右上角悬挂玉兔圆月灯笼挂饰。",
+    "themeDesc": "浅色采用玉宣淡云与黛蓝桂金，深色采用沉香秋夜与月白暖金。",
+    "fxDesc": "轻盈飘落的淡金桂花瓣与月华微尘，性能模式或减少动效时自动暂停。",
+    "assets": {
+      "badge": "/seasonal/badge-mid-autumn.svg",
+      "ornament": "/seasonal/ornament-mid-autumn.svg"
+    },
+    "greetings": {
+      "preview": "距中秋节还有 {days} 天 · 换上桂月清秋主题",
+      "eve": "中秋将至 · 云月清朗，体验桂月限定皮肤",
+      "active": "中秋快乐 · 花好月圆，阖家安康",
+      "hold": "中秋佳节 · 桂月清秋主题生效中"
+    },
+    "preview": {
+      "lightBg": "#f4f5fb",
+      "lightBar": "#fcfdff",
+      "lightAccent": "#354b82",
+      "lightSecondary": "#c28421",
+      "darkBg": "#131624",
+      "darkBar": "#1c2238",
+      "darkAccent": "#f2d080",
+      "darkSecondary": "#8da8e8"
+    },
+    "enabledByDefault": true
+  },
+  {
+    "id": "national_day",
+    "name": "国庆节",
+    "shortName": "国庆",
+    "themeLabel": "盛世华诞",
+    "category": "cn",
+    "calendar": "solar",
+    "month": 10,
+    "day": 1,
+    "dateLabel": "10 月 1 日",
+    "leadDays": 3,
+    "holdAfterDays": 6,
+    "priority": 92,
+    "fxPreset": "gold_bokeh",
+    "fxLabel": "暖金光斑",
+    "decorDesc": "为左上角云舵图标点缀金星缎带徽，右上角悬挂红金中国结流苏挂饰。",
+    "themeDesc": "浅色采用米宣暖白与绯红礼章，深色采用深绛夜幕与礼金主色。",
+    "fxDesc": "克制缓慢浮散的暖金光斑，性能模式或减少动效时自动暂停。",
+    "assets": {
+      "badge": "/seasonal/badge-national-day.svg",
+      "ornament": "/seasonal/ornament-national-day.svg"
+    },
+    "greetings": {
+      "preview": "距国庆节还有 {days} 天 · 换上盛世华诞主题",
+      "eve": "国庆将至 · 换上绯红礼金限定皮肤",
+      "active": "国庆快乐 · 盛世华诞，山河锦绣",
+      "hold": "国庆假期中 · 盛世华诞主题生效中"
+    },
+    "preview": {
+      "lightBg": "#fbf4ec",
+      "lightBar": "#fffaf5",
+      "lightAccent": "#a9262a",
+      "lightSecondary": "#bf8b1e",
+      "darkBg": "#1c1314",
+      "darkBar": "#2b1c1e",
+      "darkAccent": "#f4c15d",
+      "darkSecondary": "#de5b52"
+    },
+    "enabledByDefault": true
+  },
+  {
+    "id": "halloween",
+    "name": "万圣节",
+    "shortName": "万圣",
+    "themeLabel": "南瓜幽光",
+    "category": "intl",
+    "calendar": "solar",
+    "month": 10,
+    "day": 31,
+    "dateLabel": "10 月 31 日",
+    "leadDays": 3,
+    "holdAfterDays": 1,
+    "priority": 75,
+    "fxPreset": "spooky",
+    "fxLabel": "南瓜萤火",
+    "decorDesc": "为左上角云舵图标佩戴俏皮小南瓜帽，右上角悬挂南瓜提灯剪影挂饰。",
+    "themeDesc": "浅色采用燕麦灰白与南瓜琥珀，深色采用午夜紫墨与暖橘灯火。",
+    "fxDesc": "缓缓飘浮的暖橘与幽紫萤火微光，性能模式或减少动效时自动暂停。",
+    "assets": {
+      "badge": "/seasonal/badge-halloween.svg",
+      "ornament": "/seasonal/ornament-halloween.svg"
+    },
+    "greetings": {
+      "preview": "距万圣节还有 {days} 天 · 换上南瓜幽光主题",
+      "eve": "万圣夜将至 · 点亮南瓜提灯限定皮肤",
+      "active": "万圣节快乐 · 南瓜幽光主题已就绪",
+      "hold": "万圣奇妙夜 · 南瓜幽光主题生效中"
+    },
+    "preview": {
+      "lightBg": "#f5f2f7",
+      "lightBar": "#fcfbfe",
+      "lightAccent": "#c25914",
+      "lightSecondary": "#5e3e8a",
+      "darkBg": "#17121f",
+      "darkBar": "#241b30",
+      "darkAccent": "#f59e42",
+      "darkSecondary": "#a78bfa"
+    },
+    "enabledByDefault": true
+  },
+  {
+    "id": "christmas",
+    "name": "圣诞节",
+    "shortName": "圣诞",
+    "themeLabel": "圣诞暖冬",
+    "category": "intl",
+    "calendar": "solar",
+    "month": 12,
+    "day": 25,
+    "dateLabel": "12 月 25 日",
+    "leadDays": 3,
+    "holdAfterDays": 1,
+    "priority": 88,
+    "fxPreset": "snow",
+    "fxLabel": "六角飘雪",
+    "decorDesc": "为左上角云舵图标戴上圣诞帽，右上角悬挂阻尼轻摆彩球挂饰与金绿/金红细线。",
+    "themeDesc": "浅色采用暖冬奶油与松绿主色，深色采用烘焙可可与烛光暖金，搭配四角松枝插画。",
+    "fxDesc": "六角枝晶冰花、焦外虚化雪团与阵风摇曳景深飘雪，性能模式或减少动效时自动暂停。",
+    "assets": {
+      "badge": "/seasonal/santa-hat.svg",
+      "ornament": "/seasonal/ornament-christmas.svg"
+    },
+    "greetings": {
+      "preview": "距圣诞节还有 {days} 天 · 换上暖冬限定皮肤",
+      "eve": "平安夜快乐 · 圣诞暖冬装扮已就绪",
+      "active": "圣诞快乐 · 体验暖冬限定皮肤",
+      "hold": "圣诞暖冬 · 限定装扮生效中"
+    },
+    "preview": {
+      "lightBg": "#f8ecd6",
+      "lightBar": "#fffdf9",
+      "lightAccent": "#265e42",
+      "lightSecondary": "#c88a22",
+      "darkBg": "#1d1512",
+      "darkBar": "#2a1e1a",
+      "darkAccent": "#f2af5c",
+      "darkSecondary": "#68ba8c"
+    },
+    "enabledByDefault": true
+  }
+]

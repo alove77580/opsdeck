@@ -42,6 +42,8 @@ pub struct Preferences {
     pub aurora_glow: bool,
     pub desktop_pet: bool,
     pub seasonal_mode: String,
+    pub seasonal_theme_id: String,
+    pub seasonal_prompt_enabled: bool,
     pub seasonal_decorations: bool,
     pub seasonal_full_theme: bool,
     pub seasonal_snowfall: bool,
@@ -79,6 +81,8 @@ impl Default for Preferences {
             aurora_glow: true,
             desktop_pet: true,
             seasonal_mode: "auto".into(),
+            seasonal_theme_id: String::new(),
+            seasonal_prompt_enabled: true,
             seasonal_decorations: true,
             seasonal_full_theme: true,
             seasonal_snowfall: true,
@@ -132,6 +136,7 @@ pub fn init(app: &tauri::AppHandle, base_data: PathBuf, data: PathBuf) {
     let prefs = fs::read(data.join("desktop-settings.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Preferences>(&bytes).ok())
+        .map(normalize_seasonal_prefs)
         .filter(|value| validate(value).is_ok())
         .unwrap_or_default();
     app.manage(DesktopState {
@@ -539,16 +544,42 @@ fn minute(value: &str) -> Option<u32> {
         None
     }
 }
+/// 校验节日主题 ID 是否属于受支持的多节日白名单（与 internal/app/holidays/registry.json 对齐）。
+pub fn is_valid_holiday_id(raw: &str) -> bool {
+    matches!(
+        raw,
+        "spring_festival"
+            | "new_year"
+            | "dragon_boat"
+            | "mid_autumn"
+            | "national_day"
+            | "halloween"
+            | "christmas"
+    )
+}
+
+/// 兼容旧版 `seasonalMode: "christmas"`，自动迁移为 `manual` + `christmas`。
+fn normalize_seasonal_prefs(mut prefs: Preferences) -> Preferences {
+    if prefs.seasonal_mode == "christmas" {
+        prefs.seasonal_mode = "manual".into();
+        if prefs.seasonal_theme_id.is_empty() {
+            prefs.seasonal_theme_id = "christmas".into();
+        }
+    }
+    prefs
+}
+
 fn validate(prefs: &Preferences) -> Result<(), String> {
     if !["stable", "beta"].contains(&prefs.update_channel.as_str()) {
         return Err("更新通道必须为稳定版或抢先版".into());
     }
-    if !["auto", "christmas", "off"].contains(&prefs.seasonal_mode.as_str())
-        || prefs.seasonal_accepted_season.len() > 48
-        || prefs.seasonal_dismissed_season.len() > 48
-        || prefs.seasonal_last_version.len() > 48
+    if !["auto", "manual", "off"].contains(&prefs.seasonal_mode.as_str())
+        || (!prefs.seasonal_theme_id.is_empty() && !is_valid_holiday_id(&prefs.seasonal_theme_id))
+        || prefs.seasonal_accepted_season.len() > 64
+        || prefs.seasonal_dismissed_season.len() > 64
+        || prefs.seasonal_last_version.len() > 64
     {
-        return Err("节日皮肤设置格式不正确".into());
+        return Err("节日主题设置格式不正确".into());
     }
     if !["tray", "quit"].contains(&prefs.close_action.as_str())
         || !prefs.zoom_factor.is_finite()
@@ -586,6 +617,7 @@ fn validate(prefs: &Preferences) -> Result<(), String> {
     Ok(())
 }
 pub fn save(app: &tauri::AppHandle, prefs: Preferences) -> Result<(), String> {
+    let prefs = normalize_seasonal_prefs(prefs);
     validate(&prefs)?;
     let old = preferences(app);
     if prefs.global_shortcut != old.global_shortcut && !prefs.global_shortcut.is_empty() {

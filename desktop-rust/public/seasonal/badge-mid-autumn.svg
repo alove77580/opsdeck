@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 56" fill="none" role="img" aria-label="中秋云月徽">
+  <defs>
+    <linearGradient id="ma-moon" x1="18" y1="8" x2="48" y2="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fff4c8"/>
+      <stop offset="55%" stop-color="#f2cd78"/>
+      <stop offset="100%" stop-color="#c68621"/>
+    </linearGradient>
+    <linearGradient id="ma-cloud" x1="10" y1="30" x2="52" y2="46" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#9cb5ed"/>
+      <stop offset="100%" stop-color="#354b82"/>
+    </linearGradient>
+  </defs>
+  <circle cx="34" cy="24" r="16" fill="url(#ma-moon)"/>
+  <circle cx="40" cy="20" r="12" fill="#1b233d" opacity="0.22"/>
+  <path d="M12 41c0-3.8 3.2-6.8 7.1-6.8 1.5 0 2.9.5 4.1 1.3a6 6 0 0 1 11.4 1.6c2.6.2 4.6 2 4.6 4.1 0 2.3-2 4.1-4.5 4.1H16.6c-2.5 0-4.6-1.9-4.6-4.3Z" fill="url(#ma-cloud)"/>
+  <circle cx="19" cy="14" r="2" fill="#fff3c4"/>
+  <circle cx="51" cy="31" r="1.7" fill="#f2d080"/>
+</svg>

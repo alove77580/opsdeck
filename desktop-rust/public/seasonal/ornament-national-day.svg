@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 88 176" fill="none" role="img" aria-label="国庆中国结挂饰">
+  <defs>
+    <linearGradient id="ond-red" x1="20" y1="48" x2="68" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#dd423f"/>
+      <stop offset="100%" stop-color="#8f1e22"/>
+    </linearGradient>
+    <linearGradient id="ond-gold" x1="20" y1="0" x2="68" y2="170" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffeca4"/>
+      <stop offset="100%" stop-color="#c4861c"/>
+    </linearGradient>
+  </defs>
+  <line x1="44" y1="0" x2="44" y2="44" stroke="url(#ond-gold)" stroke-width="2.8"/>
+  <circle cx="44" cy="48" r="5.5" fill="none" stroke="url(#ond-gold)" stroke-width="2.6"/>
+  <rect x="24" y="60" width="40" height="40" rx="6" transform="rotate(45 44 80)" fill="url(#ond-red)" stroke="url(#ond-gold)" stroke-width="2.4"/>
+  <rect x="33" y="69" width="22" height="22" rx="3" transform="rotate(45 44 80)" fill="none" stroke="url(#ond-gold)" stroke-width="1.8" opacity="0.82"/>
+  <path d="M44 71l2.6 5.6 6 .8-4.3 4.2 1 5.9-5.3-2.9-5.3 2.9 1-5.9-4.3-4.2 6-.8L44 71Z" fill="#ffeca4"/>
+  <circle cx="44" cy="112" r="4.5" fill="url(#ond-gold)"/>
+  <path d="M39 116v34M44 116v44M49 116v34" stroke="url(#ond-red)" stroke-width="3" stroke-linecap="round"/>
+</svg>

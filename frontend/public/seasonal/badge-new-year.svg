@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 56" fill="none" role="img" aria-label="元旦星芒徽">
+  <defs>
+    <linearGradient id="ny-gold" x1="14" y1="6" x2="50" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fff0b3"/>
+      <stop offset="55%" stop-color="#f0c46c"/>
+      <stop offset="100%" stop-color="#c98c24"/>
+    </linearGradient>
+    <linearGradient id="ny-blue" x1="10" y1="10" x2="54" y2="46" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5a94f6"/>
+      <stop offset="100%" stop-color="#22498c"/>
+    </linearGradient>
+  </defs>
+  <circle cx="32" cy="28" r="20" fill="url(#ny-blue)" opacity="0.95" stroke="url(#ny-gold)" stroke-width="2.2"/>
+  <path d="M32 10l4.3 13.7L50 28l-13.7 4.3L32 46l-4.3-13.7L14 28l13.7-4.3L32 10Z" fill="url(#ny-gold)"/>
+  <circle cx="47" cy="14" r="2.4" fill="#fff0b3"/>
+  <circle cx="17" cy="40" r="1.8" fill="#fff0b3" opacity="0.85"/>
+</svg>

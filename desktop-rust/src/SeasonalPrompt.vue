@@ -1,13 +1,15 @@
 <script setup lang="ts">
-// 作者：Lethe；创建日期：2026-12-24。
-// 节日装扮顶部轻提示条（参考 WinShun SeasonalPrompt.qml）：
-// 仅在 12 月 1–25 日未接受/未关闭（或活动期刚更新新版）时展示一次。
+// 作者：Lethe；创建日期：2026-12-24（2026-12-26 扩展为多节日顶部轻提示条）。
+// 节日前 3 天自动展示对应节日的换肤提醒，支持换上全套主题、仅节日装扮或本季暂不。
+import { computed } from 'vue'
 import Icon from './Icon.vue'
+import { getHolidayById } from './holidayRegistry'
 
-defineProps<{
+const props = defineProps<{
   visible: boolean
   greeting: string
   subtitle: string
+  holidayId?: string
 }>()
 
 const emit = defineEmits<{
@@ -15,6 +17,18 @@ const emit = defineEmits<{
   'apply-decor': [event: MouseEvent]
   dismiss: []
 }>()
+
+const holiday = computed(() => getHolidayById(props.holidayId || 'christmas'))
+const badgeSrc = computed(() => holiday.value?.assets.badge || '/seasonal/santa-hat.svg')
+const primaryLabel = computed(() => `换上${holiday.value?.shortName || '节日'}主题`)
+const accentStyle = computed(() => {
+  const h = holiday.value
+  if (!h) return {}
+  return {
+    '--sp-accent': h.preview.lightAccent,
+    '--sp-accent-dark': h.preview.darkAccent,
+  } as Record<string, string>
+})
 </script>
 
 <template>
@@ -22,12 +36,13 @@ const emit = defineEmits<{
     <aside
       v-if="visible"
       class="seasonal-prompt"
+      :style="accentStyle"
       role="status"
       aria-live="polite"
-      aria-label="圣诞节日装扮提示"
+      :aria-label="`${holiday?.name || '节日'}主题提示`"
     >
       <div class="sp-badge" aria-hidden="true">
-        <img src="/seasonal/santa-hat.svg" alt="">
+        <img :src="badgeSrc" alt="" draggable="false">
       </div>
       <div class="sp-copy">
         <strong>{{ greeting }}</strong>
@@ -35,7 +50,7 @@ const emit = defineEmits<{
       </div>
       <div class="sp-actions">
         <button type="button" class="sp-btn-primary" @click="emit('apply-full', $event)">
-          换上全套暖冬
+          {{ primaryLabel }}
         </button>
         <button type="button" class="sp-btn-secondary" @click="emit('apply-decor', $event)">
           仅节日装扮
@@ -62,21 +77,21 @@ const emit = defineEmits<{
   align-items: center;
   gap: 12px;
   width: max-content;
-  max-width: min(860px, calc(100vw - 32px));
+  max-width: min(880px, calc(100vw - 32px));
   padding: 10px 12px 10px 14px;
   border-radius: 14px;
-  border: 1px solid rgb(200 138 34 / .32);
-  background: linear-gradient(155deg, rgb(255 251 243 / .95), rgb(248 236 218 / .92));
-  color: #2a1c16;
-  box-shadow: 0 14px 36px rgb(68 34 14 / .16), inset 0 1px 0 rgb(255 255 255 / .86);
+  border: 1px solid color-mix(in srgb, var(--sp-accent, #265e42) 28%, transparent);
+  background: linear-gradient(155deg, rgb(255 253 249 / .96), rgb(246 242 236 / .94));
+  color: #201a16;
+  box-shadow: 0 14px 36px rgb(24 18 14 / .16), inset 0 1px 0 rgb(255 255 255 / .88);
   backdrop-filter: blur(14px) saturate(140%);
   -webkit-backdrop-filter: blur(14px) saturate(140%);
 }
 :global(:root[data-rust-theme=dark] .seasonal-prompt) {
-  border-color: rgb(242 175 92 / .34);
-  background: linear-gradient(155deg, rgb(42 30 25 / .96), rgb(29 21 18 / .94));
-  color: #fbf1e6;
-  box-shadow: 0 18px 46px rgb(0 0 0 / .48), inset 0 1px 0 rgb(255 222 176 / .12);
+  border-color: color-mix(in srgb, var(--sp-accent-dark, #f2af5c) 34%, transparent);
+  background: linear-gradient(155deg, rgb(32 28 28 / .96), rgb(22 19 20 / .95));
+  color: #f6f1eb;
+  box-shadow: 0 18px 46px rgb(0 0 0 / .48), inset 0 1px 0 rgb(255 255 255 / .08);
 }
 .sp-badge {
   width: 34px;
@@ -85,12 +100,12 @@ const emit = defineEmits<{
   flex-shrink: 0;
   display: grid;
   place-items: center;
-  background: rgb(182 43 38 / .10);
-  border: 1px solid rgb(182 43 38 / .18);
+  background: color-mix(in srgb, var(--sp-accent, #265e42) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--sp-accent, #265e42) 22%, transparent);
 }
 :global(:root[data-rust-theme=dark] .sp-badge) {
-  background: rgb(242 175 92 / .14);
-  border-color: rgb(242 175 92 / .26);
+  background: color-mix(in srgb, var(--sp-accent-dark, #f2af5c) 14%, transparent);
+  border-color: color-mix(in srgb, var(--sp-accent-dark, #f2af5c) 26%, transparent);
 }
 .sp-badge img {
   width: 26px;
@@ -130,55 +145,52 @@ const emit = defineEmits<{
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease, transform 120ms ease;
+  transition: background-color 140ms ease, border-color 140ms ease, opacity 120ms ease;
 }
 .sp-btn-primary {
   border: 1px solid transparent;
-  background: #265e42;
+  background: var(--sp-accent, #265e42);
   color: #ffffff;
 }
 .sp-btn-primary:hover {
-  background: #1d4a33;
+  opacity: 0.9;
 }
 :global(:root[data-rust-theme=dark] .sp-btn-primary) {
-  background: #f2af5c;
-  color: #22160f;
-}
-:global(:root[data-rust-theme=dark] .sp-btn-primary:hover) {
-  background: #f5c46b;
+  background: var(--sp-accent-dark, #f2af5c);
+  color: #1c1410;
 }
 .sp-btn-secondary {
-  border: 1px solid rgb(138 96 62 / .26);
-  background: rgb(255 253 249 / .78);
-  color: #3a261c;
+  border: 1px solid rgb(120 110 100 / .26);
+  background: rgb(255 255 255 / .72);
+  color: #2c2420;
 }
 .sp-btn-secondary:hover {
-  background: rgb(246 232 212 / .9);
+  background: rgb(242 238 232 / .9);
 }
 :global(:root[data-rust-theme=dark] .sp-btn-secondary) {
-  border-color: rgb(235 184 108 / .24);
-  background: rgb(255 226 196 / .08);
-  color: #f5e6d6;
+  border-color: rgb(255 255 255 / .18);
+  background: rgb(255 255 255 / .08);
+  color: #f3ece4;
 }
 :global(:root[data-rust-theme=dark] .sp-btn-secondary:hover) {
-  background: rgb(255 226 196 / .14);
+  background: rgb(255 255 255 / .14);
 }
 .sp-btn-ghost {
   border: 0;
   background: transparent;
-  color: #694f41;
+  color: #635850;
   padding: 0 7px;
 }
 .sp-btn-ghost:hover {
-  background: rgb(138 96 62 / .10);
-  color: #2a1c16;
+  background: rgb(120 110 100 / .1);
+  color: #201a16;
 }
 :global(:root[data-rust-theme=dark] .sp-btn-ghost) {
-  color: #cbb5a3;
+  color: #c2b8b0;
 }
 :global(:root[data-rust-theme=dark] .sp-btn-ghost:hover) {
-  background: rgb(255 226 196 / .08);
-  color: #fbf1e6;
+  background: rgb(255 255 255 / .08);
+  color: #ffffff;
 }
 .sp-close {
   width: 24px;
@@ -192,10 +204,11 @@ const emit = defineEmits<{
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  cursor: pointer;
 }
 .sp-close:hover {
   opacity: 1;
-  background: rgb(138 96 62 / .12);
+  background: rgb(120 110 100 / .12);
 }
 .sp-slide-enter-active,
 .sp-slide-leave-active {
@@ -206,7 +219,7 @@ const emit = defineEmits<{
   opacity: 0;
   transform: translate(-50%, -12px);
 }
-@media (max-width: 760px) {
+@media (max-width: 780px) {
   .seasonal-prompt {
     flex-wrap: wrap;
     padding-right: 34px;

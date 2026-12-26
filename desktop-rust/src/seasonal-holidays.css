@@ -1,0 +1,626 @@
+/* 作者：Lethe；创建日期：2026-12-26。
+   云舵桌面端多节日主题样式表：
+   - 保留 seasonal-christmas.css 完整承担圣诞暖冬主题，本文件负责其余 6 个节日与通用主题预览变量；
+   - 严格限定在 data-rust-skin="<id>" 与 data-rust-decor="<id>" 下，零泄露到默认皮肤；
+   - 运维语义色（成功/警告/错误/生产）与普通主按钮清晰区分。 */
+
+/* ========== 圣诞主题预览卡片变量补齐 ========== */
+:root[data-rust-skin=christmas] {
+  --skin-tp-light-bg: linear-gradient(180deg, #fff8ea 0%, #f1dec4 100%);
+  --skin-tp-dark-bg: linear-gradient(180deg, #241915 0%, #160f0d 100%);
+  --skin-tp-bar-light: #fffdf9;
+  --skin-tp-bar-light-border: rgba(168, 122, 82, 0.22);
+  --skin-tp-bar-dark: rgba(242, 175, 92, 0.14);
+  --skin-tp-bar-dark-border: rgba(235, 184, 108, 0.22);
+  --skin-tp-dot-light: rgba(38, 94, 66, 0.44);
+  --skin-tp-dot-dark: rgba(242, 175, 92, 0.48);
+  --skin-tp-line-light: rgba(138, 96, 62, 0.18);
+  --skin-tp-line-dark: rgba(255, 226, 196, 0.18);
+}
+
+/* ========== 春节 · 新春红金（宣纸暖白+朱砂红 / 曜石绛墨+赤金） ========== */
+:root[data-rust-skin=spring_festival] {
+  color-scheme: light;
+  --holiday-glow-a: #e04b3e;
+  --holiday-glow-b: #d99a26;
+  --holiday-pill-grad: linear-gradient(180deg, #d99a26 0%, #b82e2b 100%);
+  --glass-ink: #2c1716;
+  --glass-muted: #6f4c49;
+  --glass-rim: rgb(255 249 242 / .9);
+  --glass-line: rgb(184 98 76 / .20);
+  --glass-line-strong: rgb(164 68 58 / .32);
+  --glass-fill: linear-gradient(155deg, rgb(255 252 248 / .88) 0%, rgb(252 241 230 / .78) 100%);
+  --glass-card: linear-gradient(155deg, rgb(255 252 248 / .90) 0%, rgb(250 238 226 / .80) 100%);
+  --glass-strong: linear-gradient(155deg, rgb(255 253 250 / .96) 0%, rgb(250 237 224 / .92) 100%);
+  --desktop-popover: linear-gradient(155deg, rgb(255 253 250 / .97) 0%, rgb(249 235 222 / .95) 100%);
+  --glass-solid: #fbf0e3;
+  --glass-accent: #b82e2b;
+  --glass-accent-hover: #962220;
+  --glass-accent-soft: rgb(184 46 43 / .11);
+  --glass-accent-ring: rgb(184 46 43 / .28);
+  --accent: var(--glass-accent);
+  --accent-hover: var(--glass-accent-hover);
+  --accent-soft: var(--glass-accent-soft);
+  --accent-text: #ffffff;
+  --btn-primary-bg: #b82e2b;
+  --btn-primary-hover: #962220;
+  --btn-primary-text: #ffffff;
+  --btn-primary-border: rgb(245 206 122 / .36);
+  --btn-soft-primary-bg: rgb(184 46 43 / .11);
+  --btn-soft-primary-border: rgb(184 46 43 / .30);
+  --btn-soft-primary-text: #962220;
+  --surface: rgb(255 252 248 / .88);
+  --surface-2: rgb(244 226 212 / .64);
+  --surface-3: rgb(164 68 58 / .11);
+  --border: rgb(184 98 76 / .20);
+  --border-strong: rgb(164 68 58 / .32);
+  --text-1: var(--glass-ink);
+  --text-2: #4e2f2c;
+  --text-3: var(--glass-muted);
+  --text-4: #99746f;
+  /* 报错采用高对比深玫紫，避免与节日朱砂主色混淆 */
+  --err: #9d174d;
+  --err-bg: rgb(157 23 77 / .12);
+  --ok: #1d6b47;
+  --ok-bg: rgb(29 107 71 / .13);
+  --warn: #a16207;
+  --warn-bg: rgb(217 154 38 / .15);
+  --prod: #c2410c;
+  --prod-bg: rgb(234 88 12 / .12);
+  --skin-tp-light-bg: linear-gradient(180deg, #fffaf2 0%, #f5e2cf 100%);
+  --skin-tp-dark-bg: linear-gradient(180deg, #241616 0%, #160d0e 100%);
+  --skin-tp-bar-light: #fffdf9;
+  --skin-tp-bar-dark: rgba(243, 182, 89, 0.14);
+  --skin-tp-dot-light: rgba(184, 46, 43, 0.52);
+  --skin-tp-dot-dark: rgba(243, 182, 89, 0.56);
+  --holiday-bg-grad: linear-gradient(180deg, #fff9f0 0%, #f9ebd8 52%, #f1d9c1 100%);
+  --holiday-titlebar-bg: linear-gradient(180deg, rgb(255 250 242 / .92), rgb(249 233 215 / .86));
+  background: #fbf0e3;
+}
+:root[data-rust-skin=spring_festival][data-rust-theme=dark] {
+  color-scheme: dark;
+  --glass-ink: #fbf1e6;
+  --glass-muted: #cfb2a8;
+  --glass-rim: rgb(243 182 89 / .16);
+  --glass-line: rgb(243 182 89 / .14);
+  --glass-line-strong: rgb(243 182 89 / .26);
+  --glass-fill: linear-gradient(160deg, rgb(39 26 26 / .93) 0%, rgb(25 16 17 / .92) 100%);
+  --glass-card: linear-gradient(160deg, rgb(38 25 25 / .94) 0%, rgb(26 17 18 / .93) 100%);
+  --glass-strong: linear-gradient(160deg, rgb(48 31 30 / .96) 0%, rgb(31 20 21 / .94) 100%);
+  --desktop-popover: linear-gradient(160deg, rgb(44 28 28 / .97) 0%, rgb(28 18 19 / .96) 100%);
+  --glass-solid: #1b1212;
+  --glass-accent: #f3b659;
+  --glass-accent-hover: #f7c979;
+  --glass-accent-soft: rgb(243 182 89 / .16);
+  --glass-accent-ring: rgb(243 182 89 / .34);
+  --accent-text: #22130e;
+  --btn-primary-bg: #eab152;
+  --btn-primary-hover: #f5c36c;
+  --btn-primary-text: #22130e;
+  --btn-primary-border: rgb(255 234 188 / .24);
+  --btn-soft-primary-bg: rgb(243 182 89 / .14);
+  --btn-soft-primary-border: rgb(243 182 89 / .34);
+  --btn-soft-primary-text: #f7c979;
+  --surface: rgb(34 22 23 / .92);
+  --surface-2: rgb(255 224 198 / .06);
+  --surface-3: rgb(255 224 198 / .12);
+  --border: rgb(243 182 89 / .14);
+  --border-strong: rgb(243 182 89 / .26);
+  --text-2: #e7d0c4;
+  --text-4: #9e7f76;
+  --err: #f9a8d4;
+  --err-bg: rgb(219 39 119 / .2);
+  --holiday-bg-grad: linear-gradient(180deg, #241616 0%, #1b1212 52%, #130b0c 100%);
+  --holiday-titlebar-bg: linear-gradient(180deg, rgb(36 22 22 / .94), rgb(26 16 17 / .91));
+  background: #1b1212;
+}
+
+/* ========== 元旦 · 星芒元旦（冰晶雪白+晴空靛蓝 / 午夜星海+香槟金） ========== */
+:root[data-rust-skin=new_year] {
+  color-scheme: light;
+  --holiday-glow-a: #3b74d6;
+  --holiday-glow-b: #d4a33b;
+  --holiday-pill-grad: linear-gradient(180deg, #d4a33b 0%, #2857a8 100%);
+  --glass-ink: #132038;
+  --glass-muted: #526480;
+  --glass-line: rgb(40 87 168 / .16);
+  --glass-line-strong: rgb(40 87 168 / .28);
+  --glass-fill: linear-gradient(155deg, rgb(255 255 255 / .90) 0%, rgb(236 243 252 / .80) 100%);
+  --glass-card: linear-gradient(155deg, rgb(255 255 255 / .92) 0%, rgb(238 244 252 / .82) 100%);
+  --glass-strong: linear-gradient(155deg, rgb(255 255 255 / .96) 0%, rgb(234 241 251 / .92) 100%);
+  --desktop-popover: linear-gradient(155deg, rgb(255 255 255 / .97) 0%, rgb(234 242 252 / .95) 100%);
+  --glass-solid: #eef4fc;
+  --glass-accent: #2857a8;
+  --glass-accent-hover: #1e4488;
+  --glass-accent-soft: rgb(40 87 168 / .11);
+  --glass-accent-ring: rgb(40 87 168 / .26);
+  --accent: var(--glass-accent);
+  --accent-hover: var(--glass-accent-hover);
+  --accent-soft: var(--glass-accent-soft);
+  --accent-text: #ffffff;
+  --btn-primary-bg: #2857a8;
+  --btn-primary-hover: #1e4488;
+  --btn-primary-text: #ffffff;
+  --btn-primary-border: rgb(255 255 255 / .16);
+  --btn-soft-primary-bg: rgb(40 87 168 / .11);
+  --btn-soft-primary-border: rgb(40 87 168 / .28);
+  --btn-soft-primary-text: #1e4488;
+  --surface: rgb(255 255 255 / .88);
+  --surface-2: rgb(225 235 248 / .62);
+  --surface-3: rgb(40 87 168 / .10);
+  --border: rgb(40 87 168 / .16);
+  --border-strong: rgb(40 87 168 / .28);
+  --text-1: var(--glass-ink);
+  --text-2: #2b3e5c;
+  --text-3: var(--glass-muted);
+  --skin-tp-light-bg: linear-gradient(180deg, #f8fbff 0%, #e1eaf6 100%);
+  --skin-tp-dark-bg: linear-gradient(180deg, #121c33 0%, #0b111f 100%);
+  --skin-tp-bar-light: #ffffff;
+  --skin-tp-bar-dark: rgba(240, 196, 108, 0.14);
+  --skin-tp-dot-light: rgba(40, 87, 168, 0.50);
+  --skin-tp-dot-dark: rgba(240, 196, 108, 0.54);
+  --holiday-bg-grad: linear-gradient(180deg, #f6f9fe 0%, #e8f0fa 54%, #dbe6f5 100%);
+  --holiday-titlebar-bg: linear-gradient(180deg, rgb(248 251 255 / .92), rgb(232 240 250 / .86));
+  background: #eef4fc;
+}
+:root[data-rust-skin=new_year][data-rust-theme=dark] {
+  color-scheme: dark;
+  --glass-ink: #eef4fc;
+  --glass-muted: #9fb2cf;
+  --glass-rim: rgb(240 196 108 / .16);
+  --glass-line: rgb(148 184 242 / .15);
+  --glass-line-strong: rgb(240 196 108 / .26);
+  --glass-fill: linear-gradient(160deg, rgb(19 29 52 / .93) 0%, rgb(12 18 33 / .92) 100%);
+  --glass-card: linear-gradient(160deg, rgb(20 30 53 / .94) 0%, rgb(13 19 34 / .93) 100%);
+  --glass-strong: linear-gradient(160deg, rgb(26 38 66 / .96) 0%, rgb(16 24 42 / .94) 100%);
+  --desktop-popover: linear-gradient(160deg, rgb(23 34 60 / .97) 0%, rgb(14 21 38 / .96) 100%);
+  --glass-solid: #0f1627;
+  --glass-accent: #f0c46c;
+  --glass-accent-hover: #f6d58e;
+  --glass-accent-soft: rgb(240 196 108 / .15);
+  --glass-accent-ring: rgb(240 196 108 / .34);
+  --accent-text: #10192b;
+  --btn-primary-bg: #eab95c;
+  --btn-primary-hover: #f5cd7c;
+  --btn-primary-text: #10192b;
+  --btn-primary-border: rgb(255 238 196 / .22);
+  --btn-soft-primary-bg: rgb(240 196 108 / .14);
+  --btn-soft-primary-border: rgb(240 196 108 / .32);
+  --btn-soft-primary-text: #f5d288;
+  --surface: rgb(16 24 43 / .92);
+  --surface-2: rgb(148 184 242 / .07);
+  --surface-3: rgb(148 184 242 / .13);
+  --border: rgb(148 184 242 / .15);
+  --border-strong: rgb(240 196 108 / .26);
+  --text-2: #cbd9ee;
+  --holiday-bg-grad: linear-gradient(180deg, #131d36 0%, #0f1627 52%, #090e1a 100%);
+  --holiday-titlebar-bg: linear-gradient(180deg, rgb(18 28 50 / .94), rgb(13 20 36 / .91));
+  background: #0f1627;
+}
+
+/* ========== 端午节 · 艾青端阳（竹宣素白+艾青竹绿 / 墨竹幽夜+青玉） ========== */
+:root[data-rust-skin=dragon_boat] {
+  color-scheme: light;
+  --holiday-glow-a: #3b8c66;
+  --holiday-glow-b: #c78b2a;
+  --holiday-pill-grad: linear-gradient(180deg, #b67c22 0%, #2d6a4f 100%);
+  --glass-ink: #162820;
+  --glass-muted: #4b685a;
+  --glass-line: rgb(45 106 79 / .16);
+  --glass-line-strong: rgb(45 106 79 / .28);
+  --glass-fill: linear-gradient(155deg, rgb(251 255 251 / .90) 0%, rgb(233 243 234 / .80) 100%);
+  --glass-card: linear-gradient(155deg, rgb(252 255 251 / .92) 0%, rgb(235 245 236 / .82) 100%);
+  --glass-strong: linear-gradient(155deg, rgb(253 255 253 / .96) 0%, rgb(231 242 233 / .92) 100%);
+  --desktop-popover: linear-gradient(155deg, rgb(252 255 252 / .97) 0%, rgb(232 243 234 / .95) 100%);
+  --glass-solid: #eef5ee;
+  --glass-accent: #2d6a4f;
+  --glass-accent-hover: #21523c;
+  --glass-accent-soft: rgb(45 106 79 / .12);
+  --glass-accent-ring: rgb(45 106 79 / .28);
+  --accent: var(--glass-accent);
+  --accent-hover: var(--glass-accent-hover);
+  --accent-soft: var(--glass-accent-soft);
+  --accent-text: #ffffff;
+  --btn-primary-bg: #2d6a4f;
+  --btn-primary-hover: #21523c;
+  --btn-primary-text: #ffffff;
+  --btn-primary-border: rgb(255 255 255 / .14);
+  --btn-soft-primary-bg: rgb(45 106 79 / .12);
+  --btn-soft-primary-border: rgb(45 106 79 / .30);
+  --btn-soft-primary-text: #21523c;
+  --surface: rgb(251 255 251 / .88);
+  --surface-2: rgb(224 238 226 / .64);
+  --surface-3: rgb(45 106 79 / .10);
+  --border: rgb(45 106 79 / .16);
+  --border-strong: rgb(45 106 79 / .28);
+  --text-1: var(--glass-ink);
+  --text-2: #2c473b;
+  --text-3: var(--glass-muted);
+  --skin-tp-light-bg: linear-gradient(180deg, #f6fbf5 0%, #dceadb 100%);
+  --skin-tp-dark-bg: linear-gradient(180deg, #15241e 0%, #0d1612 100%);
+  --skin-tp-bar-light: #fbfff9;
+  --skin-tp-bar-dark: rgba(110, 196, 156, 0.14);
+  --skin-tp-dot-light: rgba(45, 106, 79, 0.50);
+  --skin-tp-dot-dark: rgba(110, 196, 156, 0.52);
+  --holiday-bg-grad: linear-gradient(180deg, #f5faf4 0%, #e4f0e5 54%, #d6e7d8 100%);
+  --holiday-titlebar-bg: linear-gradient(180deg, rgb(247 252 246 / .92), rgb(230 242 231 / .86));
+  background: #eef5ee;
+}
+:root[data-rust-skin=dragon_boat][data-rust-theme=dark] {
+  color-scheme: dark;
+  --glass-ink: #edf7f1;
+  --glass-muted: #9ebdae;
+  --glass-rim: rgb(110 196 156 / .16);
+  --glass-line: rgb(110 196 156 / .14);
+  --glass-line-strong: rgb(110 196 156 / .26);
+  --glass-fill: linear-gradient(160deg, rgb(21 34 28 / .93) 0%, rgb(13 22 18 / .92) 100%);
+  --glass-card: linear-gradient(160deg, rgb(21 35 29 / .94) 0%, rgb(14 23 19 / .93) 100%);
+  --glass-strong: linear-gradient(160deg, rgb(28 45 37 / .96) 0%, rgb(18 29 24 / .94) 100%);
+  --desktop-popover: linear-gradient(160deg, rgb(24 39 32 / .97) 0%, rgb(15 25 20 / .96) 100%);
+  --glass-solid: #111b17;
+  --glass-accent: #6ec49c;
+  --glass-accent-hover: #88d4b0;
+  --glass-accent-soft: rgb(110 196 156 / .15);
+  --glass-accent-ring: rgb(110 196 156 / .32);
+  --accent-text: #0f1c16;
+  --btn-primary-bg: #6ec49c;
+  --btn-primary-hover: #88d4b0;
+  --btn-primary-text: #0f1c16;
+  --btn-primary-border: rgb(206 248 228 / .22);
+  --btn-soft-primary-bg: rgb(110 196 156 / .14);
+  --btn-soft-primary-border: rgb(110 196 156 / .32);
+  --btn-soft-primary-text: #88d4b0;
+  --surface: rgb(18 30 24 / .92);
+  --surface-2: rgb(110 196 156 / .07);
+  --surface-3: rgb(110 196 156 / .13);
+  --border: rgb(110 196 156 / .14);
+  --border-strong: rgb(110 196 156 / .26);
+  --text-2: #c8e0d3;
+  --holiday-bg-grad: linear-gradient(180deg, #16231d 0%, #111b17 52%, #0b130f 100%);
+  --holiday-titlebar-bg: linear-gradient(180deg, rgb(21 33 27 / .94), rgb(15 25 20 / .91));
+  background: #111b17;
+}
+
+/* ========== 中秋节 · 桂月清秋（玉宣淡云+黛蓝桂金 / 沉香秋夜+月白暖金） ========== */
+:root[data-rust-skin=mid_autumn] {
+  color-scheme: light;
+  --holiday-glow-a: #d4a03a;
+  --holiday-glow-b: #4e6bb5;
+  --holiday-pill-grad: linear-gradient(180deg, #c28421 0%, #354b82 100%);
+  --glass-ink: #1a2136;
+  --glass-muted: #59627d;
+  --glass-line: rgb(53 75 130 / .16);
+  --glass-line-strong: rgb(53 75 130 / .28);
+  --glass-fill: linear-gradient(155deg, rgb(252 253 255 / .90) 0%, rgb(238 240 250 / .80) 100%);
+  --glass-card: linear-gradient(155deg, rgb(253 253 255 / .92) 0%, rgb(240 242 250 / .82) 100%);
+  --glass-strong: linear-gradient(155deg, rgb(254 254 255 / .96) 0%, rgb(237 239 249 / .92) 100%);
+  --desktop-popover: linear-gradient(155deg, rgb(253 254 255 / .97) 0%, rgb(238 240 249 / .95) 100%);
+  --glass-solid: #f0f2fa;
+  --glass-accent: #354b82;
+  --glass-accent-hover: #283a68;
+  --glass-accent-soft: rgb(53 75 130 / .11);
+  --glass-accent-ring: rgb(53 75 130 / .28);
+  --accent: var(--glass-accent);
+  --accent-hover: var(--glass-accent-hover);
+  --accent-soft: var(--glass-accent-soft);
+  --accent-text: #ffffff;
+  --btn-primary-bg: #354b82;
+  --btn-primary-hover: #283a68;
+  --btn-primary-text: #ffffff;
+  --btn-primary-border: rgb(255 255 255 / .14);
+  --btn-soft-primary-bg: rgb(53 75 130 / .11);
+  --btn-soft-primary-border: rgb(53 75 130 / .28);
+  --btn-soft-primary-text: #283a68;
+  --surface: rgb(252 253 255 / .88);
+  --surface-2: rgb(228 232 246 / .62);
+  --surface-3: rgb(53 75 130 / .10);
+  --border: rgb(53 75 130 / .16);
+  --border-strong: rgb(53 75 130 / .28);
+  --text-1: var(--glass-ink);
+  --text-2: #303a59;
+  --text-3: var(--glass-muted);
+  --skin-tp-light-bg: linear-gradient(180deg, #fafbfe 0%, #e4e7f5 100%);
+  --skin-tp-dark-bg: linear-gradient(180deg, #171c30 0%, #0e111f 100%);
+  --skin-tp-bar-light: #fcfdff;
+  --skin-tp-bar-dark: rgba(242, 208, 128, 0.14);
+  --skin-tp-dot-light: rgba(53, 75, 130, 0.50);
+  --skin-tp-dot-dark: rgba(242, 208, 128, 0.56);
+  --holiday-bg-grad: linear-gradient(180deg, #f8f9fd 0%, #eceff8 54%, #e1e5f3 100%);
+  --holiday-titlebar-bg: linear-gradient(180deg, rgb(250 251 255 / .92), rgb(236 239 249 / .86));
+  background: #f0f2fa;
+}
+:root[data-rust-skin=mid_autumn][data-rust-theme=dark] {
+  color-scheme: dark;
+  --glass-ink: #f4f1ea;
+  --glass-muted: #b0b4cb;
+  --glass-rim: rgb(242 208 128 / .16);
+  --glass-line: rgb(160 176 226 / .15);
+  --glass-line-strong: rgb(242 208 128 / .26);
+  --glass-fill: linear-gradient(160deg, rgb(24 28 46 / .93) 0%, rgb(16 19 32 / .92) 100%);
+  --glass-card: linear-gradient(160deg, rgb(25 29 48 / .94) 0%, rgb(16 19 33 / .93) 100%);
+  --glass-strong: linear-gradient(160deg, rgb(32 37 60 / .96) 0%, rgb(20 24 41 / .94) 100%);
+  --desktop-popover: linear-gradient(160deg, rgb(28 33 54 / .97) 0%, rgb(18 22 36 / .96) 100%);
+  --glass-solid: #131624;
+  --glass-accent: #f2d080;
+  --glass-accent-hover: #f7de9f;
+  --glass-accent-soft: rgb(242 208 128 / .15);
+  --glass-accent-ring: rgb(242 208 128 / .34);
+  --accent-text: #161926;
+  --btn-primary-bg: #ecc872;
+  --btn-primary-hover: #f5d88f;
+  --btn-primary-text: #161926;
+  --btn-primary-border: rgb(255 244 206 / .24);
+  --btn-soft-primary-bg: rgb(242 208 128 / .14);
+  --btn-soft-primary-border: rgb(242 208 128 / .32);
+  --btn-soft-primary-text: #f5da94;
+  --surface: rgb(20 24 40 / .92);
+  --surface-2: rgb(160 176 226 / .07);
+  --surface-3: rgb(160 176 226 / .13);
+  --border: rgb(160 176 226 / .15);
+  --border-strong: rgb(242 208 128 / .26);
+  --text-2: #d3d6e8;
+  --holiday-bg-grad: linear-gradient(180deg, #171b2e 0%, #131624 52%, #0c0e18 100%);
+  --holiday-titlebar-bg: linear-gradient(180deg, rgb(22 26 44 / .94), rgb(16 19 32 / .91));
+  background: #131624;
+}
+
+/* ========== 国庆节 · 盛世华诞（米宣暖白+绯红礼章 / 深绛夜幕+礼金） ========== */
+:root[data-rust-skin=national_day] {
+  color-scheme: light;
+  --holiday-glow-a: #d49c2a;
+  --holiday-glow-b: #b83232;
+  --holiday-pill-grad: linear-gradient(180deg, #bf8b1e 0%, #a9262a 100%);
+  --glass-ink: #2b1819;
+  --glass-muted: #6c4c4d;
+  --glass-line: rgb(169 38 42 / .18);
+  --glass-line-strong: rgb(169 38 42 / .30);
+  --glass-fill: linear-gradient(155deg, rgb(255 253 249 / .89) 0%, rgb(251 241 232 / .79) 100%);
+  --glass-card: linear-gradient(155deg, rgb(255 253 249 / .91) 0%, rgb(250 239 229 / .81) 100%);
+  --glass-strong: linear-gradient(155deg, rgb(255 254 251 / .96) 0%, rgb(249 237 227 / .92) 100%);
+  --desktop-popover: linear-gradient(155deg, rgb(255 254 251 / .97) 0%, rgb(249 236 226 / .95) 100%);
+  --glass-solid: #faf0e6;
+  --glass-accent: #a9262a;
+  --glass-accent-hover: #891d20;
+  --glass-accent-soft: rgb(169 38 42 / .11);
+  --glass-accent-ring: rgb(169 38 42 / .28);
+  --accent: var(--glass-accent);
+  --accent-hover: var(--glass-accent-hover);
+  --accent-soft: var(--glass-accent-soft);
+  --accent-text: #ffffff;
+  --btn-primary-bg: #a9262a;
+  --btn-primary-hover: #891d20;
+  --btn-primary-text: #ffffff;
+  --btn-primary-border: rgb(244 193 93 / .34);
+  --btn-soft-primary-bg: rgb(169 38 42 / .11);
+  --btn-soft-primary-border: rgb(169 38 42 / .28);
+  --btn-soft-primary-text: #891d20;
+  --surface: rgb(255 253 249 / .88);
+  --surface-2: rgb(243 227 216 / .64);
+  --surface-3: rgb(169 38 42 / .10);
+  --border: rgb(169 38 42 / .18);
+  --border-strong: rgb(169 38 42 / .30);
+  --text-1: var(--glass-ink);
+  --text-2: #4b2d2e;
+  --text-3: var(--glass-muted);
+  --err: #9d174d;
+  --err-bg: rgb(157 23 77 / .12);
+  --skin-tp-light-bg: linear-gradient(180deg, #fffaf4 0%, #f3e0cf 100%);
+  --skin-tp-dark-bg: linear-gradient(180deg, #251719 0%, #160e0f 100%);
+  --skin-tp-bar-light: #fffaf5;
+  --skin-tp-bar-dark: rgba(244, 193, 93, 0.14);
+  --skin-tp-dot-light: rgba(169, 38, 42, 0.52);
+  --skin-tp-dot-dark: rgba(244, 193, 93, 0.56);
+  --holiday-bg-grad: linear-gradient(180deg, #fffaf3 0%, #f7e9dc 54%, #eedac9 100%);
+  --holiday-titlebar-bg: linear-gradient(180deg, rgb(255 250 243 / .92), rgb(247 233 220 / .86));
+  background: #faf0e6;
+}
+:root[data-rust-skin=national_day][data-rust-theme=dark] {
+  color-scheme: dark;
+  --glass-ink: #fbf2e7;
+  --glass-muted: #cfb4ac;
+  --glass-rim: rgb(244 193 93 / .16);
+  --glass-line: rgb(244 193 93 / .14);
+  --glass-line-strong: rgb(244 193 93 / .26);
+  --glass-fill: linear-gradient(160deg, rgb(38 25 27 / .93) 0%, rgb(25 16 17 / .92) 100%);
+  --glass-card: linear-gradient(160deg, rgb(38 25 27 / .94) 0%, rgb(26 17 18 / .93) 100%);
+  --glass-strong: linear-gradient(160deg, rgb(48 31 33 / .96) 0%, rgb(31 20 21 / .94) 100%);
+  --desktop-popover: linear-gradient(160deg, rgb(44 28 30 / .97) 0%, rgb(28 18 19 / .96) 100%);
+  --glass-solid: #1c1314;
+  --glass-accent: #f4c15d;
+  --glass-accent-hover: #f8d27d;
+  --glass-accent-soft: rgb(244 193 93 / .16);
+  --glass-accent-ring: rgb(244 193 93 / .34);
+  --accent-text: #21130e;
+  --btn-primary-bg: #edba56;
+  --btn-primary-hover: #f6ca73;
+  --btn-primary-text: #21130e;
+  --btn-primary-border: rgb(255 236 188 / .24);
+  --btn-soft-primary-bg: rgb(244 193 93 / .14);
+  --btn-soft-primary-border: rgb(244 193 93 / .34);
+  --btn-soft-primary-text: #f7ce7a;
+  --surface: rgb(33 22 23 / .92);
+  --surface-2: rgb(255 224 198 / .06);
+  --surface-3: rgb(255 224 198 / .12);
+  --border: rgb(244 193 93 / .14);
+  --border-strong: rgb(244 193 93 / .26);
+  --text-2: #e7d1c6;
+  --err: #f9a8d4;
+  --err-bg: rgb(219 39 119 / .2);
+  --holiday-bg-grad: linear-gradient(180deg, #241719 0%, #1c1314 52%, #130c0d 100%);
+  --holiday-titlebar-bg: linear-gradient(180deg, rgb(36 23 25 / .94), rgb(26 17 18 / .91));
+  background: #1c1314;
+}
+
+/* ========== 万圣节 · 南瓜幽光（燕麦灰白+南瓜琥珀 / 午夜紫墨+暖橘） ========== */
+:root[data-rust-skin=halloween] {
+  color-scheme: light;
+  --holiday-glow-a: #e07a24;
+  --holiday-glow-b: #7451a8;
+  --holiday-pill-grad: linear-gradient(180deg, #c25914 0%, #5e3e8a 100%);
+  --glass-ink: #241c2c;
+  --glass-muted: #625570;
+  --glass-line: rgb(94 62 138 / .17);
+  --glass-line-strong: rgb(194 89 20 / .28);
+  --glass-fill: linear-gradient(155deg, rgb(253 252 255 / .90) 0%, rgb(240 236 245 / .80) 100%);
+  --glass-card: linear-gradient(155deg, rgb(253 252 255 / .92) 0%, rgb(241 237 246 / .82) 100%);
+  --glass-strong: linear-gradient(155deg, rgb(254 253 255 / .96) 0%, rgb(239 234 244 / .92) 100%);
+  --desktop-popover: linear-gradient(155deg, rgb(254 253 255 / .97) 0%, rgb(239 234 244 / .95) 100%);
+  --glass-solid: #f2eef6;
+  --glass-accent: #c25914;
+  --glass-accent-hover: #a0470e;
+  --glass-accent-soft: rgb(194 89 20 / .11);
+  --glass-accent-ring: rgb(194 89 20 / .28);
+  --accent: var(--glass-accent);
+  --accent-hover: var(--glass-accent-hover);
+  --accent-soft: var(--glass-accent-soft);
+  --accent-text: #ffffff;
+  --btn-primary-bg: #c25914;
+  --btn-primary-hover: #a0470e;
+  --btn-primary-text: #ffffff;
+  --btn-primary-border: rgb(255 255 255 / .14);
+  --btn-soft-primary-bg: rgb(194 89 20 / .11);
+  --btn-soft-primary-border: rgb(194 89 20 / .28);
+  --btn-soft-primary-text: #a0470e;
+  --surface: rgb(253 252 255 / .88);
+  --surface-2: rgb(230 225 238 / .64);
+  --surface-3: rgb(94 62 138 / .10);
+  --border: rgb(94 62 138 / .17);
+  --border-strong: rgb(194 89 20 / .28);
+  --text-1: var(--glass-ink);
+  --text-2: #3d314c;
+  --text-3: var(--glass-muted);
+  --skin-tp-light-bg: linear-gradient(180deg, #faf8fc 0%, #e7e1ef 100%);
+  --skin-tp-dark-bg: linear-gradient(180deg, #1d1628 0%, #110d17 100%);
+  --skin-tp-bar-light: #fcfbfe;
+  --skin-tp-bar-dark: rgba(245, 158, 66, 0.14);
+  --skin-tp-dot-light: rgba(194, 89, 20, 0.52);
+  --skin-tp-dot-dark: rgba(245, 158, 66, 0.56);
+  --holiday-bg-grad: linear-gradient(180deg, #f8f6fb 0%, #ece7f2 54%, #e2dce9 100%);
+  --holiday-titlebar-bg: linear-gradient(180deg, rgb(250 248 253 / .92), rgb(237 231 244 / .86));
+  background: #f2eef6;
+}
+:root[data-rust-skin=halloween][data-rust-theme=dark] {
+  color-scheme: dark;
+  --glass-ink: #f5f0fb;
+  --glass-muted: #b7a8c9;
+  --glass-rim: rgb(245 158 66 / .15);
+  --glass-line: rgb(167 139 250 / .16);
+  --glass-line-strong: rgb(245 158 66 / .28);
+  --glass-fill: linear-gradient(160deg, rgb(30 22 41 / .93) 0%, rgb(19 14 27 / .92) 100%);
+  --glass-card: linear-gradient(160deg, rgb(30 22 42 / .94) 0%, rgb(20 14 28 / .93) 100%);
+  --glass-strong: linear-gradient(160deg, rgb(38 28 52 / .96) 0%, rgb(25 18 35 / .94) 100%);
+  --desktop-popover: linear-gradient(160deg, rgb(34 25 46 / .97) 0%, rgb(22 16 31 / .96) 100%);
+  --glass-solid: #17121f;
+  --glass-accent: #f59e42;
+  --glass-accent-hover: #f9b568;
+  --glass-accent-soft: rgb(245 158 66 / .16);
+  --glass-accent-ring: rgb(245 158 66 / .34);
+  --accent-text: #1c1222;
+  --btn-primary-bg: #ee973c;
+  --btn-primary-hover: #f7ad5c;
+  --btn-primary-text: #1c1222;
+  --btn-primary-border: rgb(255 224 184 / .22);
+  --btn-soft-primary-bg: rgb(245 158 66 / .14);
+  --btn-soft-primary-border: rgb(245 158 66 / .32);
+  --btn-soft-primary-text: #f7b368;
+  --surface: rgb(24 18 34 / .92);
+  --surface-2: rgb(167 139 250 / .08);
+  --surface-3: rgb(167 139 250 / .14);
+  --border: rgb(167 139 250 / .16);
+  --border-strong: rgb(245 158 66 / .28);
+  --text-2: #d8cce6;
+  --holiday-bg-grad: linear-gradient(180deg, #1d1628 0%, #17121f 52%, #0e0a14 100%);
+  --holiday-titlebar-bg: linear-gradient(180deg, rgb(28 21 38 / .94), rgb(20 15 28 / .91));
+  background: #17121f;
+}
+
+/* ========== 通用多节日结构规则（非 christmas 全部复用） ========== */
+:root[data-rust-skin]:not([data-rust-skin=default]):not([data-rust-skin=christmas]) .liquid-landscape {
+  background:
+    radial-gradient(48% 36% at 96% 4%, color-mix(in srgb, var(--holiday-glow-a) 12%, transparent) 0%, transparent 66%),
+    radial-gradient(48% 40% at 6% 96%, color-mix(in srgb, var(--holiday-glow-b) 12%, transparent) 0%, transparent 68%),
+    var(--holiday-bg-grad);
+}
+:root[data-rust-skin]:not([data-rust-skin=default]):not([data-rust-skin=christmas]) .landscape-orb {
+  opacity: .22;
+}
+:root[data-rust-skin]:not([data-rust-skin=default]):not([data-rust-skin=christmas]) .orb-one {
+  background: radial-gradient(circle, color-mix(in srgb, var(--holiday-glow-a) 36%, transparent) 0%, transparent 72%);
+}
+:root[data-rust-skin]:not([data-rust-skin=default]):not([data-rust-skin=christmas]) .orb-two {
+  background: radial-gradient(circle, color-mix(in srgb, var(--holiday-glow-b) 28%, transparent) 0%, transparent 72%);
+}
+:root[data-rust-skin]:not([data-rust-skin=default]):not([data-rust-skin=christmas]) .landscape-ridge {
+  opacity: .16;
+  background: radial-gradient(ellipse at 50% 42%, color-mix(in srgb, var(--glass-accent) 26%, transparent) 0%, transparent 74%);
+}
+:root[data-rust-skin]:not([data-rust-skin=default]):not([data-rust-skin=christmas]) .desktop-titlebar {
+  background: var(--holiday-titlebar-bg);
+  border-bottom: 1px solid var(--border);
+}
+:root[data-rust-skin]:not([data-rust-skin=default]):not([data-rust-skin=christmas]) .desktop-primary,
+:root[data-rust-skin]:not([data-rust-skin=default]):not([data-rust-skin=christmas])[data-rust-aurora=true] .desktop-primary {
+  border: 1px solid var(--btn-primary-border);
+  background: var(--btn-primary-bg);
+  background-image: none;
+  color: var(--btn-primary-text);
+  box-shadow: 0 1px 2px rgb(0 0 0 / .12);
+}
+:root[data-rust-skin]:not([data-rust-skin=default]):not([data-rust-skin=christmas]) .desktop-primary:hover:not(:disabled) {
+  background: var(--btn-primary-hover);
+  background-image: none;
+}
+:root[data-rust-skin]:not([data-rust-skin=default]):not([data-rust-skin=christmas]) .ws-settings-shell {
+  background: var(--glass-solid);
+  border-color: var(--border-strong);
+}
+:root[data-rust-skin]:not([data-rust-skin=default]):not([data-rust-skin=christmas]) .desktop-tray {
+  --t-bg: var(--glass-solid);
+  --t-card: var(--surface);
+  --t-soft: var(--surface-2);
+  --t-hover: var(--accent-soft);
+  --t-border: var(--border);
+  --t-border-strong: var(--border-strong);
+  --t-ink: var(--glass-ink);
+  --t-muted: var(--glass-muted);
+  --t-accent: var(--glass-accent);
+  background: var(--holiday-bg-grad);
+  border-color: var(--border-strong);
+}
+:root[data-rust-skin]:not([data-rust-skin=default]):not([data-rust-skin=christmas]) .desktop-tray .tray-emblem {
+  background: var(--glass-accent);
+  color: var(--accent-text);
+}
+:root[data-rust-skin]:not([data-rust-skin=default]):not([data-rust-skin=christmas]) .quiet-badge.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+:root[data-rust-skin]:not([data-rust-skin=default]):not([data-rust-skin=christmas])[data-rust-aurora=true] .rust-desktop::after {
+  background: linear-gradient(135deg, color-mix(in srgb, var(--holiday-glow-a) 38%, transparent), color-mix(in srgb, var(--holiday-glow-b) 34%, transparent), color-mix(in srgb, var(--glass-accent) 30%, transparent));
+}
+:root[data-rust-skin]:not([data-rust-skin=default]):not([data-rust-skin=christmas]) .rust-business .sidebar nav button.active::before,
+:root[data-rust-decor]:not([data-rust-decor=none]):not([data-rust-decor=christmas]) .rust-business .sidebar nav button.active::before,
+:root[data-rust-skin]:not([data-rust-skin=default]):not([data-rust-skin=christmas]) .ws-nav-item.active::before,
+:root[data-rust-decor]:not([data-rust-decor=none]):not([data-rust-decor=christmas]) .ws-nav-item.active::before {
+  content: '';
+  position: absolute;
+  left: 3px;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 99px;
+  background: var(--holiday-pill-grad, var(--glass-accent));
+  transform-origin: center;
+  animation: christmas-pill-pop 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+:root[data-rust-skin]:not([data-rust-skin=default]):not([data-rust-skin=christmas]) .ws-nav-item.active,
+:root[data-rust-decor]:not([data-rust-decor=none]):not([data-rust-decor=christmas]) .ws-nav-item.active {
+  position: relative;
+}
+:root[data-rust-glass=reduced][data-rust-skin]:not([data-rust-skin=default]) .liquid-panel,
+:root[data-rust-glass=reduced][data-rust-skin]:not([data-rust-skin=default]) .desktop-titlebar,
+:root[data-rust-glass=reduced][data-rust-skin]:not([data-rust-skin=default]) .rust-business .sidebar {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: var(--glass-solid) !important;
+}
