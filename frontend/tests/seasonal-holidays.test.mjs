@@ -79,10 +79,15 @@ globalThis.document = {
   removeEventListener: () => {},
 }
 
+const officialStatePath = path.join(REPO_ROOT, 'frontend', 'src', 'officialState.ts')
+const hasOfficialState = fs.existsSync(officialStatePath)
 const webRegistry = await importTsModule('frontend/src/holidayRegistry.ts', 'web-registry.mjs')
 const desktopRegistry = await importTsModule('desktop-rust/src/holidayRegistry.ts', 'desktop-registry.mjs')
 const desktopSeasonal = await importTsModule('desktop-rust/src/seasonalTheme.ts', 'desktop-seasonal.mjs')
-const officialState = await importTsModule('frontend/src/officialState.ts', 'official-state.mjs')
+// 公开开源仓不包含闭源官网状态模块 officialState.ts，此时仅跳过依赖该文件的官网用例。
+const officialState = hasOfficialState
+  ? await importTsModule('frontend/src/officialState.ts', 'official-state.mjs')
+  : null
 
 const lunarDates = JSON.parse(
   fs.readFileSync(path.join(REPO_ROOT, 'internal', 'app', 'holidays', 'lunar_dates.json'), 'utf8'),
@@ -288,7 +293,7 @@ test('桌面端状态机：跨季重新提示、接受后节后自动恢复、�
   assert.equal(legacy.fxPreset, 'snow')
 })
 
-test('官网状态解析：auto_apply、访客优先、prompt_only 接受、节后恢复与预览参数覆盖', () => {
+test('官网状态解析：auto_apply、访客优先、prompt_only 接受、节后恢复与预览参数覆盖', { skip: !hasOfficialState }, () => {
   memStorage.clear()
   globalThis.location.search = ''
 
