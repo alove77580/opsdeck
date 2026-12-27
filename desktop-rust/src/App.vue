@@ -698,18 +698,23 @@ async function loadResources() {
 const envSetupOpen = ref(false)
 const pendingEnvAutoOpen = ref('')
 function envSetupDismissed(id: string) { try { return localStorage.getItem(`autoship-env-dismiss-${id}`) === '1' } catch { return false } }
-function detectEnvIssues(env?: ServerEnvironment) {
-  if (!env) return [] as string[]
+function hasModernEnvProbe(env?: ServerEnvironment) {
+  return Boolean(env?.dockerStatus || env?.region || env?.recommendedMirror)
+}
+function detectEnvIssues(env?: ServerEnvironment, sites?: Site[]) {
+  if (!env || !hasModernEnvProbe(env)) return [] as string[]
   const issues: string[] = []
   const dockerStatus = env.dockerStatus || (env.dockerAvailable ? 'ready' : 'missing')
   if (dockerStatus === 'missing') issues.push('Docker 未安装')
   else if (dockerStatus === 'stopped') issues.push('Docker 未启动')
   else if (dockerStatus === 'no_permission') issues.push('Docker 无访问权限')
   else if (!env.composeAvailable) issues.push('缺 Compose v2')
-  if (!env.webServers?.length && !env.containerWebDetected) issues.push('未发现 Web 服务')
+  // 双重兜底：若已发现带容器 ID 的网站，不再误报缺失 Web 服务。
+  const hasDiscoveredWebSite = !!sites?.some(s => Boolean(s.containerId))
+  if (!env.webServers?.length && !env.containerWebDetected && !hasDiscoveredWebSite) issues.push('未发现 Web 服务')
   return issues
 }
-const envIssues = computed(() => detectEnvIssues(discovered.value?.environment))
+const envIssues = computed(() => detectEnvIssues(discovered.value?.environment, discovered.value?.sites))
 const envBannerVisible = computed(() => ['overview', 'sites', 'containers'].includes(page.value) && !!current.value && !!discovered.value?.environment && envIssues.value.length > 0)
 const envMirrorHint = computed(() => {
   const rec = discovered.value?.environment?.recommendedMirror
@@ -736,7 +741,7 @@ async function refreshResources(id: string, generation: number, manual: boolean)
     if (manual) toast('已更新网站、容器和备份目录信息')
     const shouldAutoOpen = !manual && (pendingEnvAutoOpen.value === id || !hadCached)
     if (pendingEnvAutoOpen.value === id) pendingEnvAutoOpen.value = ''
-    if (shouldAutoOpen && !envSetupDismissed(id) && detectEnvIssues(result.environment).length > 0) {
+    if (shouldAutoOpen && !envSetupDismissed(id) && detectEnvIssues(result.environment, result.sites).length > 0) {
       envSetupOpen.value = true
     }
   } catch (e) {

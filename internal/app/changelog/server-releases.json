@@ -1,5 +1,48 @@
 [
   {
+    "version": "0.2.90",
+    "date": "2026-12-27",
+    "summary": [
+      "新增服务器运行环境探测增强、国内/国际镜像源测速推荐与白名单一键安装修复",
+      "补齐前后端版本错位时的兼容防护，避免旧服务端被误报缺少 Web 服务或仅提示接口不存在",
+      "修复环境配置弹窗关闭遗漏、旧数据残留及 root 权限标签冗余显示"
+    ],
+    "items": [
+      {
+        "category": "feature",
+        "title": "扩展服务器环境探测与网络镜像源自动推荐",
+        "description": "在发现阶段补充容器 Web 服务识别（containerWebDetected）、Docker 四态、包管理器、80/443 端口监听与磁盘可用空间采集，并结合时区和镜像源延迟探测自动推荐阿里云、清华或官方源。"
+      },
+      {
+        "category": "feature",
+        "title": "新增环境检查推荐与白名单远程安装接口",
+        "description": "新增 GET /api/servers/{id}/environment/recommendations 与 POST /api/servers/{id}/environment/install 接口及 server.env.install 权限项，支持面板托管识别、生产环境拦截与受控白名单安装修复。"
+      },
+      {
+        "category": "feature",
+        "title": "接入工作台环境提示横幅与推荐安装弹窗",
+        "description": "在发布概览、网站管理与容器页面增加待完善环境横幅及推荐安装弹窗，支持镜像源切换、参考命令实时更新与复制、互斥 Web 服务选择及执行完成后自动刷新资源。"
+      },
+      {
+        "category": "fix",
+        "title": "修复环境配置弹窗关闭遗漏、旧数据残留及权限显示冗余",
+        "description": "补齐关闭弹窗与切换服务器时的旧探测状态清理，精简 root 账号下的权限标签显示，避免复用上一台服务器的配置状态。"
+      },
+      {
+        "category": "fix",
+        "title": "补齐旧服务端兼容判断与 404 升级提示",
+        "description": "对未返回新探测字段的旧后端不再显示环境待完善横幅或自动弹出安装窗；在已发现容器或 Nginx 站点时兜底避免误报缺失 Web 服务，接口返回 404 时明确提示升级服务端至 v0.2.90 或更高版本。"
+      }
+    ],
+    "fnosItems": [
+      {
+        "category": "upgrade",
+        "title": "同步内置服务端 v0.2.90",
+        "description": "本次未涉及飞牛 .fpk 打包模板与脚本改动，随服务端同步生成 x86 / arm 原生安装包。"
+      }
+    ]
+  },
+  {
     "version": "0.2.89",
     "date": "2026-12-26",
     "summary": [

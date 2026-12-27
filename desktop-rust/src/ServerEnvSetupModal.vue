@@ -127,6 +127,15 @@ async function copyCommand(item: EnvRecommendation) {
   }
 }
 
+function formatEnvError(e: unknown) {
+  const err = e as { status?: number; message?: string }
+  const message = err?.message || '操作失败'
+  if (err?.status === 404 || message === '接口不存在') {
+    return '当前连接的服务端版本过旧，不支持运行环境检查与推荐安装。请先将服务端升级至 v0.2.90 或更高版本；若已开启本机直连加速，请升级桌面端至最新版本后再试。'
+  }
+  return message
+}
+
 async function load() {
   if (!props.server) return
   const id = props.server.id
@@ -145,7 +154,7 @@ async function load() {
     // 默认预选关键推荐项（排除可选 Web 服务和不可执行项）。
     selectedIds.value = res.items.filter(item => item.canInstall && item.severity !== 'optional').map(item => item.id)
   } catch (e) {
-    if (props.server?.id === id) error.value = (e as Error).message
+    if (props.server?.id === id) error.value = formatEnvError(e)
   } finally {
     if (props.server?.id === id) loading.value = false
   }
@@ -171,7 +180,7 @@ async function submitInstall() {
     emit('notify', '已提交运行环境配置任务，完成后将自动刷新资源状态')
     emit('started', task)
   } catch (e) {
-    error.value = (e as Error).message
+    error.value = formatEnvError(e)
   } finally {
     submitting.value = false
   }
