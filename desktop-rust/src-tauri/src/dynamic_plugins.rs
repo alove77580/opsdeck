@@ -1305,14 +1305,16 @@ async fn host_call(server: &WindowServer, body: &Value) -> Result<Value, String>
     let method = body["method"].as_str().unwrap_or("");
     let value = &body["value"];
     let permission = method.split('.').next().unwrap_or("");
-    crate::gateway::require_plugin_entitlement(&runtime.app).await?;
-    let required = if permission == "window" {
-        "windows"
-    } else {
-        permission
-    };
-    if !server.manifest.permissions.iter().any(|p| p == required) {
-        return Err("插件未声明此能力权限".into());
+    if method != "theme.set" {
+        crate::gateway::require_plugin_entitlement(&runtime.app).await?;
+        let required = if permission == "window" {
+            "windows"
+        } else {
+            permission
+        };
+        if !server.manifest.permissions.iter().any(|p| p == required) {
+            return Err("插件未声明此能力权限".into());
+        }
     }
     match method {
         "storage.get"
@@ -1375,6 +1377,11 @@ async fn host_call(server: &WindowServer, body: &Value) -> Result<Value, String>
                 .open(id, value["window"].as_str().unwrap_or(""))
                 .await?;
             Ok(Value::Null)
+        }
+        "theme.set" => {
+            let theme = value["theme"].as_str().unwrap_or("");
+            let saved = crate::gateway::set_theme_from_plugin(&runtime.app, theme).await?;
+            Ok(json!({ "ok": true, "theme": saved }))
         }
         "window.control" => {
             let op = value["op"].as_str().unwrap_or("");

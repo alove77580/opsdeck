@@ -17,9 +17,21 @@ const props = withDefaults(defineProps<{
   icon: 'package'
 })
 
-const theme = ref<'dark' | 'light'>(
-  document.documentElement.dataset.rustTheme === 'light' ? 'light' : 'dark'
-)
+function resolveInitialTheme(): 'dark' | 'light' {
+  // 仅当宿主未注入外观状态（旧版宿主或独立浏览器预览）时回退读取本机记录，覆盖 index.html 默认 dark
+  if (!(window as any).__yunduoThemeState) {
+    try {
+      const saved = localStorage.getItem('opsdeck-plugin-theme')
+      if (saved === 'light' || saved === 'dark') {
+        document.documentElement.dataset.rustTheme = saved
+        return saved
+      }
+    } catch { /* 无存储权限时忽略 */ }
+  }
+  return document.documentElement.dataset.rustTheme === 'light' ? 'light' : 'dark'
+}
+
+const theme = ref<'dark' | 'light'>(resolveInitialTheme())
 
 const isDark = computed(() => theme.value === 'dark')
 
@@ -35,11 +47,36 @@ async function winOp(op: 'drag' | 'minimize' | 'maximize' | 'close') {
   }
 }
 
-async function toggleTheme() {
-  const next: 'dark' | 'light' = isDark.value ? 'light' : 'dark'
+function applyLocalTheme(next: 'dark' | 'light') {
   theme.value = next
-  document.documentElement.dataset.rustTheme = next
-  localStorage.setItem('opsdeck-plugin-theme', next)
+  const hostState = (window as any).__yunduoThemeState
+  if (hostState && typeof hostState.apply === 'function') {
+    hostState.t = next
+    hostState.apply()
+  } else {
+    document.documentElement.dataset.rustTheme = next
+    window.dispatchEvent(new CustomEvent('yunduo:theme-sync', { detail: { theme: next, resolvedTheme: next } }))
+  }
+}
+
+async function toggleTheme() {
+  const prev: 'dark' | 'light' = theme.value
+  const next: 'dark' | 'light' = isDark.value ? 'light' : 'dark'
+  applyLocalTheme(next)
+  const themeApi = (window as any).opsdeckPlugin?.theme
+  if (themeApi && typeof themeApi.set === 'function') {
+    try {
+      await themeApi.set(next)
+      return
+    } catch {
+      applyLocalTheme(prev)
+      return
+    }
+  }
+  // 兼容未提供 theme.set 的旧版宿主或独立浏览器预览
+  try {
+    localStorage.setItem('opsdeck-plugin-theme', next)
+  } catch { /* 无存储权限时忽略 */ }
 }
 
 onMounted(() => {

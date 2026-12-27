@@ -121,4 +121,12 @@ function select(value: T) {
   --ws-seg-active-bg: rgba(255, 255, 255, 0.14);
   --ws-seg-active-border: rgba(255, 255, 255, 0.12);
 }
+
+:global(:root[data-rust-skin]:not([data-rust-skin=default]) .ws-seg) {
+  --ws-seg-border: var(--border, rgba(15, 23, 42, 0.1));
+  --ws-seg-track: var(--surface-2, rgba(15, 23, 42, 0.045));
+  --ws-seg-hover: var(--surface-3, rgba(15, 23, 42, 0.06));
+  --ws-seg-active-bg: var(--surface, #ffffff);
+  --ws-seg-active-border: var(--border-strong, rgba(15, 23, 42, 0.14));
+}
 </style>

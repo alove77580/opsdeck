@@ -13,6 +13,7 @@
     storage: Object.freeze({ get: key => call('storage.get', { key }), set: (key, data) => call('storage.set', { key, data }), remove: key => call('storage.remove', { key }), legacy: key => call('storage.legacy', { key }), removeLegacy: key => call('storage.removeLegacy', { key }) }),
     secrets: Object.freeze({ get: key => call('secrets.get', { key }), set: (key, data) => call('secrets.set', { key, data }), remove: key => call('secrets.remove', { key }) }),
     window: Object.freeze({ control: (op, extra = {}) => call('window.control', { ...extra, op }), open: window => call('window.open', { window }) }),
+    theme: Object.freeze({ set: theme => call('theme.set', { theme }) }),
     session: Object.freeze({ get: path => call('session.get', { path }) }),
     tray: Object.freeze({ publish: card => call('tray.publish', card) }),
     notifications: Object.freeze({ show: (title, body) => call('notifications.show', { title, body }) }),

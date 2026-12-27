@@ -503,7 +503,7 @@ onUnmounted(() => clearInterval(followTimer))
 
 .log-row.active {
   background: var(--ws-accent-soft);
-  border-color: rgba(59, 130, 246, 0.42);
+  border-color: color-mix(in srgb, var(--ws-accent) 42%, transparent);
   border-left-color: var(--ws-accent);
 }
 

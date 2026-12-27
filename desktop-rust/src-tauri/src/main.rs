@@ -16,6 +16,7 @@ mod plugin_host;
 mod plugin_package;
 mod plugins;
 mod sync_util;
+mod theme_tokens;
 mod updater;
 use tauri::{Manager, WindowEvent};
 use tauri_plugin_deep_link::DeepLinkExt;

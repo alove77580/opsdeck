@@ -863,6 +863,23 @@ onUnmounted(() => {
   --pm-kbd-bg: rgba(255, 255, 255, 0.08);
 }
 
+/* 节日主题激活时统一映射宿主语义令牌，无需逐个节日复制规则 */
+:global(:root[data-rust-skin]:not([data-rust-skin=default]) .pm-shell) {
+  --pm-card-bg: var(--surface, #ffffff);
+  --pm-card-hover: var(--glass-strong, #fbfcfe);
+  --pm-surface-soft: var(--surface-2, rgba(15, 23, 42, 0.04));
+  --pm-border: var(--border, rgba(15, 23, 42, 0.1));
+  --pm-border-strong: var(--border-strong, rgba(15, 23, 42, 0.18));
+  --pm-ink: var(--text-1, #0f172a);
+  --pm-muted: var(--text-3, #64748b);
+  --pm-subtle: var(--text-4, #94a3b8);
+  --pm-accent: var(--glass-accent, #2563eb);
+  --pm-accent-hover: var(--glass-accent-hover, #1d4ed8);
+  --pm-spotlight: var(--accent-soft, rgba(37, 99, 235, 0.08));
+  --pm-modal-bg: var(--glass-solid, #ffffff);
+  --pm-kbd-bg: var(--surface-3, rgba(15, 23, 42, 0.07));
+}
+
 /* ===== 顶部标题栏 ===== */
 .pm-header {
   display: flex;
@@ -992,13 +1009,13 @@ onUnmounted(() => {
   gap: 8px;
   padding: 10px 14px;
   border-radius: 10px;
-  border: 1px solid rgba(239, 68, 68, 0.28);
-  background: rgba(239, 68, 68, 0.08);
-  color: #f87171;
+  border: 1px solid color-mix(in srgb, var(--err, #ef4444) 32%, transparent);
+  background: var(--err-bg, rgba(239, 68, 68, 0.08));
+  color: var(--err, #f87171);
   font-size: 12.5px;
 }
 :global(:root:not([data-rust-theme=dark]) .pm-banner.error) {
-  color: #b91c1c;
+  color: var(--err, #b91c1c);
 }
 
 .pm-hero {
@@ -1013,8 +1030,8 @@ onUnmounted(() => {
   box-shadow: var(--pm-shadow);
 }
 .pm-hero.has-updates {
-  border-color: rgba(59, 130, 246, 0.34);
-  background: linear-gradient(120deg, rgba(59, 130, 246, 0.11) 0%, var(--pm-card-bg) 70%);
+  border-color: color-mix(in srgb, var(--pm-accent) 34%, transparent);
+  background: linear-gradient(120deg, var(--accent-soft, rgba(59, 130, 246, 0.11)) 0%, var(--pm-card-bg) 70%);
 }
 .pm-hero-left {
   display: flex;
@@ -1029,7 +1046,7 @@ onUnmounted(() => {
   height: 34px;
   border-radius: 10px;
   flex-shrink: 0;
-  background: rgba(59, 130, 246, 0.14);
+  background: var(--accent-soft, rgba(59, 130, 246, 0.14));
   color: var(--pm-accent);
 }
 .pm-hero-copy {
@@ -1194,9 +1211,9 @@ onUnmounted(() => {
   border-radius: 50%;
   background: currentColor;
 }
-.pm-status[data-tone="ok"] { color: #10b981; border-color: rgba(16, 185, 129, 0.28); background: rgba(16, 185, 129, 0.1); }
-.pm-status[data-tone="accent"] { color: var(--pm-accent); border-color: rgba(59, 130, 246, 0.3); background: rgba(59, 130, 246, 0.12); }
-.pm-status[data-tone="err"] { color: #ef4444; border-color: rgba(239, 68, 68, 0.28); background: rgba(239, 68, 68, 0.1); }
+.pm-status[data-tone="ok"] { color: var(--ok, #10b981); border-color: color-mix(in srgb, var(--ok, #10b981) 30%, transparent); background: var(--ok-bg, rgba(16, 185, 129, 0.1)); }
+.pm-status[data-tone="accent"] { color: var(--pm-accent); border-color: color-mix(in srgb, var(--pm-accent) 32%, transparent); background: var(--accent-soft, rgba(59, 130, 246, 0.12)); }
+.pm-status[data-tone="err"] { color: var(--err, #ef4444); border-color: color-mix(in srgb, var(--err, #ef4444) 30%, transparent); background: var(--err-bg, rgba(239, 68, 68, 0.1)); }
 .pm-status[data-tone="muted"] { opacity: 0.72; }
 
 .pm-card-desc {
@@ -1244,10 +1261,10 @@ onUnmounted(() => {
   position: relative;
   margin: 0;
   font-size: 11.5px;
-  color: #f87171;
+  color: var(--err, #f87171);
 }
 :global(:root:not([data-rust-theme=dark]) .pm-inline-warn) {
-  color: #dc2626;
+  color: var(--err, #dc2626);
 }
 
 .pm-bg-bar {
@@ -1525,10 +1542,10 @@ onUnmounted(() => {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #10b981;
+  background: var(--ok, #10b981);
 }
 .pm-toast.error .pm-toast-dot {
-  background: #ef4444;
+  background: var(--err, #ef4444);
 }
 
 /* ===== 详情与确认弹窗 ===== */

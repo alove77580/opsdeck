@@ -753,6 +753,7 @@ fn open_plugin_market_with_target(
             Some(json!({ "id": id, "channel": channel.unwrap_or("") }));
     }
     if let Some(window) = app.get_webview_window("plugin-market") {
+        let _ = window.eval(&crate::gateway::appearance_sync_script());
         if let Some(id) = plugin_id {
             let payload = json!({ "id": id, "channel": channel.unwrap_or("") });
             let _ = window.eval(format!(

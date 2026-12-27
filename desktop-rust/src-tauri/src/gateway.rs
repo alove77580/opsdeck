@@ -104,10 +104,39 @@ pub fn appearance_sync_script() -> String {
     } else {
         "none"
     };
+    let (light_tokens, dark_tokens) = crate::theme_tokens::host_theme_tokens_json(safe_skin);
+    let token_keys = serde_json::to_string(crate::theme_tokens::HOST_THEME_TOKEN_KEYS)
+        .unwrap_or_else(|_| "[]".into());
     format!(
-        "(function(){{var t='{}',g='{}',s='{}',d='{}';var apply=function(){{var r=t==='system'?(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):t;if(document.documentElement){{document.documentElement.dataset.rustTheme=r;document.documentElement.dataset.rustGlass=g;document.documentElement.dataset.rustSkin=s;document.documentElement.dataset.rustDecor=d;}}window.dispatchEvent(new CustomEvent('yunduo:theme-sync',{{detail:{{theme:t,resolvedTheme:r,glass:g,skin:s,decor:d}}}}));}};apply();if(document.readyState==='loading'){{document.addEventListener('DOMContentLoaded',apply,{{once:true}});}}}})();",
-        safe_theme, safe_glass, safe_skin, safe_decor
+        "(function(){{var t='{}',g='{}',s='{}',d='{}',L={},D={},K={};var apply=function(){{var st=window.__yunduoThemeState||{{t:t,g:g,s:s,d:d,L:L,D:D,K:K}};var r=st.t==='system'?(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):st.t;var tok=r==='dark'?st.D:st.L;var root=document.documentElement;if(root){{root.dataset.rustTheme=r;root.dataset.rustGlass=st.g;root.dataset.rustSkin=st.s;root.dataset.rustDecor=st.d;if(st.s==='default'){{for(var i=0;i<st.K.length;i++){{root.style.removeProperty(st.K[i]);}}}}else{{for(var k in tok){{root.style.setProperty(k,tok[k]);}}}}}}window.dispatchEvent(new CustomEvent('yunduo:theme-sync',{{detail:{{theme:st.t,resolvedTheme:r,glass:st.g,skin:st.s,decor:st.d,tokens:tok}}}}));}};window.__yunduoThemeState={{t:t,g:g,s:s,d:d,L:L,D:D,K:K,apply:apply}};if(!window.__yunduoThemeMediaBound&&window.matchMedia){{window.__yunduoThemeMediaBound=true;var mq=window.matchMedia('(prefers-color-scheme: dark)');var onMq=function(){{if(window.__yunduoThemeState&&window.__yunduoThemeState.t==='system')window.__yunduoThemeState.apply();}};if(mq.addEventListener)mq.addEventListener('change',onMq);else if(mq.addListener)mq.addListener(onMq);}}apply();if(document.readyState==='loading'){{document.addEventListener('DOMContentLoaded',apply,{{once:true}});}}}})();",
+        safe_theme, safe_glass, safe_skin, safe_decor, light_tokens, dark_tokens, token_keys
     )
+}
+
+/// 供独立插件标题栏切换浅/深色时回传宿主：严格校验白名单、原子持久化并广播全部窗口。
+pub async fn set_theme_from_plugin(app: &tauri::AppHandle, theme: &str) -> Result<String, String> {
+    if !matches!(theme, "light" | "dark" | "system") {
+        return Err("主题选项无效".into());
+    }
+    let session = app
+        .try_state::<PluginSession>()
+        .ok_or_else(|| "桌面服务尚未就绪".to_owned())?;
+    let state = session.0.clone();
+    let _guard = state.connecting.lock().await;
+    let mut config = state.config.read().await.clone();
+    config.theme = theme.into();
+    let temporary = state.config_path.with_extension("tmp");
+    let raw = serde_json::to_vec_pretty(&config).map_err(|_| "桌面设置序列化失败".to_owned())?;
+    std::fs::write(&temporary, raw)
+        .and_then(|_| std::fs::rename(&temporary, &state.config_path))
+        .map_err(|_| "无法保存外观设置".to_owned())?;
+    *state.config.write().await = config.clone();
+    set_current_appearance(&config.theme, &config.glass);
+    let sync_js = appearance_sync_script();
+    for (_label, win) in state.app.webview_windows() {
+        let _ = win.eval(&sync_js);
+    }
+    Ok(config.theme)
 }
 
 pub fn default_endpoints() -> Vec<String> {

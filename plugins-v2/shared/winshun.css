@@ -4,34 +4,34 @@
  */
 
 .ws-shell {
-  --ws-bg: #f5f6f8;
-  --ws-card: #ffffff;
-  --ws-card-sub: #f8fafc;
-  --ws-soft: rgba(15, 23, 42, 0.04);
-  --ws-soft-hover: rgba(15, 23, 42, 0.07);
-  --ws-border: rgba(15, 23, 42, 0.09);
-  --ws-border-strong: rgba(15, 23, 42, 0.16);
-  --ws-ink: #0f172a;
-  --ws-muted: #64748b;
-  --ws-subtle: #94a3b8;
-  --ws-accent: #2563eb;
-  --ws-accent-hover: #1d4ed8;
-  --ws-accent-soft: rgba(37, 99, 235, 0.1);
-  --ws-btn-primary-bg: #18181b;
-  --ws-btn-primary-hover: #27272a;
-  --ws-btn-primary-text: #ffffff;
-  --ws-btn-primary-border: rgba(15, 23, 42, 0.08);
-  --ws-ok: #059669;
-  --ws-ok-soft: rgba(16, 185, 129, 0.1);
-  --ws-ok-border: rgba(16, 185, 129, 0.28);
-  --ws-warn: #d97706;
-  --ws-warn-soft: rgba(245, 158, 11, 0.11);
-  --ws-warn-border: rgba(245, 158, 11, 0.3);
-  --ws-danger: #dc2626;
-  --ws-danger-soft: rgba(239, 68, 68, 0.1);
-  --ws-danger-border: rgba(239, 68, 68, 0.28);
-  --ws-input: #f8fafc;
-  --ws-code-bg: #f8fafc;
+  --ws-bg: var(--host-bg, #f5f6f8);
+  --ws-card: var(--host-card, #ffffff);
+  --ws-card-sub: var(--host-card-sub, #f8fafc);
+  --ws-soft: var(--host-soft, rgba(15, 23, 42, 0.04));
+  --ws-soft-hover: var(--host-soft-hover, rgba(15, 23, 42, 0.07));
+  --ws-border: var(--host-border, rgba(15, 23, 42, 0.09));
+  --ws-border-strong: var(--host-border-strong, rgba(15, 23, 42, 0.16));
+  --ws-ink: var(--host-ink, #0f172a);
+  --ws-muted: var(--host-muted, #64748b);
+  --ws-subtle: var(--host-subtle, #94a3b8);
+  --ws-accent: var(--host-accent, #2563eb);
+  --ws-accent-hover: var(--host-accent-hover, #1d4ed8);
+  --ws-accent-soft: var(--host-accent-soft, rgba(37, 99, 235, 0.1));
+  --ws-btn-primary-bg: var(--host-btn-primary-bg, #18181b);
+  --ws-btn-primary-hover: var(--host-btn-primary-hover, #27272a);
+  --ws-btn-primary-text: var(--host-btn-primary-text, #ffffff);
+  --ws-btn-primary-border: var(--host-btn-primary-border, rgba(15, 23, 42, 0.08));
+  --ws-ok: var(--host-ok, #059669);
+  --ws-ok-soft: var(--host-ok-soft, rgba(16, 185, 129, 0.1));
+  --ws-ok-border: var(--host-ok-border, rgba(16, 185, 129, 0.28));
+  --ws-warn: var(--host-warn, #d97706);
+  --ws-warn-soft: var(--host-warn-soft, rgba(245, 158, 11, 0.11));
+  --ws-warn-border: var(--host-warn-border, rgba(245, 158, 11, 0.3));
+  --ws-danger: var(--host-danger, #dc2626);
+  --ws-danger-soft: var(--host-danger-soft, rgba(239, 68, 68, 0.1));
+  --ws-danger-border: var(--host-danger-border, rgba(239, 68, 68, 0.28));
+  --ws-input: var(--host-input, #f8fafc);
+  --ws-code-bg: var(--host-code-bg, #f8fafc);
   --ws-font-mono: "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
 
   display: flex;
@@ -48,34 +48,34 @@
 :root[data-rust-theme=dark] .ws-shell,
 :root[data-theme=dark] .ws-shell {
   color-scheme: dark;
-  --ws-bg: #17191e;
-  --ws-card: #1f2229;
-  --ws-card-sub: #191c22;
-  --ws-soft: rgba(255, 255, 255, 0.045);
-  --ws-soft-hover: rgba(255, 255, 255, 0.08);
-  --ws-border: rgba(255, 255, 255, 0.085);
-  --ws-border-strong: rgba(255, 255, 255, 0.16);
-  --ws-ink: #f1f5f9;
-  --ws-muted: #9aa4b4;
-  --ws-subtle: #6e7787;
-  --ws-accent: #3b82f6;
-  --ws-accent-hover: #60a5fa;
-  --ws-accent-soft: rgba(59, 130, 246, 0.14);
-  --ws-btn-primary-bg: #eceef2;
-  --ws-btn-primary-hover: #ffffff;
-  --ws-btn-primary-text: #14161a;
-  --ws-btn-primary-border: rgba(255, 255, 255, 0.12);
-  --ws-ok: #10b981;
-  --ws-ok-soft: rgba(16, 185, 129, 0.12);
-  --ws-ok-border: rgba(16, 185, 129, 0.28);
-  --ws-warn: #f59e0b;
-  --ws-warn-soft: rgba(245, 158, 11, 0.12);
-  --ws-warn-border: rgba(245, 158, 11, 0.3);
-  --ws-danger: #f87171;
-  --ws-danger-soft: rgba(239, 68, 68, 0.12);
-  --ws-danger-border: rgba(239, 68, 68, 0.3);
-  --ws-input: rgba(255, 255, 255, 0.05);
-  --ws-code-bg: #14171c;
+  --ws-bg: var(--host-bg, #17191e);
+  --ws-card: var(--host-card, #1f2229);
+  --ws-card-sub: var(--host-card-sub, #191c22);
+  --ws-soft: var(--host-soft, rgba(255, 255, 255, 0.045));
+  --ws-soft-hover: var(--host-soft-hover, rgba(255, 255, 255, 0.08));
+  --ws-border: var(--host-border, rgba(255, 255, 255, 0.085));
+  --ws-border-strong: var(--host-border-strong, rgba(255, 255, 255, 0.16));
+  --ws-ink: var(--host-ink, #f1f5f9);
+  --ws-muted: var(--host-muted, #9aa4b4);
+  --ws-subtle: var(--host-subtle, #6e7787);
+  --ws-accent: var(--host-accent, #3b82f6);
+  --ws-accent-hover: var(--host-accent-hover, #60a5fa);
+  --ws-accent-soft: var(--host-accent-soft, rgba(59, 130, 246, 0.14));
+  --ws-btn-primary-bg: var(--host-btn-primary-bg, #eceef2);
+  --ws-btn-primary-hover: var(--host-btn-primary-hover, #ffffff);
+  --ws-btn-primary-text: var(--host-btn-primary-text, #14161a);
+  --ws-btn-primary-border: var(--host-btn-primary-border, rgba(255, 255, 255, 0.12));
+  --ws-ok: var(--host-ok, #10b981);
+  --ws-ok-soft: var(--host-ok-soft, rgba(16, 185, 129, 0.12));
+  --ws-ok-border: var(--host-ok-border, rgba(16, 185, 129, 0.28));
+  --ws-warn: var(--host-warn, #f59e0b);
+  --ws-warn-soft: var(--host-warn-soft, rgba(245, 158, 11, 0.12));
+  --ws-warn-border: var(--host-warn-border, rgba(245, 158, 11, 0.3));
+  --ws-danger: var(--host-danger, #f87171);
+  --ws-danger-soft: var(--host-danger-soft, rgba(239, 68, 68, 0.12));
+  --ws-danger-border: var(--host-danger-border, rgba(239, 68, 68, 0.3));
+  --ws-input: var(--host-input, rgba(255, 255, 255, 0.05));
+  --ws-code-bg: var(--host-code-bg, #14171c);
 }
 
 /* 统一克制标题栏，去掉多余炫光背景，与工具栏自然衔接 */
@@ -266,7 +266,7 @@
 }
 
 .ws-notice.info {
-  border-color: rgba(59, 130, 246, 0.25);
+  border-color: color-mix(in srgb, var(--ws-accent) 28%, transparent);
   background: var(--ws-accent-soft);
   color: var(--ws-ink);
 }
@@ -319,7 +319,7 @@
 
 .ws-shell .ws-btn.active {
   background: var(--ws-accent-soft);
-  border-color: rgba(59, 130, 246, 0.38);
+  border-color: color-mix(in srgb, var(--ws-accent) 38%, transparent);
   color: var(--ws-accent);
 }
 
@@ -330,8 +330,8 @@
 }
 
 .ws-shell .ws-btn.danger:hover:not(:disabled) {
-  background: rgba(239, 68, 68, 0.18);
-  border-color: rgba(239, 68, 68, 0.45);
+  background: color-mix(in srgb, var(--ws-danger) 18%, transparent);
+  border-color: color-mix(in srgb, var(--ws-danger) 45%, transparent);
 }
 
 .ws-shell .ws-btn.sm {
@@ -475,7 +475,7 @@
 .ws-shell .ws-select:focus,
 .ws-shell .ws-textarea:focus {
   border-color: var(--ws-accent);
-  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.18);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ws-accent) 20%, transparent);
 }
 
 .ws-shell .ws-select option {
@@ -574,7 +574,7 @@
 .ws-tag.accent {
   color: var(--ws-accent);
   background: var(--ws-accent-soft);
-  border-color: rgba(59, 130, 246, 0.25);
+  border-color: color-mix(in srgb, var(--ws-accent) 28%, transparent);
 }
 
 .ws-tag.ok {
@@ -605,7 +605,7 @@
 
 .ws-dot.ok {
   background: var(--ws-ok);
-  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ws-ok) 20%, transparent);
 }
 
 /* 表格 */
@@ -699,7 +699,7 @@
 
 .ws-shell .ws-list-item.active {
   background: var(--ws-accent-soft);
-  border-color: rgba(59, 130, 246, 0.4);
+  border-color: color-mix(in srgb, var(--ws-accent) 40%, transparent);
 }
 
 /* 空态 */
