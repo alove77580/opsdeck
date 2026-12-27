@@ -15,6 +15,7 @@ import PlanAvatar from './PlanAvatar.vue'
 import { performanceManaged, performanceMode, setPerformanceMode } from './performanceMode'
 import ContainerBrowser from './ContainerBrowser.vue'
 const JarContainerCreateModal = defineAsyncComponent(() => import('./JarContainerCreateModal.vue'))
+const ServerEnvSetupModal = defineAsyncComponent(() => import('./ServerEnvSetupModal.vue'))
 import DockerCleanup from './DockerCleanup.vue'
 import { version as packageVersion } from '../package.json'
 const appVersion = ref(import.meta.env.VITE_APP_VERSION || packageVersion)
@@ -359,7 +360,7 @@ function containerTabKeydown(event: KeyboardEvent) {
   tabs[next]?.click(); tabs[next]?.focus()
 }
 const activeTasks = computed(() => tasks.value.filter(t => ['running', 'queued', 'interrupted'].includes(t.status)))
-const taskKind = (t: Task) => ({ site: '前端发布', rollback: '恢复旧版', script: '脚本执行', compose: '批量发布', container: '容器操作', cleanup: '资源清理' } as Record<string, string>)[t.kind] || 'JAR 发布'
+const taskKind = (t: Task) => ({ site: '前端发布', rollback: '恢复旧版', script: '脚本执行', compose: '批量发布', container: '容器操作', cleanup: '资源清理', env_install: '环境配置' } as Record<string, string>)[t.kind] || 'JAR 发布'
 const sites = computed(() => (discovered.value?.sites || []).filter(s => (!primarySitesOnly.value || (s.valid && !s.link)) && matches(s.name + (s.note || '') + s.domains.join(' ') + s.realPath)))
 watch([user, tasks, serverId, taskOpen, taskId, companionEnabled, showAssistant, desktopPetEnabled, assistantOpen], () => {
   presentation.account = user.value?.id || ''
@@ -646,7 +647,7 @@ function navigate(id: string) {
   if (enforceServerSetup(true)) return
   query.value = ''; page.value = head; history.replaceState(null, '', `#${head}`); if (head !== 'logs') disconnectLogs()
 }
-function changeServer() { disconnectLogs(); query.value = ''; void loadResources() }
+function changeServer() { envSetupOpen.value = false; disconnectLogs(); query.value = ''; void loadResources() }
 function startServerSwitch(target: Server) {
   if (!target.id || target.id === serverId.value || busy.value || switchingServer.value || productionPrompt.value) return
   switchDestination.value = { ...target }
@@ -694,7 +695,36 @@ async function loadResources() {
   } catch { /* 快照不可读时仍尝试读取服务器现状。 */ }
   if (generation === discoveryGeneration) await refreshResources(id, generation, false)
 }
+const envSetupOpen = ref(false)
+const pendingEnvAutoOpen = ref('')
+function envSetupDismissed(id: string) { try { return localStorage.getItem(`autoship-env-dismiss-${id}`) === '1' } catch { return false } }
+function detectEnvIssues(env?: ServerEnvironment) {
+  if (!env) return [] as string[]
+  const issues: string[] = []
+  const dockerStatus = env.dockerStatus || (env.dockerAvailable ? 'ready' : 'missing')
+  if (dockerStatus === 'missing') issues.push('Docker 未安装')
+  else if (dockerStatus === 'stopped') issues.push('Docker 未启动')
+  else if (dockerStatus === 'no_permission') issues.push('Docker 无访问权限')
+  else if (!env.composeAvailable) issues.push('缺 Compose v2')
+  if (!env.webServers?.length && !env.containerWebDetected) issues.push('未发现 Web 服务')
+  return issues
+}
+const envIssues = computed(() => detectEnvIssues(discovered.value?.environment))
+const envBannerVisible = computed(() => ['overview', 'sites', 'containers'].includes(page.value) && !!current.value && !!discovered.value?.environment && envIssues.value.length > 0)
+const envMirrorHint = computed(() => {
+  const rec = discovered.value?.environment?.recommendedMirror
+  if (rec === 'aliyun') return '推荐阿里云源'
+  if (rec === 'tuna') return '推荐清华源'
+  if (rec === 'official') return '推荐官方源'
+  return ''
+})
+async function envInstallStarted(task: Task) {
+  envSetupOpen.value = false
+  await reload()
+  openTask(task.id)
+}
 async function refreshResources(id: string, generation: number, manual: boolean) {
+  const hadCached = !!discovered.value
   discovering.value = true
   discoveryError.value = ''
   try {
@@ -704,6 +734,11 @@ async function refreshResources(id: string, generation: number, manual: boolean)
     discovered.value = result
     discoveryStale.value = false
     if (manual) toast('已更新网站、容器和备份目录信息')
+    const shouldAutoOpen = !manual && (pendingEnvAutoOpen.value === id || !hadCached)
+    if (pendingEnvAutoOpen.value === id) pendingEnvAutoOpen.value = ''
+    if (shouldAutoOpen && !envSetupDismissed(id) && detectEnvIssues(result.environment).length > 0) {
+      envSetupOpen.value = true
+    }
   } catch (e) {
     if (generation !== discoveryGeneration) return
     discoveryStale.value = !!discovered.value
@@ -743,7 +778,7 @@ async function repairContainerBuild(container: Container) {
 }
 // 操作完成后更新容器状态，避免按钮继续使用操作前的快照。
 watch(tasks, (latest, previous) => {
-  if (latest.some(task => ['container', 'cleanup'].includes(task.kind) && task.serverId === serverId.value && !['queued', 'running'].includes(task.status) && previous.some(old => old.id === task.id && ['queued', 'running'].includes(old.status)))) void discover()
+  if (latest.some(task => ['container', 'cleanup', 'env_install'].includes(task.kind) && task.serverId === serverId.value && !['queued', 'running'].includes(task.status) && previous.some(old => old.id === task.id && ['queued', 'running'].includes(old.status)))) void discover()
 })
 function serverJarDirs(s?: Server) { return s?.jarDirs?.length ? s.jarDirs : [s?.jarDir || '/ldmc'] }
 function editServer(s?: Server) { serverResourcePreview.value = null; if (s) void api<Discovery | null>(`/api/servers/${s.id}/discovery`).then(d => { if (serverForm.id === s.id) serverResourcePreview.value = d }).catch(() => {}); Object.assign(serverForm, { id: s?.id || '', name: s?.name || '', host: s?.host || '', port: s?.port || 22, username: s?.username || '', fingerprint: s?.fingerprint || '', password: '', privateKey: '', passphrase: '', backupDir: s?.backupDir || '', jarDirsText: serverJarDirs(s).join('\n'), jarConcurrency: s?.jarConcurrency || 0, readOnly: s?.readOnly ?? true, production: s?.production ?? false }); detectedFingerprint.value = ''; showServer.value = true }
@@ -760,13 +795,19 @@ async function testServerConnection(server: Server) {
     }
   })
 }
-async function saveServer() { await perform('保存中', async () => { const { jarDirsText, ...connection } = serverForm; const jarDirs = jarDirsText.split(/\r?\n/).map(dir => dir.trim()).filter(Boolean); if (!jarDirs.length) throw new Error('请至少填写一个 JAR 目录'); const saved = await post<Server>('/api/servers', { ...connection, jarDirs }); showServer.value = false; serverForm.password = ''; serverForm.privateKey = ''; serverForm.passphrase = ''; await reload(); serverId.value = saved.id; changeServer(); toast('服务器已保存，可执行只读发现') }) }
+async function saveServer() { await perform('保存中', async () => { const { jarDirsText, ...connection } = serverForm; const isNew = !connection.id; const jarDirs = jarDirsText.split(/\r?\n/).map(dir => dir.trim()).filter(Boolean); if (!jarDirs.length) throw new Error('请至少填写一个 JAR 目录'); const saved = await post<Server>('/api/servers', { ...connection, jarDirs }); showServer.value = false; serverForm.password = ''; serverForm.privateKey = ''; serverForm.passphrase = ''; if (isNew) pendingEnvAutoOpen.value = saved.id; await reload(); serverId.value = saved.id; changeServer(); toast(isNew ? '服务器已保存，正在自动探测运行环境' : '服务器已保存，可执行只读发现') }) }
 function envBadges(env?: ServerEnvironment) {
   if (!env) return [] as { label: string; cls: string }[]
   const badges: { label: string; cls: string }[] = []
   for (const panel of env.panels || []) badges.push({ label: panel, cls: panel === '原生 Linux' ? 'neutral' : 'green' })
   if (env.webServers?.length) badges.push({ label: env.webServers.includes('openresty') ? '原生 OpenResty' : '原生 Nginx', cls: 'purple' })
-  if (!env.dockerAvailable) badges.push({ label: '无 Docker', cls: 'neutral' })
+  const dockerStatus = env.dockerStatus || (env.dockerAvailable ? 'ready' : 'missing')
+  if (dockerStatus === 'missing') badges.push({ label: '无 Docker', cls: 'neutral' })
+  else if (dockerStatus === 'stopped') badges.push({ label: 'Docker 未启动', cls: 'warn' })
+  else if (dockerStatus === 'no_permission') badges.push({ label: 'Docker 无权限', cls: 'warn' })
+  else if (!env.composeAvailable) badges.push({ label: '缺 Compose', cls: 'warn' })
+  if (env.region === 'cn') badges.push({ label: '国内网络', cls: 'green' })
+  else if (env.region === 'global') badges.push({ label: '国际网络', cls: 'purple' })
   return badges
 }
 function openRelease(kind: 'site' | 'jar', site?: Site, container?: Container) { if (discovering.value || discoveryStale.value) { toast('请先成功更新资源后再发布', true); return }; if (current.value?.readOnly) { toast('服务器为只读模式，请先由管理员启用发布', true); return }; releaseStep.value = 1; releaseSeq.value++; releaseDatabase.value = null; releaseDatabaseReady.value = true; release.value = { kind, site, container }; Object.assign(releaseForm, { scheduledFor: '', artifactId: installChoices.value[0]?.id || '', sharedConfirmed: false, externalUpload: false, uploadDir: kind === 'jar' && installChoices.value[0]?.uploadDirs?.length === 1 ? installChoices.value[0]!.uploadDirs![0] : '' }); releaseMountReady.value = false; releaseOpen.value = true }
@@ -1346,6 +1387,14 @@ defineExpose({ openDesktopPanel })
       <div v-show="workspace !== 'terminal'" class="primary-pane">
       <div v-show="workspace === 'release' || workspace === 'servers'" class="content">
         <div v-if="discoveryError && page !== 'database-releases'" class="warning"><strong>自动更新资源失败</strong><p>{{ discoveryError }}。{{ discovered ? '已保留上次成功结果，仅供查看；重新发现成功后可发布。' : '请检查服务器连接配置后重新发现。' }}</p></div>
+        <div v-if="envBannerVisible" class="env-recommend-banner" role="status">
+          <Icon name="cpu" :size="16" />
+          <div class="env-recommend-banner-text">
+            <strong>检测到待完善运行环境：{{ envIssues.join('、') }}</strong>
+            <span class="muted">已根据探测结果匹配安装或修复建议<template v-if="envMirrorHint">（{{ envMirrorHint }}）</template>。</span>
+          </div>
+          <button type="button" class="secondary env-recommend-btn" @click="envSetupOpen = true">查看与推荐安装</button>
+        </div>
 
         <template v-if="page === 'overview'">
           <ReleaseOverview :account="user.id" :server="current" :server-count="servers.length" :tasks="tasks" :discovery="discovered" :stale="discoveryStale || !!discoveryError" :discovering="discovering" :admin="admin" :can-view-tasks="can('task.view')" @navigate="navigate" @task="openTask" @add-server="editServer()" />
@@ -1418,6 +1467,7 @@ defineExpose({ openDesktopPanel })
   <TaskDialog v-if="chosenTask" :key="chosenTask.id" :task="chosenTask" :can-schedule="(user?.id === chosenTask.actorId || authz.data?.super) && can(chosenTask.kind === 'site' ? 'site.release' : 'container.release')" @schedule-changed="reload" :open="taskOpen" :can-write="canAny('backup.restore', 'task.resolve')" :busy="!!busy" @close="taskOpen = false" @closed="taskId = ''" @resolve-remote="resolveRemote" :can-resolve-database="!!(user?.id === chosenTask.actorId || authz.data?.super) && can('task.resolve') && can('database.release')" @resolve-database="resolveDatabase" @inspect="inspect" @rollback="rollback" @ask="t => openAIQuestion(t.id)" :admin="can('backup.delete')" @restore-database="restoreDatabase" @drop-database-backups="dropDatabaseBackups" />
   <CommandPalette v-if="user" :open="commandPaletteOpen" :items="commandPaletteItems" @close="commandPaletteOpen = false" />
   <JarContainerCreateModal :open="createContainerOpen" :server="current || null" :discovery="discovered" :artifacts="artifacts" @close="createContainerOpen = false" @uploaded="createContainerUploaded" @created="jarContainerCreated" />
+  <ServerEnvSetupModal :open="envSetupOpen" :server="current || null" :busy="!!busy" @close="envSetupOpen = false" @started="envInstallStarted" @notify="toast" />
   <JarReuseDialog />
   <SpringModal :open="localCredOpen" :locked="localCredSaving" @close="localCredOpen = false">
     <form class="modal" @submit.prevent="submitLocalCredentials(false)">
@@ -1461,6 +1511,12 @@ defineExpose({ openDesktopPanel })
 .notif-page-tabs button.active{background:var(--surface);color:var(--text-1);box-shadow:0 1px 4px rgb(15 23 42 / .08)}
 .ai-insight-button:hover{background:var(--surface-2);color:var(--accent)}
 .env-badge-group{display:inline-flex;gap:6px;margin-left:8px;vertical-align:middle;flex-wrap:wrap}
+.badge.warn{color:var(--warn);background:var(--warn-bg)}
+.env-recommend-banner{display:flex;align-items:center;gap:12px;padding:10px 14px;margin-bottom:14px;border:1px solid color-mix(in srgb,var(--warn) 35%,var(--border));border-radius:10px;background:var(--warn-bg);color:var(--text-1);flex-wrap:wrap}
+.env-recommend-banner>svg{color:var(--warn);flex-shrink:0}
+.env-recommend-banner-text{flex:1;min-width:220px;display:flex;flex-direction:column;gap:2px;font-size:12.5px}
+.env-recommend-banner-text span{font-size:11.5px}
+.env-recommend-btn{flex-shrink:0;font-size:12px;min-height:30px}
 .cmdp-trigger-btn{display:inline-flex;align-items:center;gap:6px;flex-shrink:0;white-space:nowrap;height:28px;padding:0 9px;border-radius:8px;border:1px solid var(--border);background:var(--surface-2);color:var(--text-2);font-size:12px;line-height:1;cursor:pointer;transition:border-color .16s ease,color .16s ease,background-color .16s ease}
 .cmdp-trigger-btn:hover{border-color:var(--accent);color:var(--text-1);background:var(--surface)}
 .cmdp-trigger-btn span{white-space:nowrap}

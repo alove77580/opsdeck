@@ -301,7 +301,7 @@ func (a *App) notificationSiteNote(task Task) string {
 
 func (a *App) notifyTask(task Task, channels []NotificationChannel) {
 	// 脚本输出可能包含业务敏感信息；这里只通知发布、批量发布及恢复任务。
-	if task.Kind == "script" || task.Kind == "container" || task.Kind == "cleanup" {
+	if task.Kind == "script" || task.Kind == "container" || task.Kind == "cleanup" || task.Kind == "env_install" {
 		return
 	}
 	// 恢复任务自身会推送结果，原发布记录被标为已恢复时不重复发送同一次恢复通知。

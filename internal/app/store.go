@@ -129,7 +129,7 @@ func OpenStore(dir string) (*Store, error) {
 				s.state.Tasks[i].Events = append(s.state.Tasks[i].Events, Event{At: now, Message: "工具重启时任务尚在发布队列中，未执行远端发布；请重新确认后提交，不自动重放。"})
 				continue
 			}
-			if s.state.Tasks[i].Kind == "script" || s.state.Tasks[i].Kind == "compose" || s.state.Tasks[i].Kind == "container" || s.state.Tasks[i].Kind == "cleanup" {
+			if s.state.Tasks[i].Kind == "script" || s.state.Tasks[i].Kind == "compose" || s.state.Tasks[i].Kind == "container" || s.state.Tasks[i].Kind == "cleanup" || s.state.Tasks[i].Kind == "env_install" {
 				s.state.Tasks[i].Status = "interrupted"
 				now := time.Now()
 				s.state.Tasks[i].Finished = &now

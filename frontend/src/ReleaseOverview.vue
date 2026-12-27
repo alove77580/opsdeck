@@ -24,7 +24,7 @@ const period = computed(() => days.value === 1 ? '今日' : `近 ${days.value} �
 const scope = computed(() => JSON.stringify([props.account, props.server?.id, props.canViewTasks, days.value, selectedDate.value]))
 const read = conditionalReader<Overview>()
 const statuses: Record<string, string> = { scheduled: '定时待发布', running: '执行中', restoring: '恢复中', queued: '排队中', interrupted: '待核对', succeeded: '成功', partial: '部分成功', expired: '已失效', failed: '失败', cancelled: '已取消', rolled_back: '已自动恢复', restored: '已恢复旧版' }
-const kinds: Record<string, string> = { site: '前端发布', jar: 'JAR 发布', rollback: '恢复旧版', script: '脚本执行', compose: '批量发布', container: '容器操作', cleanup: '资源清理' }
+const kinds: Record<string, string> = { site: '前端发布', jar: 'JAR 发布', rollback: '恢复旧版', script: '脚本执行', compose: '批量发布', container: '容器操作', cleanup: '资源清理', env_install: '环境配置' }
 const time = (value: string) => formatTime(value, '—', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
 const rate = computed(() => data.value?.completed ? `${(data.value.succeeded / data.value.completed * 100).toFixed(1)}%` : '—')
 const maximum = computed(() => Math.max(1, ...(data.value?.days.map(day => day.total) || [])))
@@ -37,7 +37,13 @@ const envTags = computed(() => {
   const tags: { label: string; cls: string }[] = []
   for (const panel of env.panels || []) tags.push({ label: panel, cls: panel === '原生 Linux' ? 'neutral' : 'green' })
   if (env.webServers?.length) tags.push({ label: env.webServers.includes('openresty') ? '原生 OpenResty' : '原生 Nginx', cls: 'purple' })
-  if (!env.dockerAvailable) tags.push({ label: '无 Docker', cls: 'neutral' })
+  const dockerStatus = env.dockerStatus || (env.dockerAvailable ? 'ready' : 'missing')
+  if (dockerStatus === 'missing') tags.push({ label: '无 Docker', cls: 'neutral' })
+  else if (dockerStatus === 'stopped') tags.push({ label: 'Docker 未启动', cls: 'warn' })
+  else if (dockerStatus === 'no_permission') tags.push({ label: 'Docker 无权限', cls: 'warn' })
+  else if (!env.composeAvailable) tags.push({ label: '缺 Compose', cls: 'warn' })
+  if (env.region === 'cn') tags.push({ label: '国内网络', cls: 'green' })
+  else if (env.region === 'global') tags.push({ label: '国际网络', cls: 'purple' })
   return tags
 })
 const databaseFailed = (task: Task) => task.database && ['failed', 'partial'].includes(task.database.status)

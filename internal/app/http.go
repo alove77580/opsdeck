@@ -393,6 +393,8 @@ func (a *App) newHandler() http.Handler {
 	rt("POST /api/servers/{id}/test-connection", "server.test", a.testServerConnection)
 	rt("POST /api/servers/{id}/discover", "server.view", a.discoverHTTP)
 	rt("GET /api/servers/{id}/discovery", "server.view", a.cachedDiscoveryHTTP)
+	rt("GET /api/servers/{id}/environment/recommendations", "server.view", a.envRecommendationsHTTP)
+	rt("POST /api/servers/{id}/environment/install", "server.env.install", a.envInstallHTTP)
 	rt("GET /api/servers/{id}/container-stats", "container.view", a.containerStatsHTTP)
 	rt("GET /api/servers/{id}/container-networks", "container.view", a.containerNetworksHTTP)
 	rt("POST /api/servers/{id}/containers", "container.release", a.createContainerHTTP)

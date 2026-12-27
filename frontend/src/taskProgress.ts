@@ -67,6 +67,16 @@ export function taskProgress(task: Task) {
     const titles: Record<string, string> = { queued: '等待清理', running: '正在清理选中资源', succeeded: '资源清理完成', failed: '部分资源未清理，请核对日志', interrupted: '清理中断，等待核对' }
     return { labels, completed, successful, running: task.status === 'running', percent: completed / labels.length * 100, title: titles[task.status] || task.status }
   }
+  if (task.kind === 'env_install') {
+    const labels = ['环境预检', '执行安装或修复', '验证结果']
+    const successful = task.status === 'succeeded'
+    const has = (prefix: string) => task.events.some(event => event.message.startsWith(prefix))
+    let completed = has('环境预检通过：') ? 1 : 0
+    if (has('Docker 自检通过：') || has('nginx 安装完成：') || has('openresty 安装完成：') || has('已将用户 ') || has('全部选中环境操作已完成')) completed = 2
+    if (successful) completed = 3
+    const titles: Record<string, string> = { queued: '等待执行环境配置', running: '正在安装或修复运行环境', succeeded: '运行环境配置完成', failed: '运行环境配置失败', interrupted: '运行环境配置中断，等待核对' }
+    return { labels, completed, successful, running: task.status === 'running', percent: completed / labels.length * 100, title: titles[task.status] || task.status }
+  }
   if (isBuildRepairTask(task)) {
     const labels = ['核对容器与 JAR', '恢复并保存配方', '复核构建资料']
     const has = (prefix: string) => task.events.some(event => event.message.startsWith(prefix))

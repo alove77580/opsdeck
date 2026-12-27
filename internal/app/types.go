@@ -287,17 +287,34 @@ type ServerResources struct {
 }
 
 type ServerEnvironment struct {
-	OS               string   `json:"os"`               // 操作系统名称
-	Arch             string   `json:"arch"`             // 主机架构
-	User             string   `json:"user"`             // 当前登录用户名
-	IsRoot           bool     `json:"isRoot"`           // 是否为 root 用户
-	CanSudo          bool     `json:"canSudo"`          // 是否支持免密 sudo
-	DockerAvailable  bool     `json:"dockerAvailable"`  // Docker 服务是否可用
-	DockerVersion    string   `json:"dockerVersion"`    // Docker 版本号
-	ComposeAvailable bool     `json:"composeAvailable"` // Docker Compose 是否可用
-	WebServers       []string `json:"webServers"`       // 已探测的 Web 服务列表
-	SystemdAvailable bool     `json:"systemdAvailable"` // systemd 是否可用
-	Panels           []string `json:"panels"`           // 已识别的运维面板或系统特征
+	OS                   string   `json:"os"`                             // 操作系统名称
+	OSId                 string   `json:"osId,omitempty"`                 // /etc/os-release 中的 ID（小写）
+	OSVersionId          string   `json:"osVersionId,omitempty"`          // /etc/os-release 中的 VERSION_ID
+	OSLike               string   `json:"osLike,omitempty"`               // /etc/os-release 中的 ID_LIKE（小写）
+	Arch                 string   `json:"arch"`                           // 主机架构
+	PackageManager       string   `json:"packageManager,omitempty"`       // 包管理器：apt、dnf、yum、apk、zypper
+	HasCurl              bool     `json:"hasCurl,omitempty"`              // 是否已安装 curl
+	HasWget              bool     `json:"hasWget,omitempty"`              // 是否已安装 wget
+	User                 string   `json:"user"`                           // 当前登录用户名
+	IsRoot               bool     `json:"isRoot"`                         // 是否为 root 用户
+	CanSudo              bool     `json:"canSudo"`                        // 是否支持免密 sudo
+	InDockerGroup        bool     `json:"inDockerGroup,omitempty"`        // 当前用户是否属于 docker 组
+	DockerAvailable      bool     `json:"dockerAvailable"`                // Docker 服务是否可用
+	DockerStatus         string   `json:"dockerStatus,omitempty"`         // Docker 四态：ready、stopped、no_permission、missing
+	DockerBinary         string   `json:"dockerBinary,omitempty"`         // Docker 可执行文件路径
+	DockerVersion        string   `json:"dockerVersion"`                  // Docker 版本号
+	ComposeAvailable     bool     `json:"composeAvailable"`               // Docker Compose 是否可用
+	WebServers           []string `json:"webServers"`                     // 已探测的宿主机 Web 服务列表
+	ContainerWebDetected bool     `json:"containerWebDetected,omitempty"` // 是否检测到容器内 Web 服务
+	Port80InUse          bool     `json:"port80InUse,omitempty"`          // 80 端口是否正在监听
+	Port443InUse         bool     `json:"port443InUse,omitempty"`         // 443 端口是否正在监听
+	DiskRootFree         int64    `json:"diskRootFree,omitempty"`         // 根分区可用字节数
+	DiskDockerFree       int64    `json:"diskDockerFree,omitempty"`       // /var/lib/docker 所在分区可用字节数
+	SystemdAvailable     bool     `json:"systemdAvailable"`               // systemd 是否可用
+	Panels               []string `json:"panels"`                         // 已识别的运维面板或系统特征
+	Region               string   `json:"region,omitempty"`               // 网络地域推断：cn、global、unknown
+	RecommendedMirror    string   `json:"recommendedMirror,omitempty"`    // 默认推荐镜像源：aliyun、tuna、official
+	RegionReason         string   `json:"regionReason,omitempty"`         // 地域与镜像源推荐依据说明
 }
 
 type Discovery struct {
@@ -363,7 +380,7 @@ type Task struct {
 	ID              string            `json:"id"`                        // 资源唯一编号；服务器、账号、安装包和任务使用随机编号
 	ServerID        string            `json:"serverId"`                  // 任务所属服务器编号
 	ServerName      string            `json:"serverName"`                // 任务创建时的服务器名称快照
-	Kind            string            `json:"kind"`                      // 任务类型：site 前端、jar 后端、rollback 恢复、script 脚本、compose 批量发布、container 容器操作、cleanup 资源清理、database 独立数据库定时发布
+	Kind            string            `json:"kind"`                      // 任务类型：site 前端、jar 后端、rollback 恢复、script 脚本、compose 批量发布、container 容器操作、cleanup 资源清理、env_install 环境安装、database 独立数据库定时发布
 	Target          string            `json:"target"`                    // 网站编号、容器名称、远程脚本路径或 Compose 配置路径
 	TargetName      string            `json:"targetName"`                // 任务目标的显示名称快照
 	SiteNote        string            `json:"siteNote,omitempty"`        // 网站当前备注；查询任务时按服务器和网站编号补充，不改写历史名称

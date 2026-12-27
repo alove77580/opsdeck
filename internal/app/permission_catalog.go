@@ -93,6 +93,7 @@ var permissionCatalog = []Permission{
 
 	p("server.view", "服务器查看与只读资源发现", "服务器", "page", "server"),
 	p("server.manage", "服务器连接配置", "服务器", "action", "server", "server.view"),
+	p("server.env.install", "服务器运行环境安装与修复", "服务器", "action", "server", "server.view"),
 	p("server.test", "服务器连接测试", "服务器", "action", "server", "server.view"),
 	p("site.view", "网站查看", "网站", "page", "server", "server.view"),
 	p("site.note", "网站备注维护", "网站", "action", "server", "site.view"),

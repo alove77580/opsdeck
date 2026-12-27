@@ -332,19 +332,22 @@ func (a *App) runRemoteTask(s Server, t Task, u User, script string, p map[strin
 		return
 	}
 	defer c.Close()
-	if kind == "container" || kind == "cleanup" || kind == "compose" {
+	if kind == "container" || kind == "cleanup" || kind == "compose" || kind == "env_install" {
 		latest, err := a.store.server(s.ID)
 		if err != nil || latest.ReadOnly || !reflect.DeepEqual(latest, s) {
 			a.finish(t.ID, "failed", "服务器配置已变化，未执行远程操作，请重新确认")
 			return
 		}
-		// 连接建立后再次核对发起账号，避免已删除或降权的账号继续执行容器操作。
+		// 连接建立后再次核对发起账号，避免已删除或降权的账号继续执行容器或环境安装操作。
 		permission := "container.control"
 		if kind == "compose" || script == "repair_build.py" {
 			permission = "container.release"
 		}
 		if kind == "cleanup" {
 			permission = "container.cleanup"
+		}
+		if kind == "env_install" {
+			permission = "server.env.install"
 		}
 		authorized := a.userCanServer(context.Background(), u.ID, permission, s.ID)
 		if !authorized {
@@ -363,16 +366,16 @@ func (a *App) runRemoteTask(s Server, t Task, u User, script string, p map[strin
 		a.finish(t.ID, status, "远程任务失败或连接中断；请核对服务器状态，未自动重试")
 		return
 	}
-	if kind == "container" || kind == "compose" || kind == "cleanup" {
+	if kind == "container" || kind == "compose" || kind == "cleanup" || kind == "env_install" {
 		a.finish(t.ID, status, "")
 		return
 	}
 	a.finish(t.ID, "succeeded", "远程进程正常结束，详细结果见执行日志")
 }
 
-// remoteTaskStatus 要求容器、批量发布及资源清理返回明确结果，结果缺失时保留待核对状态。
+// remoteTaskStatus 要求容器、批量发布、资源清理及环境安装返回明确结果，结果缺失时保留待核对状态。
 func remoteTaskStatus(kind, result string, err error) string {
-	if kind == "container" || kind == "compose" || kind == "cleanup" {
+	if kind == "container" || kind == "compose" || kind == "cleanup" || kind == "env_install" {
 		if err != nil {
 			return "interrupted"
 		}
@@ -417,8 +420,8 @@ func (a *App) resolveRemoteTaskHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, e.Error())
 		return
 	}
-	if (t.Kind != "script" && t.Kind != "compose" && t.Kind != "container" && t.Kind != "cleanup") || t.Status != "interrupted" {
-		fail(w, 409, "只有待核对的脚本、批量任务、容器操作或资源清理可以结束记录")
+	if (t.Kind != "script" && t.Kind != "compose" && t.Kind != "container" && t.Kind != "cleanup" && t.Kind != "env_install") || t.Status != "interrupted" {
+		fail(w, 409, "只有待核对的脚本、批量任务、容器操作、资源清理或环境安装可以结束记录")
 		return
 	}
 	changed := false

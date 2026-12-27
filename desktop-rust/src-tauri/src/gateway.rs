@@ -254,6 +254,8 @@ fn decide_route(method: &str, path: &str, local_accelerate: bool) -> RouteTarget
             if !server_id.is_empty() && server_id != "probe" {
                 if sub == "discover"
                     || sub == "discovery"
+                    || sub == "environment/recommendations"
+                    || sub == "environment/install"
                     || sub == "test-connection"
                     || sub == "terminal"
                     || sub.starts_with("terminal/")
@@ -315,6 +317,7 @@ fn is_local_task_producing_path(method: &str, path: &str) -> bool {
                         | "container-control"
                         | "container-build-repair"
                         | "docker-cleanup"
+                        | "environment/install"
                 )
             {
                 return true;
@@ -420,7 +423,8 @@ fn local_access_checks(
             .filter(|(id, _)| !id.is_empty())
             .ok_or("服务器路径无效")?;
         let perm = match (method, sub) {
-            ("POST", "discover") | ("GET", "discovery") => "server.view",
+            ("POST", "discover") | ("GET", "discovery") | ("GET", "environment/recommendations") => "server.view",
+            ("POST", "environment/install") => "server.env.install",
             ("POST", "test-connection") => "server.test",
             ("GET", "terminal") | ("POST", "terminal/check") => "terminal.connect",
             ("GET", "files") => "terminal.files.view",
@@ -2608,6 +2612,8 @@ mod csp_tests {
             ("GET", "/api/local-sync/credentials-status"),
             ("POST", "/api/servers/srv-1/discover"),
             ("GET", "/api/servers/srv-1/discovery"),
+            ("GET", "/api/servers/srv-1/environment/recommendations"),
+            ("POST", "/api/servers/srv-1/environment/install"),
             ("POST", "/api/servers/srv-1/test-connection"),
             ("POST", "/api/servers/srv-1/terminal/check"),
             ("GET", "/api/servers/srv-1/terminal"),

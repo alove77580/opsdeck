@@ -22,6 +22,8 @@ func localReportPermission(kind string) (string, bool) {
 		return "script.execute", true
 	case "cleanup":
 		return "container.cleanup", true
+	case "env_install":
+		return "server.env.install", true
 	default:
 		return "", false
 	}

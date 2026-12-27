@@ -99,7 +99,13 @@ if environment.get('dockerAvailable'):
     except Exception as e:
         warnings.append(str(e))
 else:
-    warnings.append('未检测到可用的 Docker 服务或无访问权限，已跳过容器与镜像发现，继续探测宿主机站点')
+    status = environment.get('dockerStatus')
+    if status == 'no_permission':
+        warnings.append('检测到 Docker 已安装，但当前账号无访问权限，已跳过容器与镜像发现，继续探测宿主机站点')
+    elif status == 'stopped':
+        warnings.append('检测到 Docker 已安装但服务未启动，已跳过容器与镜像发现，继续探测宿主机站点')
+    else:
+        warnings.append('未检测到可用的 Docker 服务或无访问权限，已跳过容器与镜像发现，继续探测宿主机站点')
 
 for x in all_containers:
     cfg = x.get('Config', {})
@@ -143,7 +149,12 @@ for x in all_containers:
     containers.append({'id': x['Id'], 'name': name, 'image': cfg.get('Image', ''), 'state': x['State']['Status'], 'health': x['State'].get('Health', {}).get('Status', ''), 'composeFile': compose, 'project': labels.get('com.docker.compose.project', ''), 'service': service, 'jarPath': jar, 'dockerfile': recipe, 'buildSource': build_plan.get('source', ''), 'buildSourceKind': build_plan.get('sourceKind', ''), 'buildSourceSHA256': build_plan.get('sourceSHA256', ''), 'deployMode': mode, 'imageJarPath': image_jar, 'deployable': not bool(reason), 'reason': reason, 'logDirs': log_dirs, 'mounts': [{'source': m.get('Source', m.get('Name', '')), 'target': m.get('Destination', ''), 'type': m.get('Type', ''), 'readOnly': not m.get('RW', True)} for m in x.get('Mounts', [])]})
 
 used_site_ids = set()
-sites.extend(probe_container_nginx_sites(all_containers, allowed_site_roots, used_site_ids, warnings))
+container_sites = probe_container_nginx_sites(all_containers, allowed_site_roots, used_site_ids, warnings)
+environment['containerWebDetected'] = bool(container_sites) or any(
+    any(token in (c.get('Config', {}).get('Image', '') or '').lower() for token in ('nginx', 'openresty', 'caddy', 'traefik'))
+    for c in all_containers
+)
+sites.extend(container_sites)
 sites.extend(probe_host_nginx_sites(web_bins, allowed_site_roots, used_site_ids, warnings))
 sites.extend(probe_manual_sites(manual_sites, allowed_site_roots, used_site_ids))
 

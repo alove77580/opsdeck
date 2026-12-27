@@ -63,6 +63,13 @@ export function productionOperation(url: string, init: RequestInit = {}): Produc
   else if (action === 'container-control') { const labels: Record<string, string> = { start: '启动容器', restart: '重启容器', stop: '停止容器' }; title = labels[String(body.action || '')] || ''; target = String(body.container || ''); alwaysConfirm = true }
   else if (action === 'container-build-repair') { title = '修复容器构建资料'; target = String(body.container || '') + ' · 备份并恢复配方，不重启容器'; alwaysConfirm = true }
   else if (action === 'docker-cleanup') { title = '清理 Docker 资源'; target = `永久删除 ${Array.isArray(body.items) ? body.items.length : 0} 项选中资源，请核对清理预览；数据卷中的文件无法恢复`; alwaysConfirm = true }
+  else if (action === 'environment/install') {
+    const labels: Record<string, string> = { docker_start: '启动 Docker', docker_group: '将当前账号加入 docker 组', docker: '安装 Docker 与 Compose', compose: '补装 Compose v2', nginx: '安装宿主机 Nginx', openresty: '安装宿主机 OpenResty' }
+    const list = Array.isArray(body.actions) ? body.actions.map((item: unknown) => labels[String(item)] || String(item)) : []
+    title = '安装或修复服务器运行环境'
+    target = `${list.join('、')} · 镜像源 ${String(body.mirror || 'auto')}；不会覆盖已有站点配置或执行全项目重启`
+    alwaysConfirm = true
+  }
   else if (action === 'compose-release') { title = '批量构建并发布'; target = Array.isArray(body.services) ? body.services.join('、') : String(body.project || '') }
   else if (/^scripts\/[^/]+\/content$/.test(action)) { title = '保存远程脚本'; target = '覆盖已有脚本前将备份并校验语法' }
   else if (/^scripts\/[^/]+\/run$/.test(action)) { title = '执行远程脚本'; target = '脚本可能修改或停止生产服务，请核对脚本与参数' }
