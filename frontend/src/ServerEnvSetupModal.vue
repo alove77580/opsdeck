@@ -132,6 +132,7 @@ async function load() {
   const id = props.server.id
   loading.value = true
   error.value = ''
+  data.value = null
   confirmed.value = false
   selectedIds.value = []
   dontAutoPrompt.value = readDismissed(id)
@@ -205,7 +206,7 @@ watch(dontAutoPrompt, value => {
         <section class="env-summary-grid" aria-label="当前探测环境概况">
           <div class="env-stat"><span>系统与架构</span><strong>{{ env.os }} · {{ env.arch }}</strong></div>
           <div class="env-stat"><span>包管理器 / 面板</span><strong>{{ env.packageManager || '未识别' }} · {{ (env.panels || []).join(' / ') || '原生 Linux' }}</strong></div>
-          <div class="env-stat"><span>SSH 账号权限</span><strong>{{ env.user || '—' }} · {{ env.isRoot ? 'root' : env.canSudo ? '免密 sudo' : '无免密 sudo' }}</strong></div>
+          <div class="env-stat"><span>SSH 账号权限</span><strong>{{ env.isRoot ? (env.user && env.user !== 'root' ? `${env.user} · root` : 'root') : `${env.user || '—'} · ${env.canSudo ? '免密 sudo' : '无免密 sudo'}` }}</strong></div>
           <div class="env-stat"><span>Docker 状态</span><strong>{{ dockerStatusText(env.dockerStatus || (env.dockerAvailable ? 'ready' : 'missing'), env.dockerVersion) }}</strong></div>
           <div class="env-stat"><span>Docker Compose</span><strong>{{ env.composeAvailable ? 'v2 已就绪' : '未就绪' }}</strong></div>
           <div class="env-stat"><span>可用空间 / 端口</span><strong>{{ env.diskRootFree ? bytes(env.diskRootFree) : '未知' }} · 80:{{ env.port80InUse ? '占' : '空' }} / 443:{{ env.port443InUse ? '占' : '空' }}</strong></div>

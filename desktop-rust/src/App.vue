@@ -630,7 +630,7 @@ async function syncDesktopLicense(force = false) {
 }
 async function logout() { if (databaseWorkspaceRef.value?.hasUnsaved() && !(await desktopConfirm('数据库工作台有未提交的修改或 SQL 草稿，退出后将丢失，确定退出？'))) return; await perform('退出登录', async () => { await post('/api/logout'); clearAccount(); notifySessionChange(); notice.value = ''; await restoreRememberedLogin() }) }
 // 退出登录时一并收起弹窗，避免遗留的弹窗浮在登录页之上。
-function closeDialogs() { showServer.value = false; showUser.value = false; releaseOpen.value = false; release.value = null; noteOpen.value = false; noteSite.value = null; taskOpen.value = false; taskId.value = '' }
+function closeDialogs() { showServer.value = false; showUser.value = false; releaseOpen.value = false; release.value = null; noteOpen.value = false; noteSite.value = null; taskOpen.value = false; taskId.value = ''; envSetupOpen.value = false }
 function navigate(id: string) {
   const [head, ...rest] = id.split('/')
   if (head === 'terminal' || head === 'database') { switchWorkspace(head); return }
