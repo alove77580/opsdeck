@@ -3,7 +3,7 @@
   "name": "日志聚合排障",
   "description": "日志聚合排障独立插件，界面与业务逻辑随插件包更新。",
   "author": "云舵官方",
-  "version": "2.1.6",
+  "version": "2.1.7",
   "apiVersion": 2,
   "dataVersion": 1,
   "engines": {
@@ -27,7 +27,7 @@
   "files": [
     "dist"
   ],
-  "releaseNotes": "统一桌面端、网页版与插件主按钮为 WinShun 克制中性风格，移除刺眼蓝紫渐变大按钮。",
+  "releaseNotes": "日志列表选中态边框与共享样式接入宿主浅深色及 7 个节日语义令牌，在节庆配色下仍清晰区分错误/警告/正常级别；标题栏切换主题默认同步宿主并支持旧宿主本机记忆回退。",
   "contributes": {
     "windows": [
       {

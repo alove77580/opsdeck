@@ -3,7 +3,7 @@
   "name": "环境配置对比",
   "description": "对比 YAML、JSON、Properties 和 ENV 配置，保存模板与认可规则，导出脱敏报告。",
   "author": "云舵官方",
-  "version": "2.1.6",
+  "version": "2.1.7",
   "apiVersion": 2,
   "dataVersion": 1,
   "engines": {
@@ -26,7 +26,7 @@
   "files": [
     "dist"
   ],
-  "releaseNotes": "统一桌面端、网页版与插件主按钮为 WinShun 克制中性风格，移除刺眼蓝紫渐变大按钮。",
+  "releaseNotes": "环境配置对比页通过共享 WinShun 样式联动宿主浅深色与 7 个节日配色，对比主按钮、高亮态与输入框聚焦框跟随主题主色；标题栏日/月切换默认同步宿主并广播全窗口，兼容旧宿主回退。",
   "contributes": {
     "windows": [
       {

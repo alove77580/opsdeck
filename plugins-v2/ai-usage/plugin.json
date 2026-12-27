@@ -3,7 +3,7 @@
   "name": "AI 用量",
   "description": "AI 用量独立插件，界面与业务逻辑随插件包更新。",
   "author": "云舵官方",
-  "version": "2.1.5",
+  "version": "2.1.6",
   "apiVersion": 2,
   "dataVersion": 1,
   "engines": {
@@ -31,7 +31,7 @@
   "files": [
     "dist"
   ],
-  "releaseNotes": "统一桌面端、网页版与插件主按钮为 WinShun 克制中性风格，移除刺眼蓝紫渐变大按钮；将悬浮窗按钮改为持久化开关并支持启动自动打开。",
+  "releaseNotes": "AI 用量主界面变量接入宿主 --host-* 主题令牌，配额告警环、进度条、聚焦边框、工具栏开关与危险链接全面跟随宿主浅深色及 7 个节日皮肤；标题栏切换主题默认同步宿主，旧宿主自动回退本机记录。",
   "contributes": {
     "windows": [
       {
