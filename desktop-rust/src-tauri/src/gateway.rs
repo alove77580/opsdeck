@@ -15,7 +15,7 @@ use include_dir::{include_dir, Dir};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -1037,6 +1037,51 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
             "license": state.license.status()
         }))
         .into_response();
+    }
+    if path == "/_desktop/client-announcement" && request.method() == "GET" {
+        let acked = load_acked_announcements(&state.data_dir);
+        let resp = state
+            .issuer_get("/api/announcements/client-latest")
+            .await
+            .header(header::CACHE_CONTROL, "no-store")
+            .send()
+            .await;
+        let Ok(resp) = resp else {
+            return axum::Json(serde_json::json!({ "item": null })).into_response();
+        };
+        if !resp.status().is_success() {
+            return axum::Json(serde_json::json!({ "item": null })).into_response();
+        }
+        let body: serde_json::Value = match resp.json().await {
+            Ok(v) => v,
+            Err(_) => return axum::Json(serde_json::json!({ "item": null })).into_response(),
+        };
+        let item = body.get("item").cloned().unwrap_or(serde_json::Value::Null);
+        let id = item.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let client_popup = item.get("clientPopup").and_then(|v| v.as_bool()).unwrap_or(false);
+        let published = item.get("published").and_then(|v| v.as_bool()).unwrap_or(true);
+        if id.is_empty() || !client_popup || !published || acked.iter().any(|k| k == id) {
+            return axum::Json(serde_json::json!({ "item": null })).into_response();
+        }
+        return axum::Json(serde_json::json!({ "item": item })).into_response();
+    }
+    if path == "/_desktop/client-announcement/ack" && request.method() == "POST" {
+        let bytes = match axum::body::to_bytes(request.into_body(), 4096).await {
+            Ok(b) => b,
+            Err(_) => return error(StatusCode::BAD_REQUEST, "请求过大"),
+        };
+        let input: serde_json::Value = match serde_json::from_slice(&bytes) {
+            Ok(v) => v,
+            Err(_) => return error(StatusCode::BAD_REQUEST, "请求格式无效"),
+        };
+        let id = input.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if id.is_empty() || id.len() > 128 {
+            return error(StatusCode::BAD_REQUEST, "公告编号无效");
+        }
+        if let Err(msg) = record_acked_announcement(&state.data_dir, id) {
+            return error(StatusCode::INTERNAL_SERVER_ERROR, &msg);
+        }
+        return axum::Json(serde_json::json!({ "ok": true })).into_response();
     }
     if path == "/_desktop/license" && request.method() == "GET" {
         return axum::Json(state.license.status()).into_response();
@@ -2987,15 +3032,77 @@ pub fn parse_plugin_open_deep_link(raw: &str) -> Option<(String, Option<String>)
     Some((id, channel))
 }
 
-/// 判断单实例转发参数是否为有效的插件市场深链（与 tauri-plugin-deep-link 单参数规则保持一致）。
-pub fn is_plugin_open_args(args: &[String]) -> bool {
-    args.len() == 2 && parse_plugin_open_deep_link(&args[1]).is_some()
+/// 读取本机已确认「已知晓」的客户端公告编号列表，跨重启持久化避免重复弹窗。
+fn load_acked_announcements(data_dir: &Path) -> Vec<String> {
+    let path = data_dir.join("acked-client-announcements.json");
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).ok())
+        .unwrap_or_default()
 }
 
-/// 统一分发客户端深链协议：授权回调与插件市场详情唤起，均严格校验参数且不执行静默安装。
+fn record_acked_announcement(data_dir: &Path, id: &str) -> Result<(), String> {
+    let mut items = load_acked_announcements(data_dir);
+    if !items.iter().any(|existing| existing == id) {
+        items.push(id.to_owned());
+        if items.len() > 500 {
+            let drop_count = items.len() - 500;
+            items.drain(0..drop_count);
+        }
+        let path = data_dir.join("acked-client-announcements.json");
+        let tmp = path.with_extension("tmp");
+        let encoded = serde_json::to_vec(&items).map_err(|_| "公告状态编码失败")?;
+        std::fs::write(&tmp, encoded)
+            .and_then(|_| std::fs::rename(&tmp, &path))
+            .map_err(|_| "保存公告已读状态失败")?;
+    }
+    Ok(())
+}
+
+/// 解析打开插件市场（可定位到「可更新」视图）的深链，供系统更新通知点击调用。
+pub fn parse_plugin_market_deep_link(raw: &str) -> Option<(Option<String>, bool)> {
+    if !raw.starts_with("opsdeck://plugins/market") {
+        return None;
+    }
+    let parsed = url::Url::parse(raw).ok()?;
+    if parsed.scheme() != "opsdeck" || parsed.host_str() != Some("plugins") || parsed.path() != "/market" {
+        return None;
+    }
+    let mut channel: Option<String> = None;
+    let mut updates_view = false;
+    for (k, v) in parsed.query_pairs() {
+        match k.as_ref() {
+            "channel" if matches!(v.as_ref(), "stable" | "beta") => {
+                channel = Some(v.into_owned());
+            }
+            "view" if v.as_ref() == "updates" => {
+                updates_view = true;
+            }
+            _ => {}
+        }
+    }
+    Some((channel, updates_view))
+}
+
+/// 判断单实例转发参数是否为有效的插件市场深链（与 tauri-plugin-deep-link 单参数规则保持一致）。
+pub fn is_plugin_open_args(args: &[String]) -> bool {
+    args.len() == 2
+        && (parse_plugin_open_deep_link(&args[1]).is_some()
+            || parse_plugin_market_deep_link(&args[1]).is_some())
+}
+
+/// 统一分发客户端深链协议：授权回调与插件市场唤起，均严格校验参数且不执行静默安装。
 pub fn receive_deep_link(app: &tauri::AppHandle, raw: &str) {
     if raw.starts_with("opsdeck://auth/callback?") {
         receive_auth_callback(app, raw);
+        return;
+    }
+    if let Some((channel, updates_view)) = parse_plugin_market_deep_link(raw) {
+        if updates_view {
+            let _ = crate::desktop::open_plugin_market_updates(app, channel.as_deref());
+        } else {
+            let _ = crate::desktop::open_plugin_market(app);
+        }
         return;
     }
     if let Some((id, channel)) = parse_plugin_open_deep_link(raw) {

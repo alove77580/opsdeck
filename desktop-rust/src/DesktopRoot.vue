@@ -13,6 +13,7 @@ import StarSupport from './StarSupport.vue'
 import DesktopTray from './DesktopTray.vue'
 import DesktopUpdater from './DesktopUpdater.vue'
 import DesktopUpdateNotesModal from './DesktopUpdateNotesModal.vue'
+import DesktopClientAnnouncementModal, { type ClientAnnouncementItem } from './DesktopClientAnnouncementModal.vue'
 import SeasonalBackdrop from './SeasonalBackdrop.vue'
 import SeasonalOrnament from './SeasonalOrnament.vue'
 import SeasonalSnowOverlay from './SeasonalSnowOverlay.vue'
@@ -42,6 +43,14 @@ const updateNotesModal = ref<DesktopUpdateModalData | null>(null)
 const updateBusy = ref(false)
 const updatePhase = ref<'idle' | 'downloading' | 'installing'>('idle')
 const updateError = ref('')
+const clientAnnouncement = ref<ClientAnnouncementItem | null>(null)
+const announcementAckBusy = ref(false)
+const announcementAckError = ref('')
+const ackedClientAnnouncementIds = new Set<string>()
+let announcementTimer: ReturnType<typeof setInterval> | undefined
+let announcementInitTimer: ReturnType<typeof setTimeout> | undefined
+let announcementChecking = false
+let lastAnnouncementCheckAt = 0
 const mandatoryUpdateModalData = computed<DesktopUpdateModalData | null>(() => {
   if (!mandatoryUpdate.value) return null
   return buildUpdateModalData({
@@ -634,6 +643,43 @@ watch(() => preferences.autoDownloadUpdates, enabled => {
     void silentDownloadUpdate(mandatoryUpdate.value.version, preferences.updateChannel, updateRevision)
   }
 })
+async function checkClientAnnouncement(force = false) {
+  if (!native.value || disposed || announcementChecking || clientAnnouncement.value) return
+  const now = Date.now()
+  if (!force && now - lastAnnouncementCheckAt < 5 * 60000) return
+  announcementChecking = true
+  lastAnnouncementCheckAt = now
+  try {
+    const result = await desktop<{ item?: ClientAnnouncementItem | null }>('client-announcement')
+    if (disposed || clientAnnouncement.value) return
+    const item = result?.item
+    if (item && item.id && !ackedClientAnnouncementIds.has(item.id)) {
+      announcementAckError.value = ''
+      clientAnnouncement.value = item
+    }
+  } catch { /* 网络或官方公告接口暂不可达时静默等待下轮检查 */ }
+  finally {
+    announcementChecking = false
+  }
+}
+async function ackClientAnnouncement() {
+  const item = clientAnnouncement.value
+  if (!item || announcementAckBusy.value) return
+  announcementAckBusy.value = true
+  announcementAckError.value = ''
+  try {
+    await desktop('client-announcement/ack', { id: item.id })
+    ackedClientAnnouncementIds.add(item.id)
+    clientAnnouncement.value = null
+  } catch (error) {
+    announcementAckError.value = (error as Error).message || '确认状态保存失败，请重试'
+  } finally {
+    announcementAckBusy.value = false
+  }
+}
+function handleWindowFocusAnnouncement() {
+  if (!document.hidden) void checkClientAnnouncement(false)
+}
 async function checkForMandatoryUpdate() {
   if (!native.value || disposed) return
   const revision = updateRevision
@@ -891,9 +937,12 @@ onMounted(async () => {
     void pollNotifications(); noticeTimer = setInterval(() => { void pollNotifications() }, 15000)
     updateTimer = setInterval(() => { if (preferences.autoCheckUpdates && connected.value) void checkForMandatoryUpdate() }, 15 * 60000)
     if (preferences.autoCheckUpdates) setTimeout(() => { if (!disposed && connected.value) void checkForMandatoryUpdate() }, 4000)
+    announcementInitTimer = setTimeout(() => { if (!disposed) void checkClientAnnouncement(true) }, 5000)
+    announcementTimer = setInterval(() => { void checkClientAnnouncement(true) }, 15 * 60000)
+    window.addEventListener('focus', handleWindowFocusAnnouncement)
   }
 })
-onUnmounted(() => { stopAuthPoll(); disposed = true; disposeSpotlight?.(); clearTimeout(retryTimer); clearTimeout(idleTimer); clearInterval(noticeTimer); clearInterval(updateTimer); clearInterval(seasonalClockTimer); window.removeEventListener('opsdeck:close-request', closeRequested); window.removeEventListener('yunduo:desktop', desktopEvent); window.removeEventListener('yunduo:plugins-changed', refreshQuickPlugins); window.removeEventListener(DESKTOP_UNREAD_SYNC_EVENT, handleUnreadSync); window.removeEventListener('yunduo:flight-progress', handleFlightProgress); window.removeEventListener('yunduo:theme-sync', handleThemeSync); document.removeEventListener('keydown', keydown); document.removeEventListener('pointerdown', handleDocumentPointerDown); document.removeEventListener('visibilitychange', visibility); systemTheme.removeEventListener('change', appearance); delete window.opsdeckNotification })
+onUnmounted(() => { stopAuthPoll(); disposed = true; disposeSpotlight?.(); clearTimeout(retryTimer); clearTimeout(idleTimer); clearTimeout(announcementInitTimer); clearInterval(noticeTimer); clearInterval(updateTimer); clearInterval(announcementTimer); clearInterval(seasonalClockTimer); window.removeEventListener('focus', handleWindowFocusAnnouncement); window.removeEventListener('opsdeck:close-request', closeRequested); window.removeEventListener('yunduo:desktop', desktopEvent); window.removeEventListener('yunduo:plugins-changed', refreshQuickPlugins); window.removeEventListener(DESKTOP_UNREAD_SYNC_EVENT, handleUnreadSync); window.removeEventListener('yunduo:flight-progress', handleFlightProgress); window.removeEventListener('yunduo:theme-sync', handleThemeSync); document.removeEventListener('keydown', keydown); document.removeEventListener('pointerdown', handleDocumentPointerDown); document.removeEventListener('visibilitychange', visibility); systemTheme.removeEventListener('change', appearance); delete window.opsdeckNotification })
 </script>
 <template>
   <DesktopPluginMarket v-if="marketMode" />
@@ -1066,6 +1115,13 @@ onUnmounted(() => { stopAuthPoll(); disposed = true; disposeSpotlight?.(); clear
       :allow-dismiss="true"
       @close="updateNotesModal = null"
       @upgrade="performPreviewUpgrade()"
+    />
+    <DesktopClientAnnouncementModal
+      v-if="clientAnnouncement && !mandatoryUpdateModalData && setupCompleted"
+      :item="clientAnnouncement"
+      :busy="announcementAckBusy"
+      :error="announcementAckError"
+      @ack="ackClientAnnouncement()"
     />
   </div>
   <DesktopSelectHost /><DesktopDialogHost />

@@ -23,6 +23,7 @@ const urlParams = new URLSearchParams(location.search)
 const initialPluginId = ref(urlParams.get('plugin') || '')
 const rawChannel = urlParams.get('channel')
 const initialChannel = ref<'stable' | 'beta' | ''>(rawChannel === 'stable' || rawChannel === 'beta' ? rawChannel : '')
+const initialView = ref<'updates' | ''>(urlParams.get('view') === 'updates' ? 'updates' : '')
 function resolveDark(mode: string, explicit?: string) {
   if (explicit === 'dark' || explicit === 'light') return explicit === 'dark'
   if (mode === 'system') return systemMedia ? systemMedia.matches : true
@@ -101,7 +102,7 @@ onUnmounted(() => {
       <div class="desktop-title" @pointerdown="event => { if (event.button === 0) void windowAction('drag') }" @dblclick="windowAction('maximize')"><span class="desktop-app-mark"><Icon name="package" :size="19" /></span><strong>插件市场</strong></div>
       <WindowControls @action="windowAction" />
     </header>
-    <main class="desktop-market-content" style="position: relative; z-index: 1;"><p v-if="failure" role="alert">{{ failure }}</p><DesktopPlugins v-if="statusReady" :native="native" :initial-plugin-id="initialPluginId" :initial-channel="initialChannel" /></main>
+    <main class="desktop-market-content" style="position: relative; z-index: 1;"><p v-if="failure" role="alert">{{ failure }}</p><DesktopPlugins v-if="statusReady" :native="native" :initial-plugin-id="initialPluginId" :initial-channel="initialChannel" :initial-view="initialView" /></main>
     <StarSupport /><DesktopDialogHost /><DesktopSelectHost />
   </div>
 </template>

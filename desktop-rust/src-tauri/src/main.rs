@@ -75,9 +75,10 @@ fn main() {
                 .ok()
                 .flatten()
                 .unwrap_or_default();
-            let startup_opens_plugin_market = startup_urls
-                .iter()
-                .any(|url| gateway::parse_plugin_open_deep_link(url.as_str()).is_some());
+            let startup_opens_plugin_market = startup_urls.iter().any(|url| {
+                gateway::parse_plugin_open_deep_link(url.as_str()).is_some()
+                    || gateway::parse_plugin_market_deep_link(url.as_str()).is_some()
+            });
             plugins::init(
                 app.handle(),
                 data_dir,

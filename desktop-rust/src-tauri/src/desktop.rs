@@ -429,7 +429,150 @@ fn should_notify_update_available(prefs: &Preferences, is_manual: bool) -> bool 
     !prefs.auto_download_updates || is_manual
 }
 
-/// 更新类系统通知统一入口：严格遵守通知总开关、免打扰时段、后台触发条件及按通道+版本去重。
+#[cfg(target_os = "windows")]
+fn xml_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+#[cfg(target_os = "windows")]
+fn show_windows_protocol_toast(app_id: &str, title: &str, body: &str, launch_url: &str, silent: bool) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let audio = if silent { r#"<audio silent="true"/>"# } else { "" };
+    let xml = format!(
+        r#"<toast launch="{}" activationType="protocol"><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text></binding></visual>{}</toast>"#,
+        xml_escape(launch_url),
+        xml_escape(title),
+        xml_escape(body),
+        audio
+    );
+    let ps_xml = xml.replace('\'', "''");
+    let ps_app_id = app_id.replace('\'', "''");
+    let script = format!(
+        "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; \
+         [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] > $null; \
+         $doc = New-Object Windows.Data.Xml.Dom.XmlDocument; \
+         $doc.LoadXml('{ps_xml}'); \
+         $toast = [Windows.UI.Notifications.ToastNotification]::new($doc); \
+         [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{ps_app_id}').Show($toast)"
+    );
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("无法启动 PowerShell 通知：{e}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+    }
+    Ok(())
+}
+
+/// 检测到已安装插件有可用更新时弹出系统通知，点击后经 opsdeck:// 协议直达插件市场「可更新」视图。
+pub fn notify_plugin_updates(app: &tauri::AppHandle, channel: &str, updates: &[(String, String, String)]) {
+    if updates.is_empty() {
+        return;
+    }
+    let prefs = preferences(app);
+    if !prefs.notifications || is_quiet_now(&prefs) {
+        return;
+    }
+    let market_focused = app
+        .get_webview_window("plugin-market")
+        .map(|w| w.is_focused().unwrap_or(false) && w.is_visible().unwrap_or(false))
+        .unwrap_or(false);
+    if market_focused {
+        return;
+    }
+    let mut parts: Vec<String> = updates
+        .iter()
+        .map(|(id, _, ver)| format!("{id}@{ver}"))
+        .collect();
+    parts.sort();
+    let dedup_key = format!("plugin-updates:{channel}:{}", parts.join(","));
+
+    let state = app.state::<DesktopState>();
+    let persist_path = state.base_data.join("notified-plugin-updates.json");
+    let mut persisted: Vec<String> = fs::read(&persist_path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    if persisted.iter().any(|k| k == &dedup_key) {
+        return;
+    }
+    let inserted = state.notified_updates.recover_lock().insert(dedup_key.clone());
+    if !inserted {
+        return;
+    }
+    persisted.push(dedup_key);
+    if persisted.len() > 100 {
+        let drop_count = persisted.len() - 100;
+        persisted.drain(0..drop_count);
+    }
+    if let Ok(bytes) = serde_json::to_vec(&persisted) {
+        let tmp = persist_path.with_extension("tmp");
+        let _ = fs::write(&tmp, bytes).and_then(|_| fs::rename(tmp, &persist_path));
+    }
+
+    let title = if updates.len() == 1 {
+        format!("插件有更新：{}", updates[0].1)
+    } else {
+        format!("发现 {} 个插件可更新", updates.len())
+    };
+    let body = if updates.len() == 1 {
+        format!("v{} 已发布，点击打开插件市场即可更新。", updates[0].2)
+    } else {
+        let names = updates.iter().take(3).map(|(_, n, _)| n.as_str()).collect::<Vec<_>>().join("、");
+        if updates.len() > 3 {
+            format!("{names} 等 {} 个插件有新版本，点击打开插件市场一键更新。", updates.len())
+        } else {
+            format!("{names} 有新版本，点击打开插件市场一键更新。")
+        }
+    };
+    let clean_channel = if channel == "beta" { "beta" } else { "stable" };
+    let launch_url = format!("opsdeck://plugins/market?channel={clean_channel}&view=updates");
+    let silent = !prefs.sound || prefs.sound_name != "system";
+    ensure_windows_notification_aumid(app);
+
+    #[cfg(target_os = "windows")]
+    let shown_via_protocol = show_windows_protocol_toast(&app.config().identifier, &title, &body, &launch_url, silent).is_ok();
+    #[cfg(not(target_os = "windows"))]
+    let shown_via_protocol = false;
+
+    if !shown_via_protocol {
+        let _ = launch_url;
+        let mut builder = app.notification().builder().title(title).body(body);
+        if silent {
+            builder = builder.silent();
+        }
+        if let Err(err) = builder.show() {
+            log(app, &format!("插件更新系统通知发送失败：{err}"));
+        } else {
+            log(app, "插件更新系统通知已送达操作系统");
+        }
+    } else {
+        log(app, "插件更新可点击系统通知已送达操作系统");
+    }
+    if prefs.sound && prefs.sound_name != "system" {
+        system_sound(&prefs.sound_name);
+    }
+    if prefs.taskbar_flash {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.request_user_attention(Some(tauri::UserAttentionType::Informational));
+        }
+    }
+}
+
 fn maybe_send_update_notification(
     app: &tauri::AppHandle,
     dedup_key: String,
@@ -728,7 +871,16 @@ pub fn gateway_origin(app: &tauri::AppHandle) -> Option<String> {
 
 /// 插件市场使用固定窗口标识，所有入口复用同一个窗口，不唤起主工作台。
 pub fn open_plugin_market(app: &tauri::AppHandle) -> Result<(), String> {
-    open_plugin_market_with_target(app, None, None)
+    open_plugin_market_with_target(app, None, None, false)
+}
+
+/// 打开插件市场并直接定位到「可更新」筛选视图（供系统更新通知点击调用）。
+pub fn open_plugin_market_updates(
+    app: &tauri::AppHandle,
+    channel: Option<&str>,
+) -> Result<(), String> {
+    let clean_channel = channel.filter(|c| matches!(*c, "stable" | "beta"));
+    open_plugin_market_with_target(app, None, clean_channel, true)
 }
 
 /// 通过深链等外部入口打开插件市场并定位到指定插件详情弹窗，不自动静默安装。
@@ -741,7 +893,7 @@ pub fn open_plugin_market_for_plugin(
         return Err("插件编号无效".into());
     }
     let clean_channel = channel.filter(|c| matches!(*c, "stable" | "beta"));
-    open_plugin_market_with_target(app, Some(plugin_id), clean_channel)
+    open_plugin_market_with_target(app, Some(plugin_id), clean_channel, false)
 }
 
 /// 恢复并临时置顶再取消，确保跨进程深链调起时窗口直接压过浏览器等前台窗口，且不永久霸占最前。
@@ -759,12 +911,16 @@ fn open_plugin_market_with_target(
     app: &tauri::AppHandle,
     plugin_id: Option<&str>,
     channel: Option<&str>,
+    updates_view: bool,
 ) -> Result<(), String> {
     let state = app.state::<DesktopState>();
     let _guard = state.market_open.recover_lock();
     if let Some(id) = plugin_id {
         *state.pending_market_plugin.recover_lock() =
             Some(json!({ "id": id, "channel": channel.unwrap_or("") }));
+    } else if updates_view {
+        *state.pending_market_plugin.recover_lock() =
+            Some(json!({ "view": "updates", "channel": channel.unwrap_or("") }));
     }
     if let Some(window) = app.get_webview_window("plugin-market") {
         let _ = window.eval(&crate::gateway::appearance_sync_script());
@@ -774,21 +930,36 @@ fn open_plugin_market_with_target(
                 "window.dispatchEvent(new CustomEvent('yunduo:open-plugin-detail', {{ detail: {} }}))",
                 payload
             ));
+        } else if updates_view {
+            let payload = json!({ "channel": channel.unwrap_or("") });
+            let _ = window.eval(format!(
+                "window.dispatchEvent(new CustomEvent('yunduo:open-plugin-updates', {{ detail: {} }}))",
+                payload
+            ));
         }
         return bring_window_to_front(&window);
     }
     let origin = gateway_origin(app).ok_or("本机桌面服务尚未就绪")?;
     let allowed_origin = origin.clone();
     let mut entry = format!("{origin}/?desktopMarket=1");
-    if let Some(id) = plugin_id {
-        if let Ok(mut parsed) = url::Url::parse(&entry) {
-            {
-                let mut pairs = parsed.query_pairs_mut();
+    if let Ok(mut parsed) = url::Url::parse(&entry) {
+        let mut modified = false;
+        {
+            let mut pairs = parsed.query_pairs_mut();
+            if let Some(id) = plugin_id {
                 pairs.append_pair("plugin", id);
-                if let Some(ch) = channel {
-                    pairs.append_pair("channel", ch);
-                }
+                modified = true;
             }
+            if updates_view {
+                pairs.append_pair("view", "updates");
+                modified = true;
+            }
+            if let Some(ch) = channel {
+                pairs.append_pair("channel", ch);
+                modified = true;
+            }
+        }
+        if modified {
             entry = parsed.into();
         }
     }

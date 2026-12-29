@@ -103,6 +103,18 @@ pub fn init(app: &tauri::AppHandle, data: PathBuf) {
         http_client: new_plugin_http_client()
             .expect("failed to build plugin no-redirect http client"),
     };
+    let background_runtime = runtime.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        let mut interval = tokio::time::interval(Duration::from_secs(30 * 60));
+        loop {
+            interval.tick().await;
+            let has_origins = !background_runtime.state.lock().await.origins.is_empty();
+            if has_origins && background_runtime.refresh_lock.try_lock().is_ok() {
+                let _ = background_runtime.refresh().await;
+            }
+        }
+    });
     app.manage(runtime.clone());
     tauri::async_runtime::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(10));
@@ -730,9 +742,34 @@ impl DynamicPlugins {
             fs::write(&tmp, raw)
                 .and_then(|_| fs::rename(tmp, checkpoint))
                 .map_err(|_| "保存市场快照失败")?;
+            let updates_to_notify: Vec<(String, String, String)> = catalog
+                .plugins
+                .iter()
+                .filter_map(|r| {
+                    if r.revoked || !r.manifest.compatible(env!("CARGO_PKG_VERSION")) {
+                        return None;
+                    }
+                    let inst = s.registry.installed.get(&r.manifest.id)?;
+                    let newer = package::version(&r.manifest.version).ok()?
+                        > package::version(&inst.release.manifest.version).ok()?;
+                    if newer {
+                        Some((
+                            r.manifest.id.clone(),
+                            r.manifest.name.clone(),
+                            r.manifest.version.clone(),
+                        ))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
             s.catalog = Some(catalog);
             s.origin = Some(origin);
             s.error.clear();
+            drop(s);
+            if !updates_to_notify.is_empty() {
+                crate::desktop::notify_plugin_updates(&self.app, &channel, &updates_to_notify);
+            }
             Ok(())
         }
         .await;

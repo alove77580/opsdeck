@@ -11,6 +11,7 @@ const props = defineProps<{
   native: boolean
   initialPluginId?: string
   initialChannel?: 'stable' | 'beta' | ''
+  initialView?: 'updates' | ''
 }>()
 
 const permissionMeta: Record<string, { label: string; icon: string }> = {
@@ -68,6 +69,8 @@ const loading = ref(true)
 const pending = ref(false)
 const refreshing = ref(false)
 const activeOpId = ref('')
+const updatingAll = ref(false)
+const updateAllProgress = ref('')
 const statusText = ref('')
 const statusIsError = ref(false)
 const searchInputRef = ref<HTMLInputElement | null>(null)
@@ -80,10 +83,11 @@ const installedPlugins = computed(() => center.value.plugins.filter(p => Boolean
 const marketPlugins = computed(() => center.value.plugins.filter(p => p.inCatalog !== false))
 const installedCount = computed(() => installedPlugins.value.length)
 const marketInstalledCount = computed(() => marketPlugins.value.filter(p => Boolean(p.installedVersion)).length)
+const updatablePlugins = computed(() => marketPlugins.value.filter(p => p.updateAvailable && p.compatible && !p.revoked))
 const updatesCount = computed(() => center.value.plugins.filter(p => p.updateAvailable).length)
 const totalCount = computed(() => marketPlugins.value.length)
 const displayCount = computed(() => tab.value === 'installed' ? installedCount.value : totalCount.value)
-const mutatingBusy = computed(() => Boolean(activeOpId.value) || center.value.busy)
+const mutatingBusy = computed(() => updatingAll.value || Boolean(activeOpId.value) || center.value.busy)
 const refreshBusy = computed(() => refreshing.value || mutatingBusy.value)
 function isItemMutating(id: string) {
   return activeOpId.value === id || center.value.operation?.id === id
@@ -377,6 +381,67 @@ function handleExternalOpenPlugin(event: Event) {
   }
 }
 
+async function openUpdatesView(channel?: string) {
+  if (props.native) {
+    const effectiveChannel = requestedChannel ?? center.value.channel
+    if ((channel === 'stable' || channel === 'beta') && effectiveChannel !== channel) {
+      await callPlugin('channel', { channel })
+    } else if (!center.value.plugins.length) {
+      await callPlugin('refresh')
+    }
+  }
+  tab.value = 'market'
+  filter.value = 'updates'
+  detailItem.value = null
+}
+
+function handleExternalOpenUpdates(event: Event) {
+  const detail = (event as CustomEvent<{ channel?: string }>).detail
+  if (props.native) void desktopAction('take-pending-market-plugin').catch(() => {})
+  void openUpdatesView(detail?.channel)
+}
+
+async function updateAllPlugins() {
+  if (!props.native) {
+    loadPreviewFallback()
+    return
+  }
+  if (mutatingBusy.value) return
+  const targets = updatablePlugins.value.map(item => ({ id: item.id, name: item.manifest?.name || item.id }))
+  if (!targets.length) return
+  updatingAll.value = true
+  pending.value = true
+  let succeeded = 0
+  const failures: string[] = []
+  try {
+    for (let i = 0; i < targets.length; i++) {
+      const target = targets[i]
+      activeOpId.value = target.id
+      updateAllProgress.value = `更新中 (${i + 1}/${targets.length})`
+      setStatus(`正在更新 ${target.name}（${i + 1}/${targets.length}）…`, false, false)
+      try {
+        const result = await desktopAction('plugins', { action: 'install', id: target.id })
+        applySnapshot(result)
+        succeeded++
+      } catch (err) {
+        failures.push(`${target.name}：${(err as Error).message || '失败'}`)
+      }
+    }
+    if (failures.length === 0) {
+      setStatus(`已全部更新完成（共 ${succeeded} 个插件）`)
+      if (filter.value === 'updates' && !updatesCount.value) filter.value = 'all'
+    } else {
+      setStatus(`已更新 ${succeeded} 个，失败 ${failures.length} 个：${failures.join('；')}`, true, false)
+    }
+  } finally {
+    updatingAll.value = false
+    updateAllProgress.value = ''
+    activeOpId.value = ''
+    pending.value = false
+    void syncSnapshotSilent()
+  }
+}
+
 function askUninstall(item: PluginItem) {
   clearDataOnUninstall.value = false
   uninstallItem.value = item
@@ -405,12 +470,16 @@ async function syncPlugins() {
   if (initSeq !== openPluginSeq) return
   let targetId = props.initialPluginId || ''
   let targetChannel = props.initialChannel || ''
+  let targetView = props.initialView || ''
   if (props.native) {
     try {
-      const pendingTarget = await desktopAction<{ target?: { id?: string; channel?: string } | null }>('take-pending-market-plugin')
+      const pendingTarget = await desktopAction<{ target?: { id?: string; channel?: string; view?: string } | null }>('take-pending-market-plugin')
       if (initSeq !== openPluginSeq) return
       if (pendingTarget?.target?.id) {
         targetId = pendingTarget.target.id
+        targetChannel = pendingTarget.target.channel === 'stable' || pendingTarget.target.channel === 'beta' ? pendingTarget.target.channel : ''
+      } else if (pendingTarget?.target?.view === 'updates') {
+        targetView = 'updates'
         targetChannel = pendingTarget.target.channel === 'stable' || pendingTarget.target.channel === 'beta' ? pendingTarget.target.channel : ''
       }
     } catch { /* 忽略非原生预览或旧状态 */ }
@@ -418,6 +487,8 @@ async function syncPlugins() {
   if (initSeq !== openPluginSeq) return
   if (targetId) {
     await openPluginById(targetId, targetChannel || undefined)
+  } else if (targetView === 'updates') {
+    await openUpdatesView(targetChannel || undefined)
   }
 }
 
@@ -448,6 +519,7 @@ function handlePluginsProgress(event: Event) {
 
 onMounted(() => {
   window.addEventListener('yunduo:open-plugin-detail', handleExternalOpenPlugin)
+  window.addEventListener('yunduo:open-plugin-updates', handleExternalOpenUpdates)
   window.addEventListener('yunduo:plugins-changed', handlePluginsChanged)
   window.addEventListener('yunduo:plugins-progress', handlePluginsProgress)
   window.addEventListener('keydown', onKeydown)
@@ -457,6 +529,7 @@ onMounted(() => {
 onUnmounted(() => {
   clearTimeout(statusTimer)
   window.removeEventListener('yunduo:open-plugin-detail', handleExternalOpenPlugin)
+  window.removeEventListener('yunduo:open-plugin-updates', handleExternalOpenUpdates)
   window.removeEventListener('yunduo:plugins-changed', handlePluginsChanged)
   window.removeEventListener('yunduo:plugins-progress', handlePluginsProgress)
   window.removeEventListener('keydown', onKeydown)
@@ -472,6 +545,17 @@ onUnmounted(() => {
         <span v-if="displayCount" class="pm-count-chip">{{ displayCount }}</span>
       </div>
       <div class="pm-header-actions">
+        <button
+          v-if="updatablePlugins.length > 0"
+          type="button"
+          class="pm-btn-primary"
+          :disabled="mutatingBusy"
+          title="依次更新当前通道全部可升级插件"
+          @click="updateAllPlugins()"
+        >
+          <Icon name="download" :size="14" />
+          <span>{{ updatingAll ? updateAllProgress : `全部更新 (${updatablePlugins.length})` }}</span>
+        </button>
         <button
           type="button"
           class="pm-ghost-btn"
@@ -560,14 +644,24 @@ onUnmounted(() => {
             <small>{{ updatesCount > 0 ? '点击右侧查看待更新列表，升级过程保留原有配置与密钥。' : `当前 ${center.channel === 'beta' ? '测试版' : '稳定版'}通道 · 已收录 ${totalCount} 款签名插件（本机已安装 ${marketInstalledCount} 款），按需启动更省内存。` }}</small>
           </div>
         </div>
-        <button
-          v-if="updatesCount > 0"
-          type="button"
-          class="pm-btn-primary"
-          @click="filter = 'updates'"
-        >
-          查看可更新
-        </button>
+        <div v-if="updatesCount > 0" class="pm-hero-actions" style="display:flex;gap:8px;align-items:center;">
+          <button
+            type="button"
+            class="pm-ghost-btn"
+            @click="filter = 'updates'"
+          >
+            查看可更新
+          </button>
+          <button
+            v-if="updatablePlugins.length > 0"
+            type="button"
+            class="pm-btn-primary"
+            :disabled="mutatingBusy"
+            @click="updateAllPlugins()"
+          >
+            {{ updatingAll ? updateAllProgress : `全部更新 (${updatablePlugins.length})` }}
+          </button>
+        </div>
         <button
           v-else-if="installedCount > 0"
           type="button"

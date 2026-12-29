@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// Announcement 表示一条官网公告记录。
+// Announcement 表示一条官网/客户端公告记录。
 type Announcement struct {
 	ID          string    `json:"id"`
 	Title       string    `json:"title"`
@@ -22,6 +22,7 @@ type Announcement struct {
 	Category    string    `json:"category"` // info / update / activity / maintenance / important
 	Pinned      bool      `json:"pinned"`
 	Popup       bool      `json:"popup"`
+	ClientPopup bool      `json:"clientPopup"`
 	Published   bool      `json:"published"`
 	CreatedBy   string    `json:"createdBy,omitempty"`
 	CreatedAt   time.Time `json:"createdAt"`
@@ -95,6 +96,7 @@ func normalizeAnnouncementCategory(raw string) string {
 func (a *App) registerAnnouncementsAndRelayPing(m *http.ServeMux) {
 	m.HandleFunc("GET /api/announcements", a.publicAnnouncementsHTTP)
 	m.HandleFunc("GET /api/announcements/latest", a.publicAnnouncementLatestHTTP)
+	m.HandleFunc("GET /api/announcements/client-latest", a.publicClientAnnouncementLatestHTTP)
 	m.HandleFunc("GET /api/admin/commercial/announcements", a.adminAnnouncementsHTTP)
 	m.HandleFunc("POST /api/admin/commercial/announcements", a.adminAnnouncementsHTTP)
 	m.HandleFunc("PATCH /api/admin/commercial/announcements/{id}", a.adminAnnouncementItemHTTP)
@@ -160,6 +162,25 @@ func (a *App) publicAnnouncementLatestHTTP(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, 200, map[string]any{"item": candidates[0]})
 }
 
+func (a *App) publicClientAnnouncementLatestHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	rt := a.announcementState()
+	rt.mu.Lock()
+	candidates := make([]Announcement, 0)
+	for _, it := range rt.items {
+		if it.Published && it.ClientPopup {
+			candidates = append(candidates, it)
+		}
+	}
+	rt.mu.Unlock()
+	sortAnnouncements(candidates)
+	if len(candidates) == 0 {
+		writeJSON(w, 200, map[string]any{"item": nil})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"item": candidates[0]})
+}
+
 func (a *App) adminAnnouncementsHTTP(w http.ResponseWriter, r *http.Request) {
 	actor, ok := a.requireCommercialAdmin(w, r)
 	if !ok {
@@ -179,9 +200,10 @@ func (a *App) adminAnnouncementsHTTP(w http.ResponseWriter, r *http.Request) {
 			Title     string `json:"title"`
 			Content   string `json:"content"`
 			Category  string `json:"category"`
-			Pinned    bool   `json:"pinned"`
-			Popup     *bool  `json:"popup"`
-			Published *bool  `json:"published"`
+			Pinned      bool   `json:"pinned"`
+			Popup       *bool  `json:"popup"`
+			ClientPopup *bool  `json:"clientPopup"`
+			Published   *bool  `json:"published"`
 		}
 		if !decode(w, r, &req) {
 			return
@@ -200,22 +222,27 @@ func (a *App) adminAnnouncementsHTTP(w http.ResponseWriter, r *http.Request) {
 		if req.Popup != nil {
 			popup = *req.Popup
 		}
+		clientPopup := false
+		if req.ClientPopup != nil {
+			clientPopup = *req.ClientPopup
+		}
 		published := true
 		if req.Published != nil {
 			published = *req.Published
 		}
 		now := a.now()
 		item := Announcement{
-			ID:        "ann_" + newID()[:12],
-			Title:     title,
-			Content:   content,
-			Category:  normalizeAnnouncementCategory(req.Category),
-			Pinned:    req.Pinned,
-			Popup:     popup,
-			Published: published,
-			CreatedBy: userDisplay(actor),
-			CreatedAt: now,
-			UpdatedAt: now,
+			ID:          "ann_" + newID()[:12],
+			Title:       title,
+			Content:     content,
+			Category:    normalizeAnnouncementCategory(req.Category),
+			Pinned:      req.Pinned,
+			Popup:       popup,
+			ClientPopup: clientPopup,
+			Published:   published,
+			CreatedBy:   userDisplay(actor),
+			CreatedAt:   now,
+			UpdatedAt:   now,
 		}
 		rt.mu.Lock()
 		prev := append([]Announcement(nil), rt.items...)
@@ -274,9 +301,10 @@ func (a *App) adminAnnouncementItemHTTP(w http.ResponseWriter, r *http.Request) 
 			Title     *string `json:"title"`
 			Content   *string `json:"content"`
 			Category  *string `json:"category"`
-			Pinned    *bool   `json:"pinned"`
-			Popup     *bool   `json:"popup"`
-			Published *bool   `json:"published"`
+			Pinned      *bool   `json:"pinned"`
+			Popup       *bool   `json:"popup"`
+			ClientPopup *bool   `json:"clientPopup"`
+			Published   *bool   `json:"published"`
 		}
 		if !decode(w, r, &req) {
 			return
@@ -322,6 +350,9 @@ func (a *App) adminAnnouncementItemHTTP(w http.ResponseWriter, r *http.Request) 
 		}
 		if req.Popup != nil {
 			it.Popup = *req.Popup
+		}
+		if req.ClientPopup != nil {
+			it.ClientPopup = *req.ClientPopup
 		}
 		if req.Published != nil {
 			it.Published = *req.Published
