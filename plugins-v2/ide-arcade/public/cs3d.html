@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>CS:GO 战术行动</title>
+  <link rel="stylesheet" href="./cs3d-style.css">
+</head>
+<body>
+  <header class="cs3d-winbar" id="cs3d-winbar">
+    <div class="cs3d-winbar-drag" id="cs3d-drag">
+      <span class="cs3d-badge">CS 3A</span>
+      <strong>四号港区 · 战术行动</strong>
+      <span class="cs3d-sub" id="cs3d-status">单机 3A WebGL FPS · Esc 暂停</span>
+    </div>
+    <div class="cs3d-actions">
+      <button type="button" class="cs3d-btn" id="cs3d-qual">画质: 极高</button>
+      <button type="button" class="cs3d-btn" id="cs3d-mute">静音</button>
+      <button type="button" class="cs3d-btn" id="cs3d-reload">重载</button>
+      <button type="button" class="cs3d-btn" id="cs3d-fs">全屏</button>
+      <span class="cs3d-sep"></span>
+      <button type="button" class="cs3d-btn cs3d-btn-icon" id="cs3d-min" aria-label="最小化">−</button>
+      <button type="button" class="cs3d-btn cs3d-btn-icon" id="cs3d-max" aria-label="最大化或还原">□</button>
+      <button type="button" class="cs3d-btn cs3d-btn-icon cs3d-btn-close" id="cs3d-close" aria-label="关闭窗口">×</button>
+    </div>
+  </header>
+  <div id="app">
+    <canvas id="view" tabindex="0"></canvas>
+    <div id="ui"></div>
+    <div id="boot">
+      <div class="boot-mark">CS:GO</div>
+      <div class="boot-sub" id="boot-msg">正在载入四号泊位战区</div>
+      <div class="boot-bar"><i id="boot-fill"></i></div>
+    </div>
+  </div>
+  <script src="./cs3d-boot.js"></script>
+</body>
+</html>

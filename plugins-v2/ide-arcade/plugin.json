@@ -1,0 +1,51 @@
+{
+  "id": "cn.opsdeck.ide-arcade",
+  "name": "摸鱼游戏中心",
+  "description": "IDE 与设计稿伪装风本地游戏工作台，内置 19 款经典游戏（含 3A WebGL 战术射击独立窗口）、4 套工作台皮肤、Esc 一键伪装与本地战绩记录。",
+  "author": "云舵官方",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "dataVersion": 1,
+  "engines": {
+    "min": "0.2.5",
+    "maxExclusive": "1.0.0"
+  },
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "architectures": [
+    "x64",
+    "arm64"
+  ],
+  "permissions": [
+    "windows",
+    "storage"
+  ],
+  "files": [
+    "dist"
+  ],
+  "releaseNotes": "首次发布：整合 19 款经典游戏（五子棋、中国象棋、军棋翻棋、围棋、2048、斗地主、麻将、消消乐、你画我猜、扫雷、蜘蛛纸牌、天天酷跑、CS 枪击 3A 独立窗口、Q版泡泡堂、黄金矿工、森林冰火人、坦克大战、植物大战僵尸、贪吃蛇大作战），支持 VS Code / IDEA / Figma / 即时设计 4 套伪装皮肤、Esc 一键工作伪装与宿主存储持久化。",
+  "contributes": {
+    "windows": [
+      {
+        "id": "main",
+        "title": "云舵 · 摸鱼游戏中心",
+        "page": "dist/index.html",
+        "width": 1240,
+        "height": 780,
+        "commands": []
+      },
+      {
+        "id": "cs3d",
+        "title": "云舵 · CS:GO 战术行动",
+        "page": "dist/cs3d.html",
+        "width": 1280,
+        "height": 760,
+        "commands": []
+      }
+    ],
+    "commands": []
+  }
+}
