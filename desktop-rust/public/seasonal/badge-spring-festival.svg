@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 56" fill="none" role="img" aria-label="新春祥云徽">
+  <defs>
+    <linearGradient id="sf-red" x1="12" y1="8" x2="52" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e5483e"/>
+      <stop offset="100%" stop-color="#a52222"/>
+    </linearGradient>
+    <linearGradient id="sf-gold" x1="18" y1="10" x2="46" y2="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fde68a"/>
+      <stop offset="100%" stop-color="#d99324"/>
+    </linearGradient>
+  </defs>
+  <rect x="14" y="10" width="36" height="36" rx="11" transform="rotate(-12 32 28)" fill="url(#sf-red)" stroke="url(#sf-gold)" stroke-width="2.6"/>
+  <path d="M22 30c0-4.2 3.3-7.5 7.4-7.5 1.8 0 3.4.6 4.7 1.7a5.4 5.4 0 0 1 8.4 4.5c0 3-2.5 5.4-5.6 5.4H26.8c-2.7 0-4.8-1.8-4.8-4.1Z" fill="url(#sf-gold)" opacity="0.96"/>
+  <circle cx="32" cy="14" r="2.2" fill="#fde68a"/>
+  <circle cx="43" cy="39" r="1.8" fill="#fde68a" opacity="0.88"/>
+</svg>

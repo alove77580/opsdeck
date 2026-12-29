@@ -1,0 +1,310 @@
+[
+  {
+    "version": "0.2.90",
+    "date": "2026-12-27",
+    "summary": [
+      "新增服务器运行环境探测增强、国内/国际镜像源测速推荐与白名单一键安装修复",
+      "补齐前后端版本错位时的兼容防护，避免旧服务端被误报缺少 Web 服务或仅提示接口不存在",
+      "修复环境配置弹窗关闭遗漏、旧数据残留及 root 权限标签冗余显示"
+    ],
+    "items": [
+      {
+        "category": "feature",
+        "title": "扩展服务器环境探测与网络镜像源自动推荐",
+        "description": "在发现阶段补充容器 Web 服务识别（containerWebDetected）、Docker 四态、包管理器、80/443 端口监听与磁盘可用空间采集，并结合时区和镜像源延迟探测自动推荐阿里云、清华或官方源。"
+      },
+      {
+        "category": "feature",
+        "title": "新增环境检查推荐与白名单远程安装接口",
+        "description": "新增 GET /api/servers/{id}/environment/recommendations 与 POST /api/servers/{id}/environment/install 接口及 server.env.install 权限项，支持面板托管识别、生产环境拦截与受控白名单安装修复。"
+      },
+      {
+        "category": "feature",
+        "title": "接入工作台环境提示横幅与推荐安装弹窗",
+        "description": "在发布概览、网站管理与容器页面增加待完善环境横幅及推荐安装弹窗，支持镜像源切换、参考命令实时更新与复制、互斥 Web 服务选择及执行完成后自动刷新资源。"
+      },
+      {
+        "category": "fix",
+        "title": "修复环境配置弹窗关闭遗漏、旧数据残留及权限显示冗余",
+        "description": "补齐关闭弹窗与切换服务器时的旧探测状态清理，精简 root 账号下的权限标签显示，避免复用上一台服务器的配置状态。"
+      },
+      {
+        "category": "fix",
+        "title": "补齐旧服务端兼容判断与 404 升级提示",
+        "description": "对未返回新探测字段的旧后端不再显示环境待完善横幅或自动弹出安装窗；在已发现容器或 Nginx 站点时兜底避免误报缺失 Web 服务，接口返回 404 时明确提示升级服务端至 v0.2.90 或更高版本。"
+      }
+    ],
+    "fnosItems": [
+      {
+        "category": "upgrade",
+        "title": "同步内置服务端 v0.2.90",
+        "description": "本次未涉及飞牛 .fpk 打包模板与脚本改动，随服务端同步生成 x86 / arm 原生安装包。"
+      }
+    ]
+  },
+  {
+    "version": "0.2.89",
+    "date": "2026-12-26",
+    "summary": [
+      "升级多节日主题系统与 2020-2050 农历日期表，支持节前 3 天自动切换与节后自动恢复",
+      "修复多节日挂饰遮挡、浅色菜单样式及 390px 移动端提示条遮挡",
+      "补充跨年窗口与节后自动恢复前端单测（公开仓自动跳过闭源官网用例）"
+    ],
+    "items": [
+      {
+        "category": "feature",
+        "title": "升级多节日主题后端解析与农历注册表",
+        "description": "内置春节、元旦、端午、中秋、国庆、万圣、圣诞 7 节日注册表与 2020-2050 农历日期表，按北京时间节前 3 天自动触发并处理同日优先级与节后恢复；兼容旧圣诞配置迁移。"
+      },
+      {
+        "category": "feature",
+        "title": "新增多节日视觉资源、动态特效与后台策略开关",
+        "description": "补齐 7 节日 SVG 徽章、挂饰与特效叠加层，支持全站自动换肤、仅提示自选与访客手动切换/切回默认。"
+      },
+      {
+        "category": "fix",
+        "title": "修复桌面与移动端多节日界面遮挡及样式问题",
+        "description": "调整挂饰悬垂位置避免遮挡登录入口，子页面提示条停靠底部、移动端统一居中停靠底部并低于导航层；修复 scoped :global() 编译导致浅色节日下拉菜单黑底，以及预览模式串用其他节日到期时间。"
+      },
+      {
+        "category": "fix",
+        "title": "优化光斑柔光羽化并补齐跨年与节后恢复单测",
+        "description": "改用三段 radialGradient 羽化金芒/灯笼/万圣光斑并调亮浅色叠加对比度，新增覆盖跨年、春节长假、同日优先级与节后自动恢复的单测。"
+      }
+    ],
+    "fnosItems": [
+      {
+        "category": "upgrade",
+        "title": "同步内置服务端 v0.2.89",
+        "description": "本次未涉及飞牛 .fpk 打包模板与脚本改动，随服务端同步重新打包 x86 / arm 原生安装包。"
+      }
+    ]
+  },
+  {
+    "version": "0.2.88",
+    "date": "2026-12-25",
+    "summary": [
+      "统一桌面端、网页版与插件主按钮为 WinShun 克制中性风格，移除刺眼蓝紫渐变大按钮",
+      "修复新增 JAR 容器复核发现的安全、鉴权与网关兼容问题",
+      "新增基于 JAR 创建容器并接入后续发布更新功能"
+    ],
+    "items": [
+      {
+        "category": "upgrade",
+        "title": "统一桌面端、网页版与插件主按钮为 WinShun 克制中性风格，移除刺眼蓝紫渐变大按钮",
+        "description": "统一桌面端、网页版与插件主按钮为 WinShun 克制中性风格，移除刺眼蓝紫渐变大按钮"
+      },
+      {
+        "category": "fix",
+        "title": "修复新增 JAR 容器复核发现的安全、鉴权与网关兼容问题",
+        "description": "修复新增 JAR 容器复核发现的安全、鉴权与网关兼容问题"
+      },
+      {
+        "category": "feature",
+        "title": "新增基于 JAR 创建容器并接入后续发布更新功能",
+        "description": "新增基于 JAR 创建容器并接入后续发布更新功能"
+      },
+      {
+        "category": "feature",
+        "title": "新增 NodeLoc 能量支付双模式接入与独立能量定价单位切换",
+        "description": "新增 NodeLoc 能量支付双模式接入与独立能量定价单位切换"
+      },
+      {
+        "category": "feature",
+        "title": "新增后台圣诞装扮开关与官网全站暖冬皮肤，修复兑换码空列表报错",
+        "description": "新增后台圣诞装扮开关与官网全站暖冬皮肤，修复兑换码空列表报错"
+      },
+      {
+        "category": "fix",
+        "title": "sync path routes and filter queries for plugins, console, admin, and changelog",
+        "description": "sync path routes and filter queries for plugins, console, admin, and changelog"
+      }
+    ],
+    "fnosItems": [
+      {
+        "category": "upgrade",
+        "title": "同步内置服务端 v0.2.88",
+        "description": "本次未涉及飞牛 .fpk 打包模板与脚本改动，仅随服务端同步重新打包 x86 / arm 原生安装包。"
+      }
+    ]
+  },
+  {
+    "version": "0.2.83",
+    "date": "2026-12-24",
+    "summary": [
+      "补齐四端近期精修更新日志并修复发版前日志生成与官网解析",
+      "升级 vite 至 7.3.8、dompurify 至 3.5.2 修复安全审计漏洞",
+      "优化官网手机端首屏加载，剥离工作台样式并增加骨架预加载"
+    ],
+    "items": [
+      {
+        "category": "fix",
+        "title": "补齐四端近期精修更新日志并修复发版前日志生成与官网解析",
+        "description": "补齐四端近期精修更新日志并修复发版前日志生成与官网解析"
+      },
+      {
+        "category": "fix",
+        "title": "升级 vite 至 7.3.8、dompurify 至 3.5.2 修复安全审计漏洞",
+        "description": "升级 vite 至 7.3.8、dompurify 至 3.5.2 修复安全审计漏洞"
+      },
+      {
+        "category": "performance",
+        "title": "优化官网手机端首屏加载，剥离工作台样式并增加骨架预加载",
+        "description": "优化官网手机端首屏加载，剥离工作台样式并增加骨架预加载"
+      },
+      {
+        "category": "feature",
+        "title": "服务端、飞牛 fpk 与中继改为按真实改动生成更新日志",
+        "description": "服务端、飞牛 fpk 与中继改为按真实改动生成更新日志"
+      },
+      {
+        "category": "feature",
+        "title": "官网更新日志改为免登录读取 GitHub 并支持四端筛选",
+        "description": "官网更新日志改为免登录读取 GitHub 并支持四端筛选"
+      },
+      {
+        "category": "feature",
+        "title": "新增社区讨论单页与目标Star解锁微信群后管设置",
+        "description": "新增社区讨论单页与目标Star解锁微信群后管设置"
+      },
+      {
+        "category": "feature",
+        "title": "官网下载区支持飞牛 fnOS 双架构 .fpk",
+        "description": "官网下载区支持飞牛 fnOS 双架构 .fpk"
+      },
+      {
+        "category": "feature",
+        "title": "新增官网更新日志页与社区下拉导航",
+        "description": "新增官网更新日志页与社区下拉导航"
+      }
+    ],
+    "fnosItems": [
+      {
+        "category": "feature",
+        "title": "服务端发布工作流并入飞牛 fnOS 双架构 .fpk 打包",
+        "description": "服务端发布工作流并入飞牛 fnOS 双架构 .fpk 打包"
+      },
+      {
+        "category": "feature",
+        "title": "新增飞牛 fnOS 双架构 Native 原生 .fpk 打包模板与构建脚本",
+        "description": "新增飞牛 fnOS 双架构 Native 原生 .fpk 打包模板与构建脚本"
+      }
+    ]
+  },
+  {
+    "version": "0.2.82",
+    "date": "2026-12-23",
+    "summary": [
+      "升级前端构建与安全依赖修复漏洞，优化首屏样式加载并补充静态资源缓存策略。"
+    ],
+    "items": [
+      {
+        "category": "fix",
+        "title": "升级前端依赖修复安全审计漏洞",
+        "description": "将 vite 升级至 7.3.8、dompurify 升级至 3.5.2，消除已知安全审计风险。"
+      },
+      {
+        "category": "performance",
+        "title": "剥离工作台样式并增加骨架预加载",
+        "description": "优化前端入口与 Vite 分包构建，并配合服务端静态资源响应头改善首屏加载速度。"
+      }
+    ],
+    "fnosItems": [
+      {
+        "category": "upgrade",
+        "title": "同步内置服务端 v0.2.82",
+        "description": "本次未涉及飞牛 .fpk 打包模板与脚本改动，仅随服务端同步重新打包 x86 / arm 原生安装包。"
+      }
+    ]
+  },
+  {
+    "version": "0.2.81",
+    "date": "2026-12-22",
+    "summary": [
+      "新增免登录更新日志接口并支持四端筛选，升级服务端、飞牛 fpk 与中继发布日志生成逻辑。"
+    ],
+    "items": [
+      {
+        "category": "feature",
+        "title": "新增免登录更新日志接口",
+        "description": "新增 /api/public/changelog 读取 GitHub Releases，支持按桌面端、服务端、飞牛 fpk 与中继四端分类并缓存。"
+      },
+      {
+        "category": "feature",
+        "title": "按模块路径生成并拆分更新日志",
+        "description": "服务端发布正文改为优先读取精修记录或按真实模块提交生成，并将飞牛 fnOS 分段单独解析为独立条目。"
+      }
+    ],
+    "fnosItems": [
+      {
+        "category": "upgrade",
+        "title": "接入独立飞牛更新日志分段",
+        "description": "飞牛 .fpk 随服务端发版时，更新日志支持从独立「飞牛 fnOS (.fpk)」分段提取真实变更。"
+      }
+    ]
+  },
+  {
+    "version": "0.2.79",
+    "date": "2026-12-21",
+    "summary": [
+      "首次支持飞牛 fnOS 双架构原生 .fpk 打包与分发，并新增开源社区接口。"
+    ],
+    "items": [
+      {
+        "category": "feature",
+        "title": "支持飞牛 fnOS .fpk 分发与版本查询",
+        "description": "服务端版本元数据与分发逻辑新增识别 x86 / arm 原生 .fpk 安装包下载信息。"
+      },
+      {
+        "category": "feature",
+        "title": "新增社区接口与单元测试",
+        "description": "新增 internal/app/community.go 社区数据接口及对应测试。"
+      }
+    ],
+    "fnosItems": [
+      {
+        "category": "feature",
+        "title": "新增飞牛 fnOS 原生 .fpk 打包模板",
+        "description": "新增 deploy/fnos 模板与 scripts/build-fnos-fpk.cjs，支持构建 x86 / arm 双架构原生安装包（含安装向导、配置回调与服务启停脚本）。"
+      },
+      {
+        "category": "feature",
+        "title": "并入 GitHub 自动发布流水线",
+        "description": "服务端发布工作流同步生成并上传双架构 .fpk 附件。"
+      }
+    ]
+  },
+  {
+    "version": "0.2.78",
+    "date": "2026-12-21",
+    "summary": [
+      "修复 Web 工作台顶部栏快捷搜索按钮在窄屏下的排版换行问题。"
+    ],
+    "items": [
+      {
+        "category": "fix",
+        "title": "修复窄屏顶部栏搜索按钮换行",
+        "description": "调整顶部栏快捷搜索按钮布局样式，避免窄屏下被挤压换行。"
+      }
+    ]
+  },
+  {
+    "version": "0.2.77",
+    "date": "2026-12-21",
+    "summary": [
+      "完善项目协作权益边界、事务锁顺序与租户成员隔离。"
+    ],
+    "items": [
+      {
+        "category": "fix",
+        "title": "修复项目协作事务锁顺序与快照一致性",
+        "description": "优化项目、工作项、审批、评论与汇报关系接口中的并发锁顺序和租户成员权限边界校验。"
+      },
+      {
+        "category": "feature",
+        "title": "同步工作区权益校验接口",
+        "description": "补齐开源版项目协作权益校验桩，保持与服务端主干接口一致。"
+      }
+    ]
+  }
+]

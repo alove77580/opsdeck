@@ -1,0 +1,298 @@
+/* 作者：Lethe；创建日期：2026-12-13。
+   全局交互与微动效样式：
+   1) View Transitions 圆形光波转场
+   2) 卡片鼠标追光液态高光与极光边框
+   3) .mercury-tabs / .mercury-pill 液态水银弹性 Tab 滑块
+   4) .live-pulse 运行态声呐扩散波纹 */
+
+/* ========== 1. View Transitions 圆形光波转场 ========== */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(root) {
+  z-index: 1;
+}
+
+::view-transition-new(root) {
+  z-index: 9999;
+}
+
+:root.perf-mode::view-transition-old(root),
+:root.perf-mode::view-transition-new(root) {
+  animation: none !important;
+}
+
+/* ========== 2. 卡片鼠标追光液态高光 ========== */
+:root {
+  --spot-surface-a: rgb(56 189 248 / .14);
+  --spot-surface-b: rgb(99 102 241 / .08);
+  --spot-border-a: rgb(56 189 248 / .62);
+  --spot-border-b: rgb(129 140 248 / .48);
+  --spot-border-c: rgb(52 211 153 / .28);
+}
+
+:root[data-rust-theme=dark],
+:root[data-theme=dark] {
+  --spot-surface-a: rgb(255 255 255 / .11);
+  --spot-surface-b: rgb(56 189 248 / .1);
+  --spot-border-a: rgb(56 189 248 / .68);
+  --spot-border-b: rgb(165 180 252 / .52);
+  --spot-border-c: rgb(52 211 153 / .32);
+}
+
+:where(
+  .panel,
+  .dashboard-panel,
+  .metric-card,
+  .site-card,
+  .container-card,
+  .pj-card,
+  .plugin-card,
+  .overview-card,
+  .server-card
+) {
+  position: relative;
+}
+
+/* 玻璃表面径向反光层 */
+:where(
+  .panel,
+  .dashboard-panel,
+  .metric-card,
+  .site-card,
+  .container-card,
+  .pj-card,
+  .plugin-card,
+  .overview-card,
+  .server-card
+)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 1;
+  opacity: 0;
+  transition: opacity .26s cubic-bezier(.22, 1, .36, 1);
+  background: radial-gradient(
+    280px circle at var(--spot-x, -999px) var(--spot-y, -999px),
+    var(--spot-surface-a) 0%,
+    var(--spot-surface-b) 38%,
+    transparent 72%
+  );
+}
+
+/* 卡片 1px 极光追光描边层 */
+:where(
+  .panel,
+  .dashboard-panel,
+  .metric-card,
+  .site-card,
+  .container-card,
+  .pj-card,
+  .plugin-card,
+  .overview-card,
+  .server-card
+)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1px;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+  transition: opacity .26s cubic-bezier(.22, 1, .36, 1);
+  background: radial-gradient(
+    220px circle at var(--spot-x, -999px) var(--spot-y, -999px),
+    var(--spot-border-a) 0%,
+    var(--spot-border-b) 42%,
+    var(--spot-border-c) 68%,
+    transparent 85%
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+}
+
+:where(
+  .panel,
+  .dashboard-panel,
+  .metric-card,
+  .site-card,
+  .container-card,
+  .pj-card,
+  .plugin-card,
+  .overview-card,
+  .server-card
+)[data-spot-active="1"]::before,
+:where(
+  .panel,
+  .dashboard-panel,
+  .metric-card,
+  .site-card,
+  .container-card,
+  .pj-card,
+  .plugin-card,
+  .overview-card,
+  .server-card
+)[data-spot-active="1"]::after {
+  opacity: 1;
+}
+
+:root.perf-mode :where(
+  .panel,
+  .metric-card,
+  .site-card,
+  .container-card,
+  .pj-card,
+  .plugin-card,
+  .overview-card,
+  .server-card
+)::before,
+:root.perf-mode :where(
+  .panel,
+  .metric-card,
+  .site-card,
+  .container-card,
+  .pj-card,
+  .plugin-card,
+  .overview-card,
+  .server-card
+)::after {
+  display: none;
+}
+
+/* ========== 3. 液态水银弹性 Tab 滑块 ========== */
+.mercury-tabs {
+  position: relative;
+  isolation: isolate;
+}
+
+.mercury-tabs > :not(.mercury-pill) {
+  position: relative;
+  z-index: 1;
+}
+
+.mercury-pill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 0;
+  pointer-events: none;
+  border-radius: var(--mercury-radius, 8px);
+  background: linear-gradient(
+    180deg,
+    rgb(255 255 255 / .92) 0%,
+    rgb(241 245 249 / .82) 100%
+  );
+  border: 1px solid rgb(148 163 184 / .28);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / .95),
+    0 2px 8px rgb(15 23 42 / .08),
+    0 1px 2px rgb(15 23 42 / .05);
+  backdrop-filter: blur(10px) saturate(140%);
+  -webkit-backdrop-filter: blur(10px) saturate(140%);
+  will-change: transform, width, height;
+  transition:
+    transform .36s cubic-bezier(.34, 1.45, .64, 1),
+    width .36s cubic-bezier(.34, 1.45, .64, 1),
+    height .36s cubic-bezier(.34, 1.45, .64, 1),
+    opacity .2s ease;
+}
+
+:root[data-rust-theme=dark] .mercury-pill,
+:root[data-theme=dark] .mercury-pill {
+  background: linear-gradient(
+    180deg,
+    rgb(255 255 255 / .16) 0%,
+    rgb(255 255 255 / .08) 100%
+  );
+  border-color: rgb(255 255 255 / .18);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / .24),
+    0 4px 14px rgb(0 0 0 / .28);
+}
+
+:root.perf-mode .mercury-pill {
+  transition: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* ========== 4. 运行态声呐扩散波纹 ========== */
+.live-pulse {
+  position: relative;
+  isolation: isolate;
+}
+
+.live-pulse::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: 50%;
+  pointer-events: none;
+  border: 1.5px solid var(--pulse-color, currentColor);
+  box-shadow: 0 0 6px var(--pulse-color, currentColor);
+  opacity: 0;
+  transform: scale(1);
+  animation: live-sonar-pulse 2.4s cubic-bezier(.16, 1, .3, 1) infinite;
+}
+
+@keyframes live-sonar-pulse {
+  0% {
+    transform: scale(1);
+    opacity: .68;
+  }
+  72% {
+    transform: scale(2.55);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(2.55);
+    opacity: 0;
+  }
+}
+
+:root.perf-mode .live-pulse::after {
+  animation: none;
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mercury-pill {
+    transition: none;
+  }
+
+  .live-pulse::after {
+    animation: none;
+    display: none;
+  }
+
+  :where(
+    .panel,
+    .metric-card,
+    .site-card,
+    .container-card,
+    .pj-card,
+    .plugin-card,
+    .overview-card,
+    .server-card
+  )::before,
+  :where(
+    .panel,
+    .metric-card,
+    .site-card,
+    .container-card,
+    .pj-card,
+    .plugin-card,
+    .overview-card,
+    .server-card
+  )::after {
+    transition: none;
+  }
+}

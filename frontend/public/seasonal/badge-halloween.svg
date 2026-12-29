@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 56" fill="none" role="img" aria-label="万圣南瓜徽">
+  <defs>
+    <linearGradient id="hw-pump" x1="14" y1="18" x2="50" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fb9e42"/>
+      <stop offset="100%" stop-color="#b84a12"/>
+    </linearGradient>
+  </defs>
+  <path d="M31 19c0-5 2-9 6-11" stroke="#4d3269" stroke-width="4" stroke-linecap="round"/>
+  <ellipse cx="22" cy="34" rx="11" ry="13" fill="url(#hw-pump)"/>
+  <ellipse cx="42" cy="34" rx="11" ry="13" fill="url(#hw-pump)"/>
+  <ellipse cx="32" cy="34" rx="12" ry="14" fill="#f58d2e" stroke="#8f360a" stroke-width="1.4"/>
+  <path d="M23 30l4-4 3 4h-7ZM34 30l3-4 4 4h-7ZM25 38c2.2 2.2 11.8 2.2 14 0l-2 3.4c-3 1.4-7 1.4-10 0L25 38Z" fill="#2d1a3d"/>
+  <circle cx="49" cy="14" r="2.2" fill="#c4b5fd"/>
+</svg>

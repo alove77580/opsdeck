@@ -1,0 +1,75 @@
+# 作者：Lethe；创建日期：2026-12-18。
+name: 发布已构建的 Rust 安装包
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: '已成功的 Rust 桌面端安装包构建编号'
+        type: string
+        required: true
+      channel:
+        description: '发布通道'
+        type: choice
+        options: [stable, beta]
+        default: stable
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: desktop-release
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: 核对原始构建与双平台结果
+        id: source
+        env:
+          BUILD_RUN_ID: ${{ inputs.run_id }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          const id = process.env.BUILD_RUN_ID;
+          if (!/^\d+$/.test(id)) throw Error('构建编号无效');
+          const repository = process.env.GITHUB_REPOSITORY;
+          const base = `https://api.github.com/repos/${repository}`;
+          async function read(path) {
+            const response = await fetch(base + path, { headers: { Authorization: `Bearer ${process.env.GITHUB_TOKEN}`, Accept: 'application/vnd.github+json' } });
+            if (!response.ok) throw Error(`构建核对失败：HTTP ${response.status}`);
+            return response.json();
+          }
+          const run = await read(`/actions/runs/${id}`);
+          if (run.status !== 'completed' || run.conclusion !== 'success' || run.head_branch !== 'main' || run.head_repository?.full_name !== repository || run.path !== '.github/workflows/desktop-build.yml' || !/^[a-f0-9]{40}$/.test(run.head_sha)) throw Error('只允许发布本仓库 main 分支已成功的桌面构建');
+          const jobs = await read(`/actions/runs/${id}/jobs?per_page=100`);
+          for (const name of ['Rust OpsDeck-Rust-Windows-x64', 'Rust OpsDeck-Rust-macOS-universal']) {
+            if (!jobs.jobs.some(job => job.name === name && job.conclusion === 'success')) throw Error('双平台构建未全部成功');
+          }
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `commit=${run.head_sha}\n`);
+          console.log(`复用已成功构建：${id}，提交：${run.head_sha}`);
+          JS
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.source.outputs.commit }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.run_id }}
+          pattern: OpsDeck-Rust-*
+          path: .local/github-artifacts
+      - name: 签名并验证双平台附件
+        env:
+          OPSDECK_UPDATE_SIGNING_KEY: ${{ secrets.OPSDECK_UPDATE_SIGNING_KEY }}
+          RELEASE_CHANNEL: ${{ inputs.channel }}
+        run: node scripts/publish-github-release.cjs prepare-desktop .local/github-artifacts .local/github-release "$RELEASE_CHANNEL"
+      - name: 上传草稿并公开原始构建
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
+        run: GITHUB_SHA="$RELEASE_COMMIT" node scripts/publish-github-release.cjs publish .local/github-release

@@ -1,0 +1,43 @@
+[
+  {
+    "stepTitle": "基础配置",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "OpsDeck 云舵将以飞牛原生低权限服务运行，安装完成后点击桌面图标即可在新标签页打开 Web 工作台。后续版本升级统一通过飞牛应用中心完成。"
+      },
+      {
+        "type": "text",
+        "field": "wizard_port",
+        "label": "监听端口",
+        "initValue": "18092",
+        "rules": [
+          {
+            "required": true,
+            "message": "请输入 1024-65535 之间的监听端口"
+          },
+          {
+            "pattern": "^([1-9][0-9]{3,4})$",
+            "message": "请输入有效的数字端口（建议 1024-65535）"
+          }
+        ]
+      },
+      {
+        "type": "password",
+        "field": "wizard_admin_password",
+        "label": "管理员初始密码（admin）",
+        "initValue": "",
+        "rules": [
+          {
+            "required": true,
+            "message": "请设置管理员初始密码（至少 12 位）"
+          },
+          {
+            "min": 12,
+            "message": "管理员初始密码长度至少为 12 位"
+          }
+        ]
+      }
+    ]
+  }
+]

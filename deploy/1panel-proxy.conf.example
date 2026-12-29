@@ -1,0 +1,18 @@
+# 作者：Lethe；创建日期：2026-10-13。
+# 在 1Panel 创建独立反向代理网站，目标填写 http://127.0.0.1:18091。
+# 以下配置供核对代理参数使用，不要直接覆盖已有业务网站的配置。
+location / {
+    proxy_pass http://127.0.0.1:18091;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Real-IP $remote_addr;
+    # 登录限流依据转发头识别真实来源；容器内默认信任宿主机转发，其他代理拓扑请设置 AUTOSHIP_TRUSTED_PROXIES。
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_http_version 1.1;
+    # SSH 终端需要升级为 WebSocket 长连接。
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_buffering off;
+    proxy_read_timeout 1000s;
+    client_max_body_size 2049m;
+}

@@ -1,0 +1,202 @@
+/* 作者：Lethe；创建日期：2026-10-30。工作区切换保持编辑器与终端实例，不使用进出场动画。
+   2026-11-03 外壳重构：48px 顶栏合并服务器信息与账号菜单；浅色分组侧栏可折叠；去掉页面大标题与页脚。 */
+
+/* ========== 外壳 ========== */
+.app-shell{display:flex;height:100dvh;min-height:0;overflow:hidden}
+.app-shell>.main{flex:1;min-width:0;margin-left:200px;padding-top:48px;height:100dvh;display:flex;flex-direction:column;overflow:hidden}
+.app-shell>.main.tools-main{margin-left:0}
+.app-shell.nav-collapsed>.main:not(.tools-main){margin-left:52px}
+
+/* ========== 顶栏 ========== */
+.workspace-bar{
+  position:fixed;inset:0 0 auto;height:48px;z-index:35;
+  background:var(--shell);color:var(--shell-text);
+  display:flex;align-items:center;gap:16px;padding:0 12px 0 16px;
+  border-bottom:1px solid #000
+}
+/* 生产环境：顶栏底边换成橙红线，与下方细条一起持续提示 */
+.production-environment .workspace-bar{box-shadow:inset 0 -2px 0 var(--prod)}
+.workspace-brand{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600;color:#fff;white-space:nowrap}
+.workspace-logo{display:grid;place-items:center;width:24px;height:24px;border-radius:var(--radius);background:var(--accent);color:#fff}
+.workspace-tabs{display:flex;gap:2px;height:100%;align-items:center;min-width:0}
+.workspace-tabs button{height:32px;padding:0 12px;border-radius:var(--radius);color:var(--shell-text);font-size:13px;white-space:nowrap}
+.workspace-tabs button:hover:not(:disabled){background:var(--shell-2);color:#fff}
+.workspace-tabs:not(.mercury-tabs) button[aria-pressed=true]{background:var(--shell-2);color:#fff;font-weight:500}
+.workspace-tabs.mercury-tabs button[aria-pressed=true]{background:transparent;color:#fff;font-weight:500}
+.workspace-actions{display:flex;align-items:center;gap:6px;margin-left:auto;min-width:0}
+.workspace-actions .secondary{min-height:30px;padding:3px 10px;font-size:12px;background:transparent;color:var(--shell-text);border-color:#ffffff2e;flex-shrink:0}
+.workspace-actions .secondary:hover:not(:disabled){background:var(--shell-2);color:#fff}
+.workspace-actions .busy{color:var(--shell-text);max-width:140px;overflow:hidden;white-space:nowrap}
+.workspace-actions .busy .spinner{border-color:#ffffff33;border-top-color:#fff}
+.workspace-actions .production-reduce{display:flex;align-items:center;gap:6px;color:#fdba74;font-size:12px;white-space:nowrap;cursor:pointer;flex-shrink:0}
+.workspace-actions .production-reduce small{display:none}
+.workspace-actions .production-reduce input{width:14px;height:14px;margin:0;accent-color:var(--prod)}
+
+/* 服务器选择器：状态点 + 原生下拉 + 只读标识，整体看作一个控件；生产标识沿用选项文字中的【生产】 */
+.server-picker{
+  display:flex;align-items:center;height:32px;min-width:0;
+  border:1px solid #ffffff2e;border-radius:var(--radius);background:#ffffff0a;padding-left:10px
+}
+.server-picker:hover{border-color:#ffffff4d}
+.server-picker:focus-within{border-color:#7ea2e6}
+.server-picker.production{border-color:#ea580c99;background:#c2410c1f}
+.server-picker-dot{width:7px;height:7px;border-radius:50%;background:#3fb27f;flex-shrink:0;margin-right:8px}
+.server-picker-dot.stale{background:#e0a33a}
+.server-picker-dot.idle{background:#6b7280}
+.server-picker .environment-select{
+  width:clamp(150px,16vw,260px);min-width:0;min-height:30px;height:30px;
+  border:0;background:transparent;color:#fff;font-size:13px;padding:0 24px 0 0;
+  text-overflow:ellipsis;box-shadow:none;cursor:pointer
+}
+.server-picker .environment-select option{background:var(--shell);color:#fff}
+.server-picker-mode{font-size:11px;color:var(--shell-text);padding:0 8px;border-left:1px solid #ffffff2e;line-height:16px;flex-shrink:0}
+.discovery-status{font-size:12px;color:#9aa3af;white-space:nowrap;max-width:200px;overflow:hidden;text-overflow:ellipsis}
+
+/* 顶栏图标按钮（重新发现、站内信） */
+.workspace-bar .bar-icon,.workspace-bar .workspace-actions .inbox-trigger{
+  width:32px;height:32px;padding:0;border-radius:var(--radius);color:var(--shell-text);background:transparent;flex-shrink:0
+}
+.workspace-bar .bar-icon:hover:not(:disabled),.workspace-bar .workspace-actions .inbox-trigger:hover,.workspace-bar .workspace-actions .inbox-trigger.active{background:var(--shell-2);color:#fff}
+.rediscover-trigger.is-refreshing svg{animation:spin 1s linear infinite}
+
+/* 账号菜单 */
+.account-menu{position:relative;flex-shrink:0}
+.account-trigger{height:32px;padding:0 6px 0 4px;gap:6px;border-radius:var(--radius);color:var(--shell-text);font-size:12px}
+.account-trigger:hover,.account-trigger[aria-expanded=true]{background:var(--shell-2);color:#fff}
+.account-trigger .avatar{width:24px;height:24px;border-radius:50%;background:#3b4452;color:#fff;display:grid;place-items:center;font-size:12px;font-weight:600}
+.account-name{max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.account-dropdown{
+  position:absolute;right:0;top:calc(100% + 6px);z-index:60;width:220px;padding:4px;
+  background:var(--surface);color:var(--text-1);border:1px solid var(--border);border-radius:var(--radius-lg);box-shadow:var(--shadow-pop)
+}
+.account-info{padding:8px 10px;border-bottom:1px solid var(--border);margin-bottom:4px}
+.account-info strong{display:block;font-size:13px;font-weight:600}
+.account-info small{display:block;color:var(--text-3);margin-top:1px}
+.account-dropdown button{width:100%;justify-content:flex-start;gap:8px;padding:0 10px;height:32px;border-radius:var(--radius);font-size:13px;color:var(--text-1)}
+.account-dropdown button:hover{background:var(--surface-2)}
+.account-dropdown button svg{color:var(--text-3)}
+.account-dropdown button.danger,.account-dropdown button.danger svg{color:var(--err)}
+.account-dropdown .account-performance{position:relative}.account-dropdown .account-performance:disabled{opacity:.6;cursor:not-allowed}
+.account-switch{margin-left:auto;width:26px;height:14px;border-radius:7px;background:var(--surface-3);position:relative;flex-shrink:0;transition:background 160ms var(--ease-out)}.account-switch:after{content:'';position:absolute;left:2px;top:2px;width:10px;height:10px;border-radius:50%;background:#fff;box-shadow:0 1px 2px #0003;transition:transform 160ms var(--ease-out)}.account-switch.on{background:var(--accent)}.account-switch.on:after{transform:translateX(12px)}
+.account-version{margin:4px 0 0;padding:6px 10px 4px;border-top:1px solid var(--border);font-size:11px;color:var(--text-4)}
+
+/* ========== 侧栏 ========== */
+.app-shell>.sidebar{
+  position:fixed;top:48px;bottom:0;left:0;z-index:20;width:200px;
+  background:var(--surface);border-right:1px solid var(--border);
+  display:flex;flex-direction:column;padding:4px 8px 8px
+}
+.sidebar nav{flex:1;min-height:0;overflow-y:auto;scrollbar-width:thin}
+.nav-group-label{margin:0;padding:12px 10px 4px;font-size:12px;color:var(--text-4);white-space:nowrap}
+.sidebar nav button{
+  position:relative;width:100%;height:32px;justify-content:flex-start;gap:10px;
+  padding:0 8px 0 10px;border-radius:var(--radius);color:var(--text-2);font-size:13px;white-space:nowrap
+}
+.sidebar nav button svg{flex-shrink:0;color:var(--text-3)}
+.sidebar nav button:hover{background:var(--surface-2);color:var(--text-1)}
+.sidebar nav button.active{background:var(--accent-soft);color:var(--accent);font-weight:500}
+.sidebar nav button.active svg{color:var(--accent)}
+.sidebar nav button.active::before{content:'';position:absolute;left:0;top:7px;bottom:7px;width:2px;border-radius:2px;background:var(--accent)}
+.nav-count{margin-left:auto;min-width:18px;padding:0 5px;border-radius:9px;background:var(--info-bg);color:var(--info);font-size:11px;line-height:18px;text-align:center;font-weight:500}
+.nav-collapse{height:32px;justify-content:flex-start;gap:10px;padding:0 10px;margin-top:4px;border-top:1px solid var(--border);border-radius:0;color:var(--text-3);font-size:12px;white-space:nowrap}
+.nav-collapse:hover{color:var(--text-1)}
+
+/* 折叠：只留图标；手动折叠与窄屏自动折叠共用同一套规则 */
+.app-shell>.sidebar.collapsed{width:52px;padding-left:6px;padding-right:6px}
+.sidebar.collapsed .nav-group-label{font-size:0;padding:0;margin:8px 6px;height:1px;background:var(--border)}
+.sidebar.collapsed .nav-group:first-child .nav-group-label{background:none;margin-top:4px}
+.sidebar.collapsed nav button,.sidebar.collapsed .nav-collapse{justify-content:center;padding:0}
+.sidebar.collapsed nav button>span:not(.nav-count),.sidebar.collapsed .nav-collapse>span{display:none}
+.sidebar.collapsed .nav-count{position:absolute;top:3px;right:3px;min-width:0;width:8px;height:8px;padding:0;font-size:0;background:var(--info)}
+
+/* ========== 主区域 ========== */
+/* 生产环境细条：持续可见，信息只占一行 */
+.production-banner{
+  flex-shrink:0;display:flex;align-items:center;gap:8px;min-height:28px;padding:4px 24px;
+  background:var(--prod-bg);border-bottom:1px solid var(--prod-border);color:var(--prod);font-size:12px
+}
+.production-banner svg{flex-shrink:0}
+.production-banner strong{font-weight:600;white-space:nowrap}
+.production-banner span{color:var(--prod);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.opsdeck-body{flex:1;display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.primary-pane{flex:1;min-width:0;min-height:0;overflow:hidden}
+.primary-pane>.content{height:100%;overflow:auto;max-width:none;padding-bottom:24px;scrollbar-gutter:stable}
+
+/* ========== 终端停靠区 ========== */
+.terminal-dock{flex:0 0 var(--terminal-size,38%);min-height:185px;min-width:0;background:var(--surface);border-top:1px solid var(--border-strong);display:flex;flex-direction:column;overflow:hidden}
+.terminal-dock-header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 16px;min-height:40px;background:var(--surface-2);border-bottom:1px solid var(--border);flex-shrink:0}
+.terminal-dock-header strong,.terminal-dock-header>div{display:flex;align-items:center;gap:8px;min-width:0;font-size:12px}
+.terminal-dock-header strong{flex-wrap:wrap}
+.terminal-dock-header button{font-size:12px;min-height:var(--control-h-sm);padding:3px 10px;white-space:nowrap}
+.terminal-size{display:flex;align-items:center;gap:8px;font-size:12px;white-space:nowrap;margin:0}
+.terminal-size input{width:80px;padding:0;accent-color:var(--accent)}
+.terminal-dock>section{flex:1;min-height:0;overflow:hidden;padding:8px 16px;display:flex;flex-direction:column;gap:8px}
+.terminal-dock .session-tabs{margin-bottom:8px}
+.terminal-dock .terminal-panel{padding:12px}
+.terminal-dock .terminal-panel .section-heading{margin-bottom:8px}
+.terminal-dock .terminal-panel .section-heading h2{font-size:14px}
+.terminal-dock .ssh-terminal{height:clamp(200px,calc(100dvh - 520px),600px)}
+.terminal-dock>.warning,.terminal-empty{margin:12px 16px}
+.split-terminal{flex-direction:row}
+.split-terminal>.terminal-dock{border-top:0;border-left:1px solid var(--border-strong);min-width:330px}
+.split-terminal .terminal-size{display:none}
+.full-terminal>.terminal-dock{flex:1;border-top:0;min-height:0}
+.full-terminal .ssh-terminal{height:clamp(260px,calc(100dvh - 470px),900px)}
+.terminal-dock .ssh-workspace .session-tabs{flex-shrink:0;flex-wrap:nowrap;overflow-x:auto;margin:0;padding-bottom:4px;scrollbar-width:thin}
+.terminal-dock .session-tabs>.session-tab,.terminal-dock .session-tabs>button{flex-shrink:0;white-space:nowrap}
+.terminal-dock .ssh-workspace>.terminal-panel{flex:1;min-height:0;display:flex;flex-direction:column;position:relative;margin:0;padding:8px 12px;overflow:hidden}
+.terminal-dock .terminal-panel>*{flex-shrink:0}
+.terminal-dock .terminal-panel>.section-heading{margin:0 0 6px}
+.terminal-dock .terminal-panel>.terminal-notice{font-size:12px;color:var(--muted);margin-bottom:6px;max-height:90px;overflow:auto}
+.terminal-notice summary{cursor:pointer}
+.terminal-dock .terminal-panel .terminal-tools{margin:4px 0;gap:6px}
+.terminal-dock .terminal-tools button{min-height:var(--control-h-sm);padding:3px 10px;font-size:12px}
+.terminal-dock .terminal-status{margin:2px 0;font-size:12px}
+.terminal-dock .terminal-panel>.terminal-layout{flex:1;min-height:0;margin-top:6px;overflow:hidden}
+.terminal-dock .terminal-layout>.remote-files.embedded{height:100%;min-height:0}
+/* 窄屏保留上下两个操作区，内容在工作区内滚动。 */
+@media(max-width:1100px){.terminal-dock .ssh-workspace>.terminal-panel{overflow:auto}.terminal-dock .terminal-panel>.terminal-layout{flex-shrink:0;min-height:640px;overflow:visible}}
+.terminal-dock .terminal-screen>.ssh-terminal{height:100%;min-height:0;box-sizing:border-box}
+.terminal-dock .terminal-appearance{position:absolute;z-index:5;top:75px;right:16px;max-width:calc(100% - 32px);max-height:calc(100% - 90px);overflow:auto;box-shadow:var(--shadow-pop)}
+.terminal-dock .terminal-panel>.remote-files.embedded{flex:1;min-height:0;height:auto}
+
+/* ========== 响应式 ========== */
+@media(max-width:1250px){
+  .workspace-bar{gap:10px}
+  .workspace-actions .tour-trigger,.account-name,.discovery-status{display:none}
+  .server-picker .environment-select{width:170px}
+}
+/* 窄屏自动折叠侧栏，规则与 .collapsed 一致 */
+@media(max-width:980px){
+  .app-shell>.main:not(.tools-main){margin-left:52px}
+  .app-shell>.sidebar{width:52px;padding-left:6px;padding-right:6px}
+  .sidebar .nav-group-label{font-size:0;padding:0;margin:8px 6px;height:1px;background:var(--border)}
+  .sidebar .nav-group:first-child .nav-group-label{background:none;margin-top:4px}
+  .sidebar nav button{justify-content:center;padding:0}
+  .sidebar nav button>span:not(.nav-count){display:none}
+  .sidebar .nav-count{position:absolute;top:3px;right:3px;min-width:0;width:8px;height:8px;padding:0;font-size:0;background:var(--info)}
+  .nav-collapse{display:none}
+  .workspace-tabs button{padding:0 8px}
+  .production-banner span{display:none}
+}
+@media(max-width:760px){
+  .workspace-bar{height:88px;flex-wrap:wrap;align-content:center;gap:4px 8px;padding:0 10px}
+  .workspace-tabs{height:40px;flex:1}
+  .workspace-tabs button svg{display:none}
+  .workspace-actions{width:100%;height:40px;justify-content:flex-end}
+  .server-picker{flex:1;max-width:320px;margin-right:auto}
+  .server-picker .environment-select{width:auto;flex:1}
+  .app-shell>.sidebar{top:88px}
+  .app-shell>.main{padding-top:88px}
+  .production-banner{padding:4px 12px}
+  .split-terminal{flex-direction:column}
+  .split-terminal>.terminal-dock{border-left:0;border-top:1px solid var(--border-strong);min-width:0}
+  .terminal-dock-header{padding:6px 10px}
+  .terminal-dock-header strong span{display:none}
+  .terminal-dock>section{padding:8px}
+  .terminal-size{display:none}
+}
+@media(max-width:440px){
+  .workspace-brand{display:none}
+  .workspace-bar{gap:4px}
+}

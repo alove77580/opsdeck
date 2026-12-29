@@ -1,0 +1,115 @@
+# 作者：Lethe；创建日期：2026-12-12。
+name: 代码质量门禁
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    name: Go 检查
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: go vet ./...
+      - run: go test -race ./...
+      - run: go build ./...
+
+  frontend:
+    name: 前端检查
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npx vue-tsc --noEmit
+      - run: npm run build
+      - run: node --test tests/*.test.mjs
+
+  desktop-frontend:
+    name: 桌面端前端检查
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop-rust
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop-rust/package-lock.json
+      - run: npm ci
+      - run: npx vue-tsc --noEmit
+      - run: npm run build
+
+  desktop-rust:
+    name: 桌面端 Rust 检查与单测
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 安装 Tauri Linux 系统依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev libssl-dev
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop-rust/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop-rust/src-tauri -> target
+      - name: 构建桌面端前端资源（供 include_dir 嵌入校验）
+        working-directory: desktop-rust
+        run: npm ci && npm run build
+      - name: 运行 Cargo 单测
+        working-directory: desktop-rust/src-tauri
+        run: cargo test --locked
+
+  scripts:
+    name: 脚本与插件单测
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --test tests/batch1_scripts.test.cjs tests/mac_plugins.test.cjs tests/nginx_manager_plugin.test.mjs
+
+  plugins:
+    name: 插件检查与构建 (${{ matrix.plugin }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        plugin: [ai-usage, config-diff, log-insight, nginx-manager]
+    defaults:
+      run:
+        working-directory: plugins-v2/${{ matrix.plugin }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: plugins-v2/${{ matrix.plugin }}/package-lock.json
+      - run: npm ci
+      - name: TypeScript / Vue 类型检查
+        run: npx --no-install vue-tsc --noEmit
+      - run: npm run build

@@ -1,0 +1,46 @@
+{
+  "id": "cn.opsdeck.log-insight",
+  "name": "日志聚合排障",
+  "description": "日志聚合排障独立插件，界面与业务逻辑随插件包更新。",
+  "author": "云舵官方",
+  "version": "2.1.7",
+  "apiVersion": 2,
+  "dataVersion": 1,
+  "engines": {
+    "min": "0.2.5",
+    "maxExclusive": "1.0.0"
+  },
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "architectures": [
+    "x64",
+    "arm64"
+  ],
+  "permissions": [
+    "windows",
+    "storage",
+    "session"
+  ],
+  "files": [
+    "dist"
+  ],
+  "releaseNotes": "日志列表选中态边框与共享样式接入宿主浅深色及 7 个节日语义令牌，在节庆配色下仍清晰区分错误/警告/正常级别；标题栏切换主题默认同步宿主并支持旧宿主本机记忆回退。",
+  "contributes": {
+    "windows": [
+      {
+        "id": "main",
+        "title": "云舵 · 日志聚合排障",
+        "page": "dist/index.html",
+        "width": 1220,
+        "height": 820
+      }
+    ]
+  },
+  "sessionPaths": [
+    "/api/servers",
+    "/api/servers/*"
+  ]
+}

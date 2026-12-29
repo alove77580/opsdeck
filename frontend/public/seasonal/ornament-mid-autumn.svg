@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 88 176" fill="none" role="img" aria-label="中秋圆月灯挂饰">
+  <defs>
+    <radialGradient id="oma-moon" cx="44" cy="80" r="28" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fff8d6"/>
+      <stop offset="68%" stop-color="#f2cd78"/>
+      <stop offset="100%" stop-color="#c68621"/>
+    </radialGradient>
+    <linearGradient id="oma-blue" x1="20" y1="0" x2="68" y2="170" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#9bb6f0"/>
+      <stop offset="100%" stop-color="#354b82"/>
+    </linearGradient>
+  </defs>
+  <line x1="44" y1="0" x2="44" y2="44" stroke="#f2d080" stroke-width="2.6"/>
+  <rect x="34" y="44" width="20" height="7" rx="3" fill="url(#oma-blue)"/>
+  <circle cx="44" cy="80" r="28" fill="url(#oma-moon)" stroke="#fde9a8" stroke-width="2"/>
+  <path d="M22 88c5-4 12-5 19-2 6 3 13 3 25-2" stroke="#354b82" stroke-width="2.6" stroke-linecap="round" opacity="0.45"/>
+  <path d="M36 74c0-3 2.6-5.5 5.6-5.5 1.1 0 2.2.3 3 1a4 4 0 0 1 6.7 3.2c0 2.2-1.9 3.8-4.2 3.8H40c-2.2 0-4-1-4-2.5Z" fill="#fffdf5" opacity="0.82"/>
+  <rect x="34" y="108" width="20" height="7" rx="3" fill="url(#oma-blue)"/>
+  <path d="M40 115v32M44 115v42M48 115v30" stroke="#f2d080" stroke-width="2.6" stroke-linecap="round"/>
+  <circle cx="44" cy="126" r="3.6" fill="#8da8e8"/>
+</svg>

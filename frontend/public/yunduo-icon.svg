@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" fill="none">
+  <defs>
+    <!-- 主体液态极光深海渐变 -->
+    <linearGradient id="bgMain" x1="112" y1="84" x2="912" y2="940" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E3A8A" />
+      <stop offset="38%" stop-color="#1D6BFF" />
+      <stop offset="74%" stop-color="#0EA5E9" />
+      <stop offset="100%" stop-color="#2DD4BF" />
+    </linearGradient>
+    <!-- 右上柔紫极光晕染 -->
+    <radialGradient id="auroraViolet" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(820 190) rotate(135) scale(560 440)">
+      <stop offset="0%" stop-color="#C084FC" stop-opacity="0.72" />
+      <stop offset="55%" stop-color="#818CF8" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#818CF8" stop-opacity="0" />
+    </radialGradient>
+    <!-- 左下深海景深暗晕 -->
+    <radialGradient id="deepShadow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(200 880) rotate(-35) scale(620 460)">
+      <stop offset="0%" stop-color="#0B1942" stop-opacity="0.65" />
+      <stop offset="100%" stop-color="#0B1942" stop-opacity="0" />
+    </radialGradient>
+    <!-- 顶部液态玻璃折光高光 -->
+    <linearGradient id="glassSheen" x1="512" y1="56" x2="512" y2="520" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34" />
+      <stop offset="45%" stop-color="#FFFFFF" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </linearGradient>
+    <!-- 外圈精细玻璃高光边 -->
+    <linearGradient id="rimStroke" x1="180" y1="70" x2="844" y2="954" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.72" />
+      <stop offset="45%" stop-color="#BAE6FD" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#5EEAD4" stop-opacity="0.52" />
+    </linearGradient>
+    <!-- 舵轮立体纯白渐变 -->
+    <linearGradient id="helmFill" x1="512" y1="190" x2="512" y2="790" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="72%" stop-color="#E0F2FE" />
+      <stop offset="100%" stop-color="#BAE6FD" />
+    </linearGradient>
+    <!-- 中心航向星针渐变 -->
+    <linearGradient id="needleFill" x1="380" y1="360" x2="640" y2="620" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="50%" stop-color="#E0F2FE" />
+      <stop offset="100%" stop-color="#67E8F9" />
+    </linearGradient>
+    <!-- 底部柔和云弧渐变 -->
+    <linearGradient id="cloudArc" x1="250" y1="680" x2="774" y2="830" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.96" />
+      <stop offset="55%" stop-color="#E0F2FE" stop-opacity="0.92" />
+      <stop offset="100%" stop-color="#99F6E4" stop-opacity="0.92" />
+    </linearGradient>
+    <!-- 柔和立体投影 -->
+    <filter id="emblemShadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="18" stdDeviation="20" flood-color="#071330" flood-opacity="0.34" />
+    </filter>
+    <clipPath id="squircleClip">
+      <rect x="56" y="56" width="912" height="912" rx="220" ry="220" />
+    </clipPath>
+  </defs>
+
+  <!-- 超椭圆液态玻璃底座 -->
+  <g clip-path="url(#squircleClip)">
+    <rect x="56" y="56" width="912" height="912" fill="url(#bgMain)" />
+    <rect x="56" y="56" width="912" height="912" fill="url(#auroraViolet)" />
+    <rect x="56" y="56" width="912" height="912" fill="url(#deepShadow)" />
+    <!-- 顶部柔光折射层 -->
+    <ellipse cx="512" cy="140" rx="460" ry="260" fill="url(#glassSheen)" />
+  </g>
+  <rect x="60" y="60" width="904" height="904" rx="216" ry="216" stroke="url(#rimStroke)" stroke-width="8" />
+
+  <!-- 主图形：极简船舵 + 航向指南针 + 底部云弧 -->
+  <g filter="url(#emblemShadow)">
+    <!-- 8 根对称圆润舵柄（外伸） -->
+    <g stroke="url(#helmFill)" stroke-width="44" stroke-linecap="round">
+      <line x1="512" y1="186" x2="512" y2="278" />
+      <line x1="512" y1="670" x2="512" y2="742" opacity="0.25" />
+      <line x1="226" y1="472" x2="318" y2="472" />
+      <line x1="706" y1="472" x2="798" y2="472" />
+      <line x1="310" y1="270" x2="375" y2="335" />
+      <line x1="714" y1="270" x2="649" y2="335" />
+      <line x1="310" y1="674" x2="375" y2="609" />
+      <line x1="714" y1="674" x2="649" y2="609" />
+    </g>
+
+    <!-- 舵柄圆润顶端微珠 -->
+    <g fill="#FFFFFF">
+      <circle cx="512" cy="182" r="24" />
+      <circle cx="222" cy="472" r="24" />
+      <circle cx="802" cy="472" r="24" />
+      <circle cx="307" cy="267" r="22" />
+      <circle cx="717" cy="267" r="22" />
+    </g>
+
+    <!-- 舵轮主环 -->
+    <circle cx="512" cy="472" r="204" stroke="url(#helmFill)" stroke-width="50" />
+    <!-- 内侧细腻折光环 -->
+    <circle cx="512" cy="472" r="144" stroke="#FFFFFF" stroke-opacity="0.34" stroke-width="10" />
+
+    <!-- 中心四芒航向指南针星（东北主指向微倾斜，充满速度与航向感） -->
+    <path d="M512 316 L556 428 L668 472 L556 516 L512 628 L468 516 L356 472 L468 428 Z" fill="url(#needleFill)" />
+    <!-- 中心舵心圆孔 -->
+    <circle cx="512" cy="472" r="38" fill="#1546A6" />
+    <circle cx="512" cy="472" r="16" fill="#FFFFFF" />
+
+    <!-- 底部流线云弧（与船舵融合象征“云舵”） -->
+    <path d="M276 760 C236 760 206 730 206 692 C206 656 234 627 270 624 C288 574 336 540 392 540 C428 540 460 554 484 576 C502 568 522 564 542 564 C600 564 648 602 664 654 C672 652 680 651 688 651 C738 651 778 690 778 738 C778 784 742 820 696 820 L318 820 C294 820 276 794 276 760 Z" fill="url(#cloudArc)" />
+  </g>
+</svg>

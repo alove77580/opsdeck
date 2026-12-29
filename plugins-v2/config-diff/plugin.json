@@ -1,0 +1,43 @@
+{
+  "id": "cn.opsdeck.config-diff",
+  "name": "环境配置对比",
+  "description": "对比 YAML、JSON、Properties 和 ENV 配置，保存模板与认可规则，导出脱敏报告。",
+  "author": "云舵官方",
+  "version": "2.1.7",
+  "apiVersion": 2,
+  "dataVersion": 1,
+  "engines": {
+    "min": "0.2.5",
+    "maxExclusive": "1.0.0"
+  },
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "architectures": [
+    "x64",
+    "arm64"
+  ],
+  "permissions": [
+    "windows",
+    "storage"
+  ],
+  "files": [
+    "dist"
+  ],
+  "releaseNotes": "环境配置对比页通过共享 WinShun 样式联动宿主浅深色与 7 个节日配色，对比主按钮、高亮态与输入框聚焦框跟随主题主色；标题栏日/月切换默认同步宿主并广播全窗口，兼容旧宿主回退。",
+  "contributes": {
+    "windows": [
+      {
+        "id": "main",
+        "title": "云舵 · 环境配置对比",
+        "page": "dist/index.html",
+        "width": 1120,
+        "height": 760,
+        "commands": []
+      }
+    ],
+    "commands": []
+  }
+}
