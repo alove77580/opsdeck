@@ -9,7 +9,7 @@ on:
         options: [stable, beta]
         default: stable
       plugins:
-        description: '仅 beta 通道生效：定向发布的插件目录名（逗号分隔，如 ide-arcade；留空发布全量）'
+        description: '指定插件目录名（逗号分隔，如 ide-arcade；留空发布全部。beta 仅含所选插件，stable 更新所选插件并沿用其余已上线包）'
         type: string
         required: false
         default: ''
@@ -30,6 +30,7 @@ jobs:
           node-version: '24'
       - name: 构建插件目录并签名
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           OPSDECK_PLUGIN_SIGNING_KEY: ${{ secrets.OPSDECK_PLUGIN_SIGNING_KEY }}
           RELEASE_CHANNEL: ${{ inputs.channel }}
           RELEASE_PLUGINS: ${{ inputs.plugins }}
