@@ -84,7 +84,7 @@ const marketPlugins = computed(() => center.value.plugins.filter(p => p.inCatalo
 const installedCount = computed(() => installedPlugins.value.length)
 const marketInstalledCount = computed(() => marketPlugins.value.filter(p => Boolean(p.installedVersion)).length)
 const updatablePlugins = computed(() => marketPlugins.value.filter(p => p.updateAvailable && p.compatible && !p.revoked))
-const updatesCount = computed(() => center.value.plugins.filter(p => p.updateAvailable).length)
+const updatesCount = computed(() => marketPlugins.value.filter(p => p.updateAvailable).length)
 const totalCount = computed(() => marketPlugins.value.length)
 const displayCount = computed(() => tab.value === 'installed' ? installedCount.value : totalCount.value)
 const mutatingBusy = computed(() => updatingAll.value || Boolean(activeOpId.value) || center.value.busy)
@@ -644,7 +644,7 @@ onUnmounted(() => {
             <small>{{ updatesCount > 0 ? '点击右侧查看待更新列表，升级过程保留原有配置与密钥。' : `当前 ${center.channel === 'beta' ? '测试版' : '稳定版'}通道 · 已收录 ${totalCount} 款签名插件（本机已安装 ${marketInstalledCount} 款），按需启动更省内存。` }}</small>
           </div>
         </div>
-        <div v-if="updatesCount > 0" class="pm-hero-actions" style="display:flex;gap:8px;align-items:center;">
+        <div v-if="updatesCount > 0" class="pm-hero-actions" style="display:flex;gap:8px;align-items:center;flex-shrink:0;">
           <button
             type="button"
             class="pm-ghost-btn"

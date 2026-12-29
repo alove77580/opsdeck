@@ -1059,7 +1059,7 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
         let item = body.get("item").cloned().unwrap_or(serde_json::Value::Null);
         let id = item.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
         let client_popup = item.get("clientPopup").and_then(|v| v.as_bool()).unwrap_or(false);
-        let published = item.get("published").and_then(|v| v.as_bool()).unwrap_or(true);
+        let published = item.get("published").and_then(|v| v.as_bool()).unwrap_or(false);
         if id.is_empty() || !client_popup || !published || acked.iter().any(|k| k == id) {
             return axum::Json(serde_json::json!({ "item": null })).into_response();
         }
@@ -2968,6 +2968,56 @@ mod csp_tests {
     }
 
     #[test]
+    fn plugin_market_deep_link_and_acked_announcements_smoke() {
+        assert_eq!(
+            parse_plugin_market_deep_link("opsdeck://plugins/market?channel=beta&view=updates"),
+            Some((Some("beta".into()), true))
+        );
+        assert_eq!(
+            parse_plugin_market_deep_link("opsdeck://plugins/market?channel=stable"),
+            Some((Some("stable".into()), false))
+        );
+        assert_eq!(
+            parse_plugin_market_deep_link("opsdeck://plugins/market?channel=nightly&view=updates"),
+            Some((None, true))
+        );
+        assert_eq!(
+            parse_plugin_market_deep_link("opsdeck://plugins/other?view=updates"),
+            None
+        );
+        let exe = "C:\\Program Files\\yunduo\\yunduo.exe".to_owned();
+        assert!(is_plugin_open_args(&[
+            exe.clone(),
+            "opsdeck://plugins/market?channel=beta&view=updates".into(),
+        ]));
+        assert!(!is_plugin_open_args(&[
+            exe,
+            "opsdeck://plugins/market?channel=beta&view=updates".into(),
+            "--extra".into(),
+        ]));
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "opsdeck-ann-smoke-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        record_acked_announcement(&temp_dir, "ann_1").unwrap();
+        record_acked_announcement(&temp_dir, "ann_1").unwrap();
+        record_acked_announcement(&temp_dir, "ann_2").unwrap();
+        assert_eq!(
+            load_acked_announcements(&temp_dir),
+            vec!["ann_1".to_owned(), "ann_2".to_owned()]
+        );
+        for i in 0..505 {
+            record_acked_announcement(&temp_dir, &format!("bulk_{i}")).unwrap();
+        }
+        let capped = load_acked_announcements(&temp_dir);
+        assert_eq!(capped.len(), 500);
+        assert_eq!(capped.last().map(String::as_str), Some("bulk_504"));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
     fn strict_json_blocks_duplicate_and_case_collision_keys() {
         assert!(parse_strict_json(br#"{"action":"read","ACTION":"delete"}"#).is_err());
         assert!(parse_strict_json(br#"{"action":"read","action":"delete"}"#).is_err());
@@ -3050,11 +3100,17 @@ fn record_acked_announcement(data_dir: &Path, id: &str) -> Result<(), String> {
             items.drain(0..drop_count);
         }
         let path = data_dir.join("acked-client-announcements.json");
-        let tmp = path.with_extension("tmp");
+        let tmp = data_dir.join(format!(
+            "acked-client-announcements.{}.tmp",
+            uuid::Uuid::new_v4().simple()
+        ));
         let encoded = serde_json::to_vec(&items).map_err(|_| "公告状态编码失败")?;
         std::fs::write(&tmp, encoded)
             .and_then(|_| std::fs::rename(&tmp, &path))
-            .map_err(|_| "保存公告已读状态失败")?;
+            .map_err(|_| {
+                let _ = std::fs::remove_file(&tmp);
+                "保存公告已读状态失败"
+            })?;
     }
     Ok(())
 }

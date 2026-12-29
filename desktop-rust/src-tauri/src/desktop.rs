@@ -542,35 +542,51 @@ pub fn notify_plugin_updates(app: &tauri::AppHandle, channel: &str, updates: &[(
     let clean_channel = if channel == "beta" { "beta" } else { "stable" };
     let launch_url = format!("opsdeck://plugins/market?channel={clean_channel}&view=updates");
     let silent = !prefs.sound || prefs.sound_name != "system";
-    ensure_windows_notification_aumid(app);
-
-    #[cfg(target_os = "windows")]
-    let shown_via_protocol = show_windows_protocol_toast(&app.config().identifier, &title, &body, &launch_url, silent).is_ok();
-    #[cfg(not(target_os = "windows"))]
-    let shown_via_protocol = false;
-
-    if !shown_via_protocol {
-        let _ = launch_url;
-        let mut builder = app.notification().builder().title(title).body(body);
-        if silent {
-            builder = builder.silent();
-        }
-        if let Err(err) = builder.show() {
-            log(app, &format!("插件更新系统通知发送失败：{err}"));
-        } else {
-            log(app, "插件更新系统通知已送达操作系统");
-        }
+    let custom_sound = if prefs.sound && prefs.sound_name != "system" {
+        Some(prefs.sound_name.clone())
     } else {
-        log(app, "插件更新可点击系统通知已送达操作系统");
-    }
-    if prefs.sound && prefs.sound_name != "system" {
-        system_sound(&prefs.sound_name);
-    }
-    if prefs.taskbar_flash {
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.request_user_attention(Some(tauri::UserAttentionType::Informational));
+        None
+    };
+    let flash_taskbar = prefs.taskbar_flash;
+    let app_handle = app.clone();
+    std::thread::spawn(move || {
+        ensure_windows_notification_aumid(&app_handle);
+
+        #[cfg(target_os = "windows")]
+        let shown_via_protocol = show_windows_protocol_toast(
+            &app_handle.config().identifier,
+            &title,
+            &body,
+            &launch_url,
+            silent,
+        )
+        .is_ok();
+        #[cfg(not(target_os = "windows"))]
+        let shown_via_protocol = false;
+
+        if !shown_via_protocol {
+            let _ = launch_url;
+            let mut builder = app_handle.notification().builder().title(title).body(body);
+            if silent {
+                builder = builder.silent();
+            }
+            if let Err(err) = builder.show() {
+                log(&app_handle, &format!("插件更新系统通知发送失败：{err}"));
+            } else {
+                log(&app_handle, "插件更新系统通知已送达操作系统");
+            }
+        } else {
+            log(&app_handle, "插件更新可点击系统通知已送达操作系统");
         }
-    }
+        if let Some(name) = custom_sound {
+            system_sound(&name);
+        }
+        if flash_taskbar {
+            if let Some(window) = app_handle.get_webview_window("main") {
+                let _ = window.request_user_attention(Some(tauri::UserAttentionType::Informational));
+            }
+        }
+    });
 }
 
 fn maybe_send_update_notification(
