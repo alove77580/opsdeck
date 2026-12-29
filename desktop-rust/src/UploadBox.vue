@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 作者：Lethe；创建日期：2026-10-13。
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import Icon from './Icon.vue'
 import { importLocalArtifact, uploadArtifact } from './api'
 import { desktopAction } from './desktopClient'
@@ -17,9 +17,27 @@ const filename = ref('')
 const dragDepth = ref(0)
 const accept = computed(() => props.kind === 'site' ? '.zip' : props.kind === 'jar' ? '.jar' : '.zip,.jar')
 const kindLabel = computed(() => props.kind === 'site' ? 'ZIP' : props.kind === 'jar' ? 'JAR' : 'ZIP / JAR')
-const isLocalDesktopMode = () =>
+const readLocalDesktopMode = () =>
   document.documentElement.dataset.opsdeckLocalAccelerate === 'true' ||
   document.documentElement.dataset.opsdeckLocalMode === 'true'
+const localDesktopMode = ref(readLocalDesktopMode())
+let modeObserver: MutationObserver | null = null
+onMounted(() => {
+  localDesktopMode.value = readLocalDesktopMode()
+  if (typeof MutationObserver !== 'undefined') {
+    modeObserver = new MutationObserver(() => {
+      localDesktopMode.value = readLocalDesktopMode()
+    })
+    modeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-opsdeck-local-accelerate', 'data-opsdeck-local-mode'],
+    })
+  }
+})
+onBeforeUnmount(() => {
+  modeObserver?.disconnect()
+  modeObserver = null
+})
 
 async function receive(files: FileList | null) {
   dragDepth.value = 0
@@ -47,7 +65,7 @@ async function receive(files: FileList | null) {
 async function chooseFile() {
   if (props.disabled || uploading.value) return
   error.value = ''
-  if (!isLocalDesktopMode()) {
+  if (!localDesktopMode.value) {
     input.value?.click()
     return
   }
@@ -99,7 +117,7 @@ function change(event: Event) { void receive((event.target as HTMLInputElement).
     <Icon name="upload" :size="20" />
     <strong>{{ uploading ? (localImporting ? '本机直读免上传，正在校验安装包…' : (progress < 100 ? `正在上传 ${progress}%` : '上传完成，正在校验安装包…')) : `拖拽 ${kindLabel} 文件到这里` }}</strong>
     <span v-if="uploading" class="upload-filename">{{ filename }}</span>
-    <span v-else>{{ isLocalDesktopMode() ? '本机直连加速已开启：支持免上传秒级直读导入，也可直接拖拽文件' : '或选择本机文件，校验通过后可用于发布' }}</span>
+    <span v-else>{{ localDesktopMode ? '本机直连加速已开启：支持免上传秒级直读导入，也可直接拖拽文件' : '或选择本机文件，校验通过后可用于发布' }}</span>
     <progress v-if="uploading && !localImporting" :value="progress" max="100" aria-label="安装包上传进度" />
     <button v-else-if="!uploading" type="button" class="secondary" :disabled="disabled" @click="chooseFile()">选择 {{ kindLabel }} 文件</button>
     <input ref="input" class="upload-input" type="file" :accept="accept" :disabled="disabled || uploading" :aria-label="`上传 ${kindLabel} 安装包`" @change="change" />

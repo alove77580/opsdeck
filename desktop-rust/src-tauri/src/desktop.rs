@@ -819,7 +819,6 @@ pub fn create_main_window(
     origin: &str,
     visible: bool,
 ) -> tauri::Result<tauri::WebviewWindow> {
-    let prefs = preferences(app);
     let allowed_origin = origin.to_owned();
     let mut builder = WebviewWindowBuilder::new(
         app,

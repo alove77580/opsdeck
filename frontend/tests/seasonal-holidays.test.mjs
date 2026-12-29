@@ -196,13 +196,13 @@ test('农历春节长假窗口、中秋国庆同日优先级与禁用/提前天�
 
   // 禁用名单：2026-12-26 禁用圣诞后不激活且下一节日回退到元旦 2027
   const dec26 = new Date('2026-12-26T12:00:00+08:00')
-  assert.equal(webRegistry.resolveActiveHoliday(dec26, 3, ['christmas']), null)
-  assert.equal(webRegistry.resolveNextUpcomingHoliday(dec26, 3, ['christmas'])?.seasonKey, 'new_year-2027')
+  assert.equal(webRegistry.resolveActiveHoliday(dec26, ['christmas'], 3), null)
+  assert.equal(webRegistry.resolveNextUpcomingHoliday(dec26, ['christmas'], 3)?.seasonKey, 'new_year-2027')
   assert.equal(desktopRegistry.resolveActiveHoliday(dec26, ['christmas'], 3), null)
   assert.equal(desktopRegistry.resolveNextUpcomingHoliday(dec26, ['christmas'], 3)?.seasonKey, 'new_year-2027')
 
   // 提前天数覆盖：leadDays=5 时 2026-12-27 已提前命中元旦
-  assert.equal(webRegistry.resolveActiveHoliday(new Date('2026-12-27T00:00:00+08:00'), 5)?.seasonKey, 'new_year-2027')
+  assert.equal(webRegistry.resolveActiveHoliday(new Date('2026-12-27T00:00:00+08:00'), [], 5)?.seasonKey, 'new_year-2027')
   assert.equal(desktopRegistry.resolveActiveHoliday(new Date('2026-12-27T00:00:00+08:00'), [], 5)?.seasonKey, 'new_year-2027')
 })
 

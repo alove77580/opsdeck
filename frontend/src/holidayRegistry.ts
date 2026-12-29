@@ -145,8 +145,8 @@ function buildOccurrence(def: HolidayDefinition, year: number, now: Date, leadDa
   }
 }
 
-export function resolveActiveHoliday(now = new Date(), leadDaysOverride?: number, disabledIds?: readonly string[]): HolidayOccurrence | null {
-  const disabled = new Set(disabledIds ?? [])
+export function resolveActiveHoliday(now = new Date(), disabledIds: readonly string[] = [], leadDaysOverride?: number): HolidayOccurrence | null {
+  const disabled = new Set(disabledIds)
   const nowMs = now.getTime()
   const { year } = getCstParts(now)
   const candidates: HolidayOccurrence[] = []
@@ -170,8 +170,8 @@ export function resolveActiveHoliday(now = new Date(), leadDaysOverride?: number
   return candidates[0]
 }
 
-export function resolveNextUpcomingHoliday(now = new Date(), leadDaysOverride?: number, disabledIds?: readonly string[]): HolidayOccurrence | null {
-  const disabled = new Set(disabledIds ?? [])
+export function resolveNextUpcomingHoliday(now = new Date(), disabledIds: readonly string[] = [], leadDaysOverride?: number): HolidayOccurrence | null {
+  const disabled = new Set(disabledIds)
   const { year } = getCstParts(now)
   let best: HolidayOccurrence | null = null
   for (const def of HOLIDAY_REGISTRY) {
