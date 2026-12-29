@@ -117,6 +117,7 @@ export function conditionalReader<T>() {
       const headers = workspaceHeaders(new Headers({ 'X-AutoShip-Request': '1' }))
       if (reusable && etag) headers.set('If-None-Match', etag)
       const response = await fetch(next, { credentials: 'same-origin', headers, signal, cache: 'no-store' })
+      signal.throwIfAborted()
       requireCurrentSession(generation)
       if (response.status === 304 && reusable) return value!
       const result = await response.json().catch(() => ({ error: '服务响应无效，请检查后端连接' }))
@@ -151,9 +152,14 @@ export function uploadArtifact<T>(file: File, progress: (value: number) => void,
     request.onload = () => {
       try {
         requireCurrentSession(generation)
-        const result = JSON.parse(request.responseText)
+        let result: { error?: string }
+        try {
+          result = JSON.parse(request.responseText)
+        } catch {
+          result = { error: request.status >= 500 ? `上传失败（HTTP ${request.status}）` : '上传响应无效，请检查后端连接' }
+        }
         reportUnauthorized(request.status, '/api/artifacts', result.error)
-        if (request.status >= 200 && request.status < 300) resolve(result)
+        if (request.status >= 200 && request.status < 300) resolve(result as T)
         else reject(new Error(result.error || '上传失败'))
       } catch (e) { reject(e instanceof Error ? e : new Error('上传响应无效，请检查后端连接')) }
     }

@@ -58,6 +58,9 @@ const paths: Record<string, string> = {
   languages: 'M5 8l6 6 M4 14l6-6 2-3 M2 5h12 M7 2h1 M22 22l-5-10-5 10 M14 18h6',
   menu: 'M4 6h16 M4 12h16 M4 18h16',
   external: 'M15 3h6v6 M10 14L21 3 M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6',
+  activity: 'M3 12h4l3-8 4 16 3-8h4',
+  mail: 'M3 5h18v14H3z M3 7l9 6 9-6',
+  tag: 'M12 2H4a2 2 0 0 0-2 2v8l8.59 8.59a2 2 0 0 0 2.82 0l7.18-7.18a2 2 0 0 0 0-2.82z M7.5 7.5h.01',
 }
 </script>
 <template><svg :width="size || 20" :height="size || 20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path :d="paths[name] || paths.box" /></svg></template>

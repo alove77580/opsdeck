@@ -136,7 +136,7 @@ async function upload(event: Event) {
   try {
     const data = new FormData()
     data.append('file', file)
-    await api(`/api/work-items/${item.value.id}/attachments`, { method: 'POST', body: data })
+    await api(`/api/work-items/${encodeURIComponent(item.value.id)}/attachments`, { method: 'POST', body: data })
     emit('notify', '附件已上传')
     await load()
   } catch (e) { emit('notify', (e as Error).message, true) }
@@ -144,7 +144,7 @@ async function upload(event: Event) {
 }
 async function removeAttachment(id: string) {
   if (!confirm('移除该附件？移除后其他成员不可再下载，审计记录保留。')) return
-  try { await api(`/api/work-attachments/${id}`, { method: 'DELETE' }); await load() } catch (e) { emit('notify', (e as Error).message, true) }
+  try { await api(`/api/work-attachments/${encodeURIComponent(id)}`, { method: 'DELETE' }); await load() } catch (e) { emit('notify', (e as Error).message, true) }
 }
 const memberName = (id: string) => members.value.find(m => m.userId === id)?.name || id
 const otherMembers = computed(() => members.value.filter(m => m.userId !== item.value?.assigneeId && m.active))
@@ -203,7 +203,7 @@ const deadlineDateOnlyHint = computed(() => form.deadline ? `将以 ${new Date(f
           <p v-if="!comments.length" class="muted">暂无评论</p>
           <form v-if="caps['work.comment'] && !projectReadOnly" class="pj-inline" @submit.prevent="addComment"><textarea v-model="commentText" rows="2" maxlength="5000" placeholder="输入评论（纯文本）" style="flex:1" /><button class="secondary" :disabled="working || !commentText.trim()">发布</button></form>
           <h4>附件（单个最大 20 MiB，最多 20 个；图片、PDF、Markdown（.md）、TXT/LOG、DOCX/XLSX）</h4>
-          <ul class="pj-timeline"><li v-for="f in attachments" :key="f.id"><span><button v-if="isMarkdown(f.originalName)" type="button" class="text-button" @click="markdownAttachment = f">{{ f.originalName }} · 在线阅读</button><a v-else :href="`/api/work-attachments/${f.id}`" download>{{ f.originalName }}</a> · {{ bytes(f.size) }} · {{ f.uploaderName }} · {{ shortTime(f.createdAt) }} <button v-if="caps['work.attachment'] && !projectReadOnly && (f.uploaderId === userId || caps['work.edit'])" class="text-button" @click="removeAttachment(f.id)">移除</button></span></li></ul>
+          <ul class="pj-timeline"><li v-for="f in attachments" :key="f.id"><span><button v-if="isMarkdown(f.originalName)" type="button" class="text-button" @click="markdownAttachment = f">{{ f.originalName }} · 在线阅读</button><a v-else :href="`/api/work-attachments/${encodeURIComponent(f.id)}`" download>{{ f.originalName }}</a> · {{ bytes(f.size) }} · {{ f.uploaderName }} · {{ shortTime(f.createdAt) }} <button v-if="caps['work.attachment'] && !projectReadOnly && (f.uploaderId === userId || caps['work.edit'])" class="text-button" @click="removeAttachment(f.id)">移除</button></span></li></ul>
           <p v-if="!attachments.length" class="muted">暂无附件</p>
           <label v-if="caps['work.attachment'] && !projectReadOnly" class="secondary" style="display:inline-flex;width:auto;cursor:pointer"><input type="file" hidden accept=".md,.png,.jpg,.jpeg,.gif,.webp,.pdf,.txt,.log,.docx,.xlsx" :disabled="uploading" @change="upload" />{{ uploading ? '上传中…' : '上传附件' }}</label>
         </section>

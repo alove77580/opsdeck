@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 作者：Lethe；创建日期：2026-10-30。2026-11-04 按重设计方案统一样式。
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import SpringModal from './SpringModal.vue'
 import Icon from './Icon.vue'
 
@@ -19,6 +19,21 @@ const recordView = ref(false)
 const longOpen = ref(false)
 const longValue = ref('')
 const menu = ref<{ x: number; y: number } | null>(null)
+const menuEl = ref<HTMLElement | null>(null)
+function onDocumentClick(event: MouseEvent) {
+  if (menu.value && menuEl.value && !menuEl.value.contains(event.target as Node | null)) menu.value = null
+}
+function onWindowKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && menu.value) menu.value = null
+}
+onMounted(() => {
+  document.addEventListener('click', onDocumentClick)
+  window.addEventListener('keydown', onWindowKeydown)
+})
+onUnmounted(() => {
+  document.removeEventListener('click', onDocumentClick)
+  window.removeEventListener('keydown', onWindowKeydown)
+})
 let batchPaste = false
 const hasPrimary = computed(() => props.tab.columns.some(c => c.primary))
 const total = computed(() => props.tab.rows.length + props.tab.added.length)
@@ -43,7 +58,9 @@ function setValue(row: number, col: number, value: Value) {
   const name = props.tab.columns[col]!.name
   if (isNew(row)) { const entry = props.tab.added[addedIndex(row)]; if (entry) entry[name] = value; return }
   const changes = { ...props.tab.edits[row] }
-  if (value === props.tab.rows[row]?.[col]) delete changes[name]; else changes[name] = value
+  const original = props.tab.rows[row]?.[col]
+  const sameAsOriginal = value === original || (typeof value === 'string' && (typeof original === 'number' || typeof original === 'boolean') && value === String(original))
+  if (sameAsOriginal) delete changes[name]; else changes[name] = value
   if (Object.keys(changes).length) props.tab.edits[row] = changes; else delete props.tab.edits[row]
 }
 function selectCell(row: number, column: number) { cell.value = { row, column }; menu.value = null }
@@ -154,7 +171,7 @@ function filterCell() { if (cell.value) { const value = valueAt(cell.value.row, 
     <div v-if="!recordView" class="grid-scroll"><table><thead><tr><th>行号 / 选择</th><th v-for="column in tab.columns" :key="column.name" :title="column.type + ' ' + column.comment"><strong>{{ column.name }}</strong><small class="column-type">{{ column.type }}<span v-if="column.primary"> · 主键</span></small></th></tr></thead><tbody><tr v-for="row in total" :key="row - 1" :aria-selected="chosenSet.has(row - 1) || cell?.row === row - 1" :class="{ 'row-selected': chosenSet.has(row - 1) || cell?.row === row - 1, added: isNew(row - 1), deleted: !isNew(row - 1) && deletedSet.has(row - 1) }"><td class="row-number" @click.self="selectCell(row - 1, 0)"><span @click="selectCell(row - 1, 0)">{{ row }}</span><input type="checkbox" :checked="chosenSet.has(row - 1)" :aria-label="`选择第 ${row} 行`" @change="toggleRow(row - 1, ($event.target as HTMLInputElement).checked)" /><small class="row-state">{{ isNew(row - 1) ? '新增' : deletedSet.has(row - 1) ? '删除' : tab.edits[row - 1] ? '修改' : '' }}</small></td><td v-for="(column, col) in tab.columns" :key="column.name" :class="{ changed: !isNew(row - 1) && Object.prototype.hasOwnProperty.call(tab.edits[row - 1] || {}, column.name), selected: cell?.row === row - 1 && cell.column === col }" @click.stop="selectCell(row - 1, col); if (!editing) focusGrid()" @dblclick="beginEdit(row - 1, col)" @contextmenu="showMenu($event, row - 1, col)"><div class="grid-cell"><input v-if="editing === key(row - 1, col) && editable(row - 1, col)" :value="gridValues[row - 1]?.[col] ?? ''" :aria-label="column.name" @input="setValue(row - 1, col, ($event.target as HTMLInputElement).value)" @blur="editing = ''" /><span v-else :class="{ 'null-value': gridValues[row - 1]?.[col] == null }" :title="String(gridValues[row - 1]?.[col] ?? (gridValues[row - 1]?.[col] === null ? 'NULL' : '默认'))">{{ gridValues[row - 1]?.[col] === undefined ? '默认' : gridValues[row - 1]?.[col] ?? 'NULL' }}</span><button v-if="column.nullable && editable(row - 1, col)" class="null-button" title="设为 NULL" :aria-label="column.name + '设为 NULL'" @click.stop="setValue(row - 1, col, null)">∅</button></div></td></tr></tbody></table></div>
     <div v-else class="record-view"><p v-if="!cell">请选择一条记录</p><template v-else><div v-for="(column, col) in tab.columns" :key="column.name" :class="['record-field', { changed: !isNew(cell.row) && Object.prototype.hasOwnProperty.call(tab.edits[cell.row] || {}, column.name) }]"><label>{{ column.name }} <small>{{ column.type }}</small></label><input :value="valueAt(cell.row, col) ?? ''" :placeholder="valueAt(cell.row, col) === null ? 'NULL' : '默认'" :disabled="!editable(cell.row, col)" @focus="selectCell(cell!.row, col)" @input="setValue(cell!.row, col, ($event.target as HTMLInputElement).value)" /><button v-if="column.nullable && editable(cell.row, col)" class="null-button" title="设为 NULL" @click="setValue(cell!.row, col, null)">∅</button></div></template></div>
     <div class="grid-selection-status" role="status"><span>{{ chosen.length ? `已选择 ${chosen.length} 行` : cell ? `当前第 ${cell.row + 1} 行` : '点击单元格选择记录' }}</span><span v-if="pending">{{ pending }} 行待提交</span></div>
-    <Teleport to="body"><div v-if="menu" class="grid-menu" :style="{ left: menu.x + 'px', top: menu.y + 'px' }" @click.stop><button @click="duplicate(); menu = null">复制选中行</button><button @click="copyAs('sql')">复制为 INSERT</button><button @click="copyAs('json')">复制为 JSON</button><button @click="copyAs('markdown')">复制为 Markdown</button><button @click="filterCell">按单元格值筛选</button><button @click="openLong(); menu = null">编辑长文本</button><button @click="menu = null">关闭</button></div></Teleport>
+    <Teleport to="body"><div v-if="menu" ref="menuEl" class="grid-menu" :style="{ left: menu.x + 'px', top: menu.y + 'px' }" @click.stop><button @click="duplicate(); menu = null">复制选中行</button><button @click="copyAs('sql')">复制为 INSERT</button><button @click="copyAs('json')">复制为 JSON</button><button @click="copyAs('markdown')">复制为 Markdown</button><button @click="filterCell">按单元格值筛选</button><button @click="openLong(); menu = null">编辑长文本</button><button @click="menu = null">关闭</button></div></Teleport>
     <SpringModal :open="longOpen" @close="longOpen = false"><div class="modal long-editor"><div class="modal-heading"><h2>编辑文本</h2></div><textarea v-model="longValue" rows="14" aria-label="长文本" /><div class="modal-footer"><button class="secondary" @click="longOpen = false">取消</button><button class="primary" @click="cell && setValue(cell.row, cell.column, longValue); longOpen = false">应用</button></div></div></SpringModal>
   </div>
 </template>

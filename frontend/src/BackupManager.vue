@@ -31,8 +31,8 @@ async function load() {
   if (!id) return
   try {
     const [settings, backups] = await Promise.allSettled([
-      api<BackupPolicy>(`/api/servers/${id}/backup-policy`),
-      api<{ entries: BackupEntry[] }>(`/api/servers/${id}/backups`),
+      api<BackupPolicy>(`/api/servers/${encodeURIComponent(id)}/backup-policy`),
+      api<{ entries: BackupEntry[] }>(`/api/servers/${encodeURIComponent(id)}/backups`),
     ])
     if (request !== generation) return
     const errors: string[] = []
@@ -53,14 +53,14 @@ async function perform(action: () => Promise<void>) {
 }
 async function save() {
   await perform(async () => {
-    assignPolicy(await post<BackupPolicy>(`/api/servers/${props.serverId}/backup-policy`, { ...form }))
+    assignPolicy(await post<BackupPolicy>(`/api/servers/${encodeURIComponent(props.serverId)}/backup-policy`, { ...form }))
     message.value = '清理策略已保存，从现在开始计算清理间隔。'
   })
 }
 async function remove(entry: BackupEntry) {
   if (!confirm(`删除「${entry.targetName}」在 ${time(entry.created)} 的备份？\n${entry.path}\n删除后无法使用此备份恢复，发布记录仍保留。`)) return
   await perform(async () => {
-    try { await api(`/api/servers/${props.serverId}/backups/${entry.taskId}`, { method: 'DELETE' }) }
+    try { await api(`/api/servers/${encodeURIComponent(props.serverId)}/backups/${encodeURIComponent(entry.taskId)}`, { method: 'DELETE' }) }
     finally { emit('changed'); await load() }
     message.value = '备份已删除，发布记录已保留。'
   })
@@ -69,7 +69,7 @@ async function cleanup() {
   if (!policy.value || !confirm(`立即清理当前服务器的历史备份？每个发布目标保留最新 ${policy.value.keepCount} 份，异常目录将跳过。此操作无法撤销。`)) return
   await perform(async () => {
     let result: { deleted: number }
-    try { result = await post<{ deleted: number }>(`/api/servers/${props.serverId}/backups/cleanup`) }
+    try { result = await post<{ deleted: number }>(`/api/servers/${encodeURIComponent(props.serverId)}/backups/cleanup`) }
     finally { emit('changed'); await load() }
     message.value = `清理完成，已删除 ${result.deleted} 份备份。`
   })

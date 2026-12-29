@@ -29,7 +29,7 @@ async function load() {
   await loadDeliveries()
 }
 async function loadDeliveries() {
-  try { const r = await api<Page<Delivery>>(`/api/notification-deliveries?page=${page.value}&pageSize=${pageSize.value}&status=${status.value}`); deliveries.value = r.items; total.value = r.total }
+  try { const r = await api<Page<Delivery>>(`/api/notification-deliveries?page=${page.value}&pageSize=${pageSize.value}&status=${encodeURIComponent(status.value)}`); deliveries.value = r.items; total.value = r.total }
   catch (e) { emit('notify', (e as Error).message, true) }
 }
 watch([page, pageSize, status], loadDeliveries)
@@ -40,7 +40,7 @@ async function saveGrants(next: Grant[]) {
   catch (e) { emit('notify', (e as Error).message, true) }
 }
 async function retry(d: Delivery) {
-  try { await post(`/api/notification-deliveries/${d.id}/retry`); emit('notify', '已重新排队发送'); await loadDeliveries() }
+  try { await post(`/api/notification-deliveries/${encodeURIComponent(d.id)}/retry`); emit('notify', '已重新排队发送'); await loadDeliveries() }
   catch (e) { emit('notify', (e as Error).message, true) }
 }
 const channelName = (id: string) => channels.value.find(c => c.id === id)?.name || id

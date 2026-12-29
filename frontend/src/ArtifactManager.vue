@@ -50,7 +50,7 @@ async function save() {
 async function remove(artifact: Artifact) {
   if (!confirm(`删除「${artifact.name}」在 ${time(artifact.created)} 上传的这份安装包？\n只删除安装包文件，发布记录和远端备份仍保留。`)) return
   await perform(async () => {
-    try { await api(`/api/artifacts/${artifact.id}`, { method: 'DELETE' }) }
+    try { await api(`/api/artifacts/${encodeURIComponent(artifact.id)}`, { method: 'DELETE' }) }
     finally { emit('changed') }
     message.value = '安装包已删除，发布记录及远端备份保留。'
   })

@@ -77,7 +77,7 @@ async function refresh(token: number) {
     const result = await api<Usage[]>(`/api/servers/${encodeURIComponent(props.serverId)}/container-stats`, { signal: request.signal })
     if (token !== generation) return
     usage.value = Object.fromEntries(result.map(row => [row.id, row]))
-    usageState.value = '用量暂不可用'
+    usageState.value = '暂无该容器用量'
   } catch {
     if (token !== generation) return
     // 失败立即清空旧采样，避免将过期指标误认为当前状态。

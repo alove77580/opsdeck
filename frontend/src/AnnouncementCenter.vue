@@ -110,19 +110,23 @@ function formatDate(raw?: string) {
   return Number.isNaN(d.getTime()) ? raw : d.toLocaleString(locale.value)
 }
 
+let fetchGeneration = 0
 async function fetchPage(reset = false) {
+  if (!reset && (loadingMore.value || !hasMore.value)) return
+  const generation = ++fetchGeneration
   if (reset) {
     loading.value = true
+    loadingMore.value = false
     error.value = ''
     nextOffset.value = 0
   } else {
-    if (loadingMore.value || !hasMore.value) return
     loadingMore.value = true
   }
   try {
     const offset = reset ? 0 : nextOffset.value
     const res = await fetch(`/api/announcements?offset=${offset}&limit=${PAGE_SIZE}`, { cache: 'no-store' })
     const data = await res.json().catch(() => ({}))
+    if (generation !== fetchGeneration) return
     if (!res.ok) throw new Error(data.error || '加载公告失败')
     const page: AnnouncementItem[] = Array.isArray(data.items) ? data.items : []
     if (reset) {
@@ -135,10 +139,13 @@ async function fetchPage(reset = false) {
     hasMore.value = Boolean(data.hasMore)
     nextOffset.value = typeof data.nextOffset === 'number' ? data.nextOffset : items.value.length
   } catch (e) {
+    if (generation !== fetchGeneration) return
     error.value = (e as Error).message || '加载公告失败'
   } finally {
-    loading.value = false
-    loadingMore.value = false
+    if (generation === fetchGeneration) {
+      loading.value = false
+      loadingMore.value = false
+    }
   }
 }
 
@@ -176,8 +183,8 @@ function onDocClick(e: MouseEvent) {
   }
 }
 
-function onEsc() {
-  open.value = false
+function onEsc(e: KeyboardEvent) {
+  if (e.key === 'Escape' && open.value) open.value = false
 }
 
 onMounted(() => {
