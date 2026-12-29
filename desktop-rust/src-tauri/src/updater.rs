@@ -18,7 +18,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Mutex,
     },
     time::{Duration, Instant},
@@ -107,6 +107,7 @@ pub struct UpdaterState {
     pub progress: Mutex<UpdateProgress>,
     pub active_download: Mutex<Option<u64>>,
     pub next_download_id: AtomicU64,
+    pub installing: AtomicBool,
 }
 
 fn acquire_download_slot(state: &UpdaterState) -> Option<u64> {
@@ -912,17 +913,27 @@ async fn download_inner(
 }
 
 pub fn install(app: &tauri::AppHandle, channel: &str) -> Result<Value, String> {
-    if progress_snapshot(app).phase == "installing" {
+    let Some(state) = app.try_state::<UpdaterState>() else {
+        return Err("更新模块未初始化".into());
+    };
+    if state.installing.swap(true, Ordering::SeqCst) {
         return Err("安装更新正在进行，请勿重复操作".into());
     }
     let result = install_inner(app, channel);
-    if let Err(message) = &result {
-        let mut failed = progress_snapshot(app);
-        failed.phase = "error".into();
-        failed.error = message.clone();
-        failed.message = message.clone();
-        emit_progress(app, failed);
-        crate::desktop::log(app, &format!("安装更新失败：{message}"));
+    match &result {
+        Err(message) => {
+            state.installing.store(false, Ordering::SeqCst);
+            let mut failed = progress_snapshot(app);
+            failed.phase = "error".into();
+            failed.error = message.clone();
+            failed.message = message.clone();
+            emit_progress(app, failed);
+            crate::desktop::log(app, &format!("安装更新失败：{message}"));
+        }
+        Ok(value) if value.get("manual").and_then(Value::as_bool) == Some(true) => {
+            state.installing.store(false, Ordering::SeqCst);
+        }
+        Ok(_) => {}
     }
     result
 }
@@ -1171,6 +1182,10 @@ while [ "$i" -lt 200 ]; do
   sleep 0.1
   i=$((i + 1))
 done
+if kill -0 "$pid" 2>/dev/null; then
+  rm -rf "$staging"
+  exit 1
+fi
 sleep 0.3
 
 rm -rf "$backup"

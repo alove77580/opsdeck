@@ -315,6 +315,85 @@ where
     Ok(next)
 }
 
+/// 单射编码插件 ID，确保不同插件的窗口标签前缀永不碰撞（如 foo 与 foo-bar）。
+fn encode_plugin_window_id(id: &str) -> String {
+    let mut out = String::with_capacity(id.len());
+    for ch in id.chars() {
+        match ch {
+            '_' => out.push_str("_u"),
+            '.' => out.push_str("_d"),
+            '-' => out.push_str("_h"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn plugin_window_prefix(id: &str) -> String {
+    format!("dynamic-{}-", encode_plugin_window_id(id))
+}
+
+fn plugin_window_label(id: &str, window_id: &str) -> String {
+    format!("{}{}", plugin_window_prefix(id), window_id)
+}
+
+fn proxy_secret_file(data_dir: &Path) -> PathBuf {
+    data_dir.join("http-proxy.enc")
+}
+
+fn legacy_proxy_file(data_dir: &Path) -> PathBuf {
+    data_dir.join("http-proxy.json")
+}
+
+fn save_proxy_config(
+    root: &Path,
+    data_dir: &Path,
+    cfg: Option<&PluginProxyConfig>,
+) -> Result<(), String> {
+    let enc_file = proxy_secret_file(data_dir);
+    let legacy_file = legacy_proxy_file(data_dir);
+    no_links(root, &enc_file)?;
+    no_links(root, &legacy_file)?;
+    no_links(root, &root.join("vault.key"))?;
+    if let Some(cfg) = cfg {
+        let raw = serde_json::to_string(cfg).map_err(|_| "编码代理配置失败")?;
+        crate::plugin_host::secret(root, &enc_file, "set", &json!({ "data": raw }))?;
+        if legacy_file.exists() {
+            let _ = fs::remove_file(&legacy_file);
+        }
+    } else {
+        let _ = crate::plugin_host::secret(root, &enc_file, "remove", &Value::Null);
+        if legacy_file.exists() {
+            let _ = fs::remove_file(&legacy_file);
+        }
+    }
+    Ok(())
+}
+
+fn load_proxy_config(root: &Path, data_dir: &Path) -> Result<Option<PluginProxyConfig>, String> {
+    let enc_file = proxy_secret_file(data_dir);
+    let legacy_file = legacy_proxy_file(data_dir);
+    no_links(root, &enc_file)?;
+    no_links(root, &legacy_file)?;
+    no_links(root, &root.join("vault.key"))?;
+    if enc_file.exists() {
+        let val = crate::plugin_host::secret(root, &enc_file, "get", &Value::Null)?;
+        return Ok(val
+            .as_str()
+            .and_then(|s| serde_json::from_str::<PluginProxyConfig>(s).ok()));
+    }
+    if legacy_file.exists() {
+        if let Some(cfg) = fs::read(&legacy_file)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<PluginProxyConfig>(&b).ok())
+        {
+            let _ = save_proxy_config(root, data_dir, Some(&cfg));
+            return Ok(Some(cfg));
+        }
+    }
+    Ok(None)
+}
+
 /// 插件可配置的出站代理设置（仅写入插件自身隔离数据目录，用于 HTTP/HTTPS/SOCKS5/SOCKS5H 协议请求）。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct PluginProxyConfig {
@@ -479,7 +558,7 @@ impl DynamicPlugins {
                     .app
                     .webview_windows()
                     .keys()
-                    .any(|l| l.starts_with(&format!("dynamic-{}-", id.replace('.', "_"))));
+                    .any(|l| l.starts_with(&plugin_window_prefix(&id)));
             let install_dir = inst.map(|_| self.root.join(&id).to_string_lossy().into_owned());
             items.push(json!({"id":id,"manifest":r.manifest,"installedManifest":inst.map(|p| &p.release.manifest),"installedVersion":inst.map(|p| &p.release.manifest.version),"installDir":install_dir,"installed":inst.is_some(),"enabled":enabled,"background":inst.is_some_and(|p|p.background),"backgroundRecommended":r.manifest.background.is_some(),"running":running,"compatible":r.manifest.compatible(env!("CARGO_PKG_VERSION")),"revoked":r.revoked,"updateAvailable":inst.is_some_and(|p| package::version(&r.manifest.version).ok()>package::version(&p.release.manifest.version).ok()),"error":""}));
         }
@@ -678,7 +757,7 @@ impl DynamicPlugins {
         }
     }
     fn close(&self, id: &str) {
-        let prefix = format!("dynamic-{}-", id.replace('.', "_"));
+        let prefix = plugin_window_prefix(id);
         for (label, win) in self.app.webview_windows() {
             if label.starts_with(&prefix) {
                 let _ = win.close();
@@ -812,10 +891,10 @@ impl DynamicPlugins {
                     )?;
                     s.registry.installed = next;
                     if act == "background" {
-                        if let Some(win) = self.app.get_webview_window(&format!(
-                            "dynamic-{}-__background",
-                            id.replace('.', "_")
-                        )) {
+                        if let Some(win) = self
+                            .app
+                            .get_webview_window(&plugin_window_label(id, "__background"))
+                        {
                             let _ = win.close();
                         }
                     } else {
@@ -1206,7 +1285,7 @@ impl DynamicPlugins {
                     .clone()
             };
             let window_id = window.id.as_str();
-            let label = format!("dynamic-{}-{}", id.replace('.', "_"), window_id);
+            let label = plugin_window_label(id, window_id);
             if let Some(win) = self.app.get_webview_window(&label) {
                 if background {
                     return Ok(());
@@ -1510,7 +1589,7 @@ async fn host_call(server: &WindowServer, body: &Value) -> Result<Value, String>
         }
         "window.control" => {
             let op = value["op"].as_str().unwrap_or("");
-            let label = format!("dynamic-{}-{}", id.replace('.', "_"), server.window);
+            let label = plugin_window_label(id, &server.window);
             if let Some(result) = crate::floating::control(&runtime.app, &label, op, value) {
                 return Ok(result);
             }
@@ -1586,6 +1665,10 @@ async fn host_call(server: &WindowServer, body: &Value) -> Result<Value, String>
         }
         "notifications.show" => {
             use tauri_plugin_notification::NotificationExt;
+            let prefs = crate::desktop::preferences(&runtime.app);
+            if !prefs.notifications || crate::desktop::is_quiet_now(&prefs) {
+                return Ok(Value::Null);
+            }
             let title = value["title"].as_str().unwrap_or(&server.manifest.name);
             let text = value["body"].as_str().unwrap_or("");
             if title.len() > 240 || text.len() > 4000 {
@@ -1665,31 +1748,36 @@ async fn host_call(server: &WindowServer, body: &Value) -> Result<Value, String>
             }
             let parsed = parse_proxy_config(value)?;
             let _io = runtime.io_lock.lock().await;
-            let file = runtime.data(id).join("http-proxy.json");
-            no_links(&runtime.root, &file)?;
-            if let Some(cfg) = parsed {
+            let data_dir = runtime.data(id);
+            if let Some(cfg) = parsed.as_ref() {
                 // 在保存前提前校验能否构造代理客户端。
-                let _ = build_plugin_http_client(&runtime.http_client, Some(&cfg))?;
-                fs::create_dir_all(file.parent().ok_or("插件存储路径缺少父目录")?)
-                    .map_err(|_| "创建代理配置目录失败")?;
-                json_write(&file, &cfg)?;
-            } else if file.exists() {
-                let _ = fs::remove_file(&file);
+                let _ = build_plugin_http_client(&runtime.http_client, Some(cfg))?;
             }
+            save_proxy_config(&runtime.root, &data_dir, parsed.as_ref())?;
             Ok(Value::Null)
         }
         "http.request" => {
             let url = url::Url::parse(value["url"].as_str().ok_or("缺少请求地址")?)
                 .map_err(|_| "请求地址无效")?;
-            let file = runtime.data(id).join("http-origins.json");
-            no_links(&runtime.root, &file)?;
-            let configured = if server.manifest.configurable_http {
-                fs::read(file)
-                    .ok()
-                    .and_then(|b| serde_json::from_slice::<Vec<String>>(&b).ok())
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
+            let (configured, proxy_cfg) = {
+                let _io = runtime.io_lock.lock().await;
+                let data_dir = runtime.data(id);
+                let file = data_dir.join("http-origins.json");
+                no_links(&runtime.root, &file)?;
+                let configured = if server.manifest.configurable_http {
+                    fs::read(file)
+                        .ok()
+                        .and_then(|b| serde_json::from_slice::<Vec<String>>(&b).ok())
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                let proxy_cfg = if server.manifest.configurable_http {
+                    load_proxy_config(&runtime.root, &data_dir)?
+                } else {
+                    None
+                };
+                (configured, proxy_cfg)
             };
             if !["https", "http"].contains(&url.scheme())
                 || !url.username().is_empty()
@@ -1703,15 +1791,6 @@ async fn host_call(server: &WindowServer, body: &Value) -> Result<Value, String>
             {
                 return Err("网络来源未授权".into());
             }
-            let proxy_cfg = if server.manifest.configurable_http {
-                let proxy_file = runtime.data(id).join("http-proxy.json");
-                no_links(&runtime.root, &proxy_file)?;
-                fs::read(&proxy_file)
-                    .ok()
-                    .and_then(|b| serde_json::from_slice::<PluginProxyConfig>(&b).ok())
-            } else {
-                None
-            };
             let client = build_plugin_http_client(&runtime.http_client, proxy_cfg.as_ref())?;
             let mut request = client.get(url);
             if let Some(headers) = value["headers"].as_object() {
@@ -2053,5 +2132,20 @@ mod tests {
         assert!(resp.status().is_redirection());
         assert_eq!(resp.status(), reqwest::StatusCode::FOUND);
         let _ = server.await;
+    }
+
+    #[test]
+    fn plugin_window_prefix_does_not_collide_with_sibling_ids() {
+        let p_foo = plugin_window_prefix("foo");
+        let l_foo_main = plugin_window_label("foo", "main");
+        let l_foo_bar = plugin_window_label("foo-bar", "main");
+        let l_foo_dot = plugin_window_label("foo.bar", "main");
+        assert!(l_foo_main.starts_with(&p_foo));
+        assert!(!l_foo_bar.starts_with(&p_foo));
+        assert!(!l_foo_dot.starts_with(&p_foo));
+        assert_ne!(
+            plugin_window_prefix("a_b"),
+            plugin_window_prefix("a-b")
+        );
     }
 }

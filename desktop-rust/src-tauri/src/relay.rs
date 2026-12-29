@@ -184,16 +184,40 @@ impl RelayPool {
         data_dir: &Path,
         mut next: RelayConfig,
     ) -> Result<RelayConfig, String> {
-        normalize_relay_config(&mut next);
+        // 先校验原始策略与自定义节点，避免非法策略或超限节点被静默改写/截断。
+        for item in &mut next.custom_relays {
+            item.name = item.name.trim().to_owned();
+            item.host = item.host.trim().to_owned();
+        }
         validate_relay_config(&next)?;
+        if next.custom_relays.len() > 8 {
+            return Err("自建中继数量不能超过 8 个".into());
+        }
+        normalize_relay_config(&mut next);
         let path = data_dir.join("relay-config.json");
         let bytes =
             serde_json::to_vec_pretty(&next).map_err(|_| "无法编码中继配置".to_owned())?;
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, bytes)
-            .and_then(|_| std::fs::rename(&tmp, &path))
-            .map_err(|_| "无法保存中继配置".to_owned())?;
+        let tmp = data_dir.join(format!("relay-config.{}.tmp", uuid::Uuid::new_v4().simple()));
+        if let Err(_) = std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, &path)) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err("无法保存中继配置".to_owned());
+        }
         let mut guard = self.inner.write().await;
+        if let Some(active) = &guard.active {
+            let still_allowed = if active.is_custom {
+                next.custom_relays.iter().any(|c| {
+                    c.id == active.id
+                        && c.enabled
+                        && c.host.eq_ignore_ascii_case(&active.host)
+                        && c.port == active.port
+                })
+            } else {
+                next.official_pool_enabled
+            };
+            if !still_allowed {
+                guard.active = None;
+            }
+        }
         guard.config = next.clone();
         guard.config_loaded = true;
         Ok(next)
@@ -566,6 +590,11 @@ fn parse_https_host(origin: &str) -> Option<String> {
 fn is_public_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
+            let octets = v4.octets();
+            let is_cgnat = octets[0] == 100 && (64..=127).contains(&octets[1]);
+            let is_benchmark = octets[0] == 198 && (18..=19).contains(&octets[1]);
+            let is_this_net = octets[0] == 0;
+            let is_reserved = octets[0] >= 240;
             !v4.is_private()
                 && !v4.is_loopback()
                 && !v4.is_link_local()
@@ -573,8 +602,15 @@ fn is_public_ip(ip: IpAddr) -> bool {
                 && !v4.is_documentation()
                 && !v4.is_unspecified()
                 && !v4.is_multicast()
+                && !is_cgnat
+                && !is_benchmark
+                && !is_this_net
+                && !is_reserved
         }
         IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_public_ip(IpAddr::V4(mapped));
+            }
             !v6.is_loopback()
                 && !v6.is_unspecified()
                 && !v6.is_multicast()
@@ -592,13 +628,20 @@ fn is_valid_relay_host(host: &str) -> bool {
         || host.to_ascii_lowercase().ends_with(".local")
         || host.to_ascii_lowercase().ends_with(".internal")
         || host.contains('/')
-        || host.contains(':')
+        || host.contains('%')
         || host.contains(' ')
     {
         return false;
     }
-    if let Ok(ip) = host.parse::<IpAddr>() {
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+    if let Ok(ip) = bare.parse::<IpAddr>() {
         return is_public_ip(ip);
+    }
+    if host.contains(':') || host.contains('[') || host.contains(']') {
+        return false;
     }
     host.contains('.')
 }
@@ -697,9 +740,16 @@ async fn fetch_or_load_nodes(
             if let Ok(parsed) = resp.json::<RelayDiscoveryResponse>().await {
                 let valid = filter_valid_relay_nodes(parsed.nodes);
                 if let Ok(bytes) = serde_json::to_vec(&valid) {
-                    let tmp = cache_path.with_extension("tmp");
+                    let tmp = cache_path.with_file_name(format!(
+                        "relay-nodes.{}.tmp",
+                        uuid::Uuid::new_v4().simple()
+                    ));
                     if std::fs::write(&tmp, bytes).is_ok() {
-                        let _ = std::fs::rename(&tmp, cache_path);
+                        if std::fs::rename(&tmp, cache_path).is_err() {
+                            let _ = std::fs::remove_file(&tmp);
+                        }
+                    } else {
+                        let _ = std::fs::remove_file(&tmp);
                     }
                 }
                 return valid;
@@ -816,5 +866,20 @@ mod tests {
             rewrite_url_for_relay("https://opsdeck.itzkb.cn/api/me?x=1", 28443).unwrap();
         assert_eq!(url, "https://opsdeck.itzkb.cn:28443/api/me?x=1");
         assert_eq!(host, "opsdeck.itzkb.cn");
+    }
+
+    #[test]
+    fn validates_special_ip_ranges_and_ipv6_hosts() {
+        assert!(!is_public_ip("100.64.0.1".parse().unwrap()));
+        assert!(!is_public_ip("198.18.0.1".parse().unwrap()));
+        assert!(!is_public_ip("0.1.2.3".parse().unwrap()));
+        assert!(!is_public_ip("240.0.0.1".parse().unwrap()));
+        assert!(!is_public_ip("::ffff:127.0.0.1".parse().unwrap()));
+        assert!(!is_public_ip("::ffff:100.64.0.1".parse().unwrap()));
+        assert!(is_public_ip("2606:4700:4700::1111".parse().unwrap()));
+        assert!(is_valid_relay_host("2606:4700:4700::1111"));
+        assert!(is_valid_relay_host("[2606:4700:4700::1111]"));
+        assert!(!is_valid_relay_host("fe80::1%eth0"));
+        assert!(!is_valid_relay_host("bad:host"));
     }
 }

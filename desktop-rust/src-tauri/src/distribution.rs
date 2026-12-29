@@ -5,9 +5,9 @@ use serde_json::Value;
 use std::time::Duration;
 
 pub fn client() -> reqwest::Client {
+    // 总下载时长不设硬上限，避免慢速大安装包被中断；首包与分片卡顿由 read_with_progress 单独超时控制。
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(180))
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() >= 5 || attempt.url().scheme() != "https" {
                 attempt.stop()

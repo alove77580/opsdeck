@@ -453,6 +453,7 @@ impl LicenseManager {
         if let Some(item) = self.stored() {
             let response = client
                 .post(&url)
+                .timeout(std::time::Duration::from_secs(10))
                 .header("X-AutoShip-Local-Token", local_token)
                 .header("X-AutoShip-Request", "1")
                 .json(&serde_json::json!({

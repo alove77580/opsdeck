@@ -198,7 +198,7 @@ impl Manifest {
                 !p.starts_with("/api/")
                     || p.contains("..")
                     || p.contains(['\\', '?', '#', '%'])
-                    || p[..p.len().saturating_sub(1)].contains('*')
+                    || p.strip_suffix('*').unwrap_or(p).contains('*')
             })
         {
             return Err("宿主会话路径声明无效".into());
@@ -627,5 +627,16 @@ mod tests {
             ("asset/child.txt", b"dir"),
         ]);
         assert!(inspect_manifest(&raw_collision).is_err());
+    }
+
+    #[test]
+    fn session_paths_handle_trailing_multibyte_utf8_without_panic() {
+        let manifest_bytes = sample_manifest_json(r#","sessionPaths":["/api/中文"]"#);
+        let manifest: Manifest = serde_json::from_slice(&manifest_bytes).unwrap();
+        assert!(manifest.validate().is_ok());
+
+        let wildcard_bytes = sample_manifest_json(r#","sessionPaths":["/api/a*b"]"#);
+        let wildcard_manifest: Manifest = serde_json::from_slice(&wildcard_bytes).unwrap();
+        assert!(wildcard_manifest.validate().is_err());
     }
 }

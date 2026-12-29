@@ -164,42 +164,59 @@ impl OfficialAuth {
         Ok(json!({"code":code,"state":state}))
     }
 
-    pub async fn exchange(&self, client: &reqwest::Client, input: &Value) -> Result<(), String> {
-        let mut guard = self.state.lock().await;
-        let pending = guard.pending.as_ref().ok_or("请先发起浏览器授权")?;
-        if pending.created.elapsed() >= Duration::from_secs(600) {
-            return Err("授权已超时，请重新登录".into());
-        }
-        let raw = input["code"].as_str().unwrap_or("").trim();
-        let (code, state) = if raw.starts_with("opsdeck:") {
-            parse_callback(raw)?
-        } else {
-            (
-                raw.to_owned(),
-                input["state"].as_str().unwrap_or(&pending.state).to_owned(),
-            )
+    pub async fn exchange(
+        &self,
+        client: &reqwest::Client,
+        relay_port: Option<u16>,
+        input: &Value,
+    ) -> Result<(), String> {
+        let (verifier, pending_state, code) = {
+            let guard = self.state.lock().await;
+            let pending = guard.pending.as_ref().ok_or("请先发起浏览器授权")?;
+            if pending.created.elapsed() >= Duration::from_secs(600) {
+                return Err("授权已超时，请重新登录".into());
+            }
+            let raw = input["code"].as_str().unwrap_or("").trim();
+            let (code, state) = if raw.starts_with("opsdeck:") {
+                parse_callback(raw)?
+            } else {
+                (
+                    raw.to_owned(),
+                    input["state"].as_str().unwrap_or("").to_owned(),
+                )
+            };
+            if state.is_empty() || state != pending.state || code.is_empty() || code.len() > 4096 {
+                return Err("授权码或授权状态无效".into());
+            }
+            (pending.verifier.clone(), pending.state.clone(), code)
         };
-        if state != pending.state || code.is_empty() || code.len() > 4096 {
-            return Err("授权码或授权状态无效".into());
-        }
-        let response = client
-            .post(format!(
-                "{}/api/auth/desktop/token",
-                self.origin.trim_end_matches('/')
-            ))
+        let raw_url = format!("{}/api/auth/desktop/token", self.origin.trim_end_matches('/'));
+        let (url, host_hdr) = relay_port
+            .and_then(|port| crate::relay::rewrite_url_for_relay(&raw_url, port))
+            .map(|(u, h)| (u, Some(h)))
+            .unwrap_or((raw_url, None));
+        let mut req = client
+            .post(url)
             .timeout(Duration::from_secs(20))
             .header("X-AutoShip-Request", "1")
             .header("X-OpsDeck-Client", "desktop")
             // 服务端 decode() 启用了 DisallowUnknownFields()，且 deviceName 已在 approve 阶段绑定到授权码，换票仅传约定字段。
-            .json(&json!({"code":code,"codeVerifier":pending.verifier}))
+            .json(&json!({"code":code,"codeVerifier":verifier}));
+        if let Some(host) = host_hdr {
+            req = req.header(reqwest::header::HOST, host);
+        }
+        let response = req
             .send()
             .await
             .map_err(|_| "无法连接官方云端，请稍后重试")?;
         let success = response.status().is_success();
         let session: Value = response.json().await.map_err(|_| "官方授权响应无效")?;
         if !success {
+            let mut guard = self.state.lock().await;
             if let Some(p) = guard.pending.as_mut() {
-                p.code = None;
+                if p.verifier == verifier && p.state == pending_state {
+                    p.code = None;
+                }
             }
             let message = session["error"]
                 .as_str()
@@ -232,33 +249,55 @@ impl OfficialAuth {
         let session = json!({"officialOrigin":self.origin,"sessionToken":session["sessionToken"],
             "expiresAt":session["expiresAt"],"user":user,
             "workspaces":session["workspaces"],"activeWorkspaceId":""});
+        let mut guard = self.state.lock().await;
+        if !guard
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.verifier == verifier && p.state == pending_state)
+        {
+            return Err("授权状态已变更，请重新登录".into());
+        }
         self.save(&session)?;
         guard.session = session;
         guard.pending = None;
         Ok(())
     }
 
-    pub async fn refresh(&self, client: &reqwest::Client) -> Result<(), String> {
-        let mut guard = self.state.lock().await;
-        let token = guard.session["sessionToken"]
-            .as_str()
-            .ok_or("请先登录官方云端")?;
-        let response = client
-            .get(format!(
-                "{}/api/workspaces",
-                self.origin.trim_end_matches('/')
-            ))
-            .bearer_auth(token)
-            .timeout(Duration::from_secs(20))
-            .send()
-            .await
-            .map_err(|_| "刷新工作空间失败")?;
+    pub async fn refresh(
+        &self,
+        client: &reqwest::Client,
+        relay_port: Option<u16>,
+    ) -> Result<(), String> {
+        let token = {
+            let guard = self.state.lock().await;
+            guard.session["sessionToken"]
+                .as_str()
+                .ok_or("请先登录官方云端")?
+                .to_owned()
+        };
+        let raw_url = format!("{}/api/workspaces", self.origin.trim_end_matches('/'));
+        let (url, host_hdr) = relay_port
+            .and_then(|port| crate::relay::rewrite_url_for_relay(&raw_url, port))
+            .map(|(u, h)| (u, Some(h)))
+            .unwrap_or((raw_url, None));
+        let mut req = client
+            .get(url)
+            .bearer_auth(&token)
+            .timeout(Duration::from_secs(20));
+        if let Some(host) = host_hdr {
+            req = req.header(reqwest::header::HOST, host);
+        }
+        let response = req.send().await.map_err(|_| "刷新工作空间失败")?;
         if !response.status().is_success() {
             return Err("无法读取工作空间，请重新登录或稍后重试".into());
         }
         let result: Value = response.json().await.map_err(|_| "工作空间响应无效")?;
         if !result["workspaces"].is_array() {
             return Err("工作空间列表无效".into());
+        }
+        let mut guard = self.state.lock().await;
+        if guard.session["sessionToken"].as_str() != Some(token.as_str()) {
+            return Err("会话状态已改变，请重试".into());
         }
         let mut session = guard.session.clone();
         session["workspaces"] = result["workspaces"].clone();

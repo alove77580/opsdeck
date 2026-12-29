@@ -978,8 +978,14 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
                 Ok(value) => axum::Json(value).into_response(),
                 Err(message) => error(StatusCode::BAD_REQUEST, &message),
             },
-            "/_desktop/auth/exchange" => state.official_auth.exchange(&state.client, &input).await,
-            "/_desktop/auth/refresh" => state.official_auth.refresh(&state.client).await,
+            "/_desktop/auth/exchange" => {
+                let (auth_client, relay_port) = state.http_client_for(OFFICIAL_ENDPOINT).await;
+                state.official_auth.exchange(&auth_client, relay_port, &input).await
+            }
+            "/_desktop/auth/refresh" => {
+                let (auth_client, relay_port) = state.http_client_for(OFFICIAL_ENDPOINT).await;
+                state.official_auth.refresh(&auth_client, relay_port).await
+            }
             "/_desktop/auth/select" => {
                 if !state.active_local_tasks.read().await.is_empty() || !state.pending_report_tasks.lock().await.is_empty() {
                     return error(StatusCode::CONFLICT, "本机任务尚未完成归档，请稍后切换工作空间");
@@ -2069,15 +2075,11 @@ async fn proxy(
     let mut route = decide_route(&method_str, &path, local_accelerate);
 
     if route == RouteTarget::LocalTaskPrefer {
-        let is_active = extract_task_id_from_path(&path)
-            .map(|id| id.to_owned())
-            .is_some_and(|id| {
-                state
-                    .active_local_tasks
-                    .try_read()
-                    .map(|set| set.contains(&id))
-                    .unwrap_or(false)
-            });
+        let is_active = if let Some(id) = extract_task_id_from_path(&path) {
+            state.active_local_tasks.read().await.contains(id)
+        } else {
+            false
+        };
         route = if is_active {
             RouteTarget::Local
         } else {
@@ -2483,29 +2485,38 @@ async fn proxy_inner(
     }
     // 本机任务创建/更新响应：提取 taskId 并启动后台轻量回传至远程工作台统一归档。
     if use_local && status.is_success() && is_local_task_producing_path(&method_str, &path) {
-        if let Ok(bytes) = response.bytes().await {
-            if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-                let task_ids = extract_task_ids_from_json(&json);
-                for task_id in task_ids {
-                    state
-                        .active_local_tasks
-                        .write()
-                        .await
-                        .insert(task_id.clone());
-                    state
-                        .pending_report_tasks
-                        .lock()
-                        .await
-                        .insert(task_id.clone());
-                    spawn_local_task_reporter(state.clone(), task_id);
-                }
+        const MAX_TASK_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+        let mut stream = response.bytes_stream();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            let Ok(chunk) = chunk else {
+                return error(StatusCode::BAD_GATEWAY, "读取本机引擎响应失败");
+            };
+            if bytes.len().saturating_add(chunk.len()) > MAX_TASK_RESPONSE_BYTES {
+                return error(StatusCode::BAD_GATEWAY, "本机引擎响应过大");
             }
-            let mut result = Response::new(Body::from(bytes));
-            *result.status_mut() = status;
-            *result.headers_mut() = response_headers;
-            return result;
+            bytes.extend_from_slice(&chunk);
         }
-        return error(StatusCode::BAD_GATEWAY, "读取本机引擎响应失败");
+        if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+            let task_ids = extract_task_ids_from_json(&json);
+            for task_id in task_ids {
+                state
+                    .active_local_tasks
+                    .write()
+                    .await
+                    .insert(task_id.clone());
+                state
+                    .pending_report_tasks
+                    .lock()
+                    .await
+                    .insert(task_id.clone());
+                spawn_local_task_reporter(state.clone(), task_id);
+            }
+        }
+        let mut result = Response::new(Body::from(bytes));
+        *result.status_mut() = status;
+        *result.headers_mut() = response_headers;
+        return result;
     }
     let body = if status == StatusCode::NOT_MODIFIED {
         Body::empty()
@@ -2556,10 +2567,21 @@ pub async fn plugin_get(app: &tauri::AppHandle, path: &str) -> Result<serde_json
         .await
         .clone()
         .ok_or("请先连接宿主后端")?;
-    let mut req = state
-        .client
-        .get(format!("{}{path}", target.origin))
-        .timeout(Duration::from_secs(25));
+    let raw_url = format!("{}{path}", target.origin);
+    let mut req = if target.local_token.is_none() {
+        let (client, relay_port) = state.http_client_for(&target.origin).await;
+        let (url, host_hdr) = relay_port
+            .and_then(|port| crate::relay::rewrite_url_for_relay(&raw_url, port))
+            .map(|(u, h)| (u, Some(h)))
+            .unwrap_or((raw_url, None));
+        let mut builder = client.get(url).timeout(Duration::from_secs(25));
+        if let Some(host) = host_hdr {
+            builder = builder.header(header::HOST, host);
+        }
+        builder
+    } else {
+        state.client.get(raw_url).timeout(Duration::from_secs(25))
+    };
     if let Some(token) = &target.local_token {
         if is_loopback_origin(&target.origin) {
             req = req.header(LOCAL_TOKEN_HEADER, token);

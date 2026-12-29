@@ -508,7 +508,17 @@ fn should_elevate_hosts_write(
 
 #[cfg(any(windows, test))]
 fn ps_quote(raw: &str) -> String {
-    format!("'{}'", raw.replace('\'', "''"))
+    // PowerShell 5.1 将弯单引号同样视作单引号分隔符，需一并双写转义。
+    let mut out = String::with_capacity(raw.len() + 2);
+    out.push('\'');
+    for ch in raw.chars() {
+        if matches!(ch, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            out.push(ch);
+        }
+        out.push(ch);
+    }
+    out.push('\'');
+    out
 }
 
 // 构造固定提权写入脚本：校验暂存文件 SHA-256，原地覆盖 hosts 以保留原有 ACL，并尝试刷新 DNS 缓存。
@@ -1010,7 +1020,32 @@ pub fn secret(root: &Path, file: &Path, method: &str, value: &Value) -> Result<V
             .map_err(|_| "加密凭据失败")?;
             [nonce.to_vec(), data].concat()
         };
-        fs::write(file, BASE64.encode(bytes)).map_err(|_| "保存加密凭据失败")?;
+        let tmp = file.with_file_name(format!(
+            "{}.{}.tmp",
+            file.file_name().and_then(|s| s.to_str()).unwrap_or("secret"),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let encoded = BASE64.encode(bytes);
+        #[cfg(not(windows))]
+        let write_result = {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&tmp)
+                .and_then(|mut f| f.write_all(encoded.as_bytes()).and_then(|()| f.sync_all()))
+        };
+        #[cfg(windows)]
+        let write_result = fs::write(&tmp, encoded.as_bytes());
+        if write_result
+            .and_then(|()| fs::rename(&tmp, file))
+            .is_err()
+        {
+            let _ = fs::remove_file(&tmp);
+            return Err("保存加密凭据失败".into());
+        }
         Ok(Value::Null)
     } else if method == "get" {
         let raw = fs::read(file).map_err(|_| "读取凭据失败")?;
@@ -1259,5 +1294,6 @@ mod boundary_tests {
         assert!(script.contains("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"));
         assert!(script.contains("FileMode]::OpenOrCreate"));
         assert!(script.contains("Clear-DnsClientCache"));
+        assert_eq!(ps_quote("a'b\u{2019}c"), "'a''b\u{2019}\u{2019}c'");
     }
 }

@@ -108,7 +108,7 @@ pub struct DesktopState {
     prefs: Mutex<Preferences>,
     warning: Mutex<String>,
     unread: std::sync::atomic::AtomicUsize,
-    blinking: std::sync::atomic::AtomicBool,
+    blink_state: Mutex<(bool, u64)>,
     tray_generation: std::sync::atomic::AtomicU64,
     last_cpu: Mutex<Option<(Instant, HashMap<u32, f64>)>>,
     metrics_cache: Mutex<MetricsCache>,
@@ -148,7 +148,7 @@ pub fn init(app: &tauri::AppHandle, base_data: PathBuf, data: PathBuf) {
         prefs: Mutex::new(prefs.clone()),
         warning: Mutex::new(String::new()),
         unread: std::sync::atomic::AtomicUsize::new(0),
-        blinking: std::sync::atomic::AtomicBool::new(false),
+        blink_state: Mutex::new((false, 0)),
         tray_generation: std::sync::atomic::AtomicU64::new(0),
         last_cpu: Mutex::new(None),
         metrics_cache: Mutex::new(MetricsCache::default()),
@@ -417,7 +417,7 @@ fn is_quiet_minute(prefs: &Preferences, minutes: u32) -> bool {
         }
 }
 
-fn is_quiet_now(prefs: &Preferences) -> bool {
+pub(crate) fn is_quiet_now(prefs: &Preferences) -> bool {
     prefs.quiet_enabled && is_quiet_minute(prefs, current_local_minute())
 }
 
@@ -956,9 +956,9 @@ pub fn acknowledge(app: &tauri::AppHandle) {
         }
     }
     if let Some(state) = app.try_state::<DesktopState>() {
-        state
-            .blinking
-            .store(false, std::sync::atomic::Ordering::Relaxed);
+        let mut blink = state.blink_state.recover_lock();
+        blink.0 = false;
+        blink.1 = blink.1.wrapping_add(1);
     }
 }
 pub fn install_tray(app: &tauri::AppHandle, origin: String) -> tauri::Result<()> {
@@ -1681,23 +1681,201 @@ pub fn clean_old_updates(app: &tauri::AppHandle) -> Result<Value, String> {
 }
 
 fn extract_version_from_name(name: &str) -> Option<String> {
-    for part in name.split(|c: char| !c.is_ascii_digit() && c != '.') {
-        let segs: Vec<&str> = part.split('.').collect();
-        if segs.len() == 3 && segs.iter().all(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())) {
-            return Some(part.to_owned());
+    let stem = match Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("exe" | "dmg" | "zip" | "msi" | "appimage" | "deb" | "tmp") => Path::new(name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(name),
+        _ => name,
+    };
+    let bytes = stem.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if !bytes[i].is_ascii_digit() {
+            i += 1;
+            continue;
         }
+        // 允许可选的单个 'v'/'V' 前缀，但拒绝嵌在字母数字串（如 x64 / sha256）中的数字段。
+        let prev_ok = i == 0
+            || !bytes[i - 1].is_ascii_alphanumeric()
+            || (matches!(bytes[i - 1], b'v' | b'V')
+                && (i == 1 || !bytes[i - 2].is_ascii_alphanumeric()));
+        if !prev_ok {
+            while i < bytes.len() && bytes[i].is_ascii_alphanumeric() {
+                i += 1;
+            }
+            continue;
+        }
+        let start = i;
+        let mut segs = 0usize;
+        let mut end = i;
+        while segs < 4 {
+            let d_start = end;
+            while end < bytes.len() && bytes[end].is_ascii_digit() {
+                end += 1;
+            }
+            if end == d_start {
+                break;
+            }
+            segs += 1;
+            if end < bytes.len() && bytes[end] == b'.' && segs < 4 {
+                let next = end + 1;
+                if next < bytes.len() && bytes[next].is_ascii_digit() {
+                    end = next;
+                    continue;
+                }
+            }
+            break;
+        }
+        if (segs == 3 || segs == 4) && (end == bytes.len() || !bytes[end].is_ascii_alphanumeric()) {
+            let mut ver_end = end;
+            if end < bytes.len() && bytes[end] == b'-' {
+                let pre_start = end + 1;
+                let mut pre_end = pre_start;
+                while pre_end < bytes.len()
+                    && (bytes[pre_end].is_ascii_alphanumeric()
+                        || bytes[pre_end] == b'.'
+                        || bytes[pre_end] == b'-')
+                {
+                    pre_end += 1;
+                }
+                if pre_end > pre_start {
+                    let mut kept: Vec<&str> = Vec::new();
+                    for part in stem[pre_start..pre_end].split('-') {
+                        let lower = part.to_ascii_lowercase();
+                        if part.is_empty()
+                            || matches!(
+                                lower.as_str(),
+                                "x64"
+                                    | "x86"
+                                    | "amd64"
+                                    | "arm64"
+                                    | "aarch64"
+                                    | "universal"
+                                    | "win"
+                                    | "win32"
+                                    | "windows"
+                                    | "macos"
+                                    | "darwin"
+                                    | "linux"
+                                    | "setup"
+                                    | "installer"
+                                    | "portable"
+                                    | "zh"
+                                    | "en"
+                            )
+                        {
+                            break;
+                        }
+                        kept.push(part);
+                    }
+                    if !kept.is_empty() {
+                        let first_tok = kept[0]
+                            .split('.')
+                            .next()
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
+                        let looks_prerelease = first_tok.chars().all(|c| c.is_ascii_digit())
+                            || matches!(
+                                first_tok.as_str(),
+                                "alpha"
+                                    | "beta"
+                                    | "rc"
+                                    | "pre"
+                                    | "preview"
+                                    | "nightly"
+                                    | "canary"
+                                    | "dev"
+                                    | "snapshot"
+                                    | "test"
+                            )
+                            || first_tok.starts_with("alpha")
+                            || first_tok.starts_with("beta")
+                            || first_tok.starts_with("rc");
+                        if looks_prerelease {
+                            let kept_len: usize =
+                                kept.iter().map(|s| s.len()).sum::<usize>() + kept.len() - 1;
+                            ver_end = pre_start + kept_len;
+                        }
+                    }
+                }
+            }
+            return Some(stem[start..ver_end].to_owned());
+        }
+        i = end.max(start + 1);
     }
     None
 }
 
 fn compare_semver_simple(a: &str, b: &str) -> i32 {
-    let parse = |v: &str| -> (u64, u64, u64) {
-        let mut it = v.split('.').filter_map(|s| s.parse::<u64>().ok());
-        (it.next().unwrap_or(0), it.next().unwrap_or(0), it.next().unwrap_or(0))
-    };
-    let pa = parse(a);
-    let pb = parse(b);
-    if pa < pb { -1 } else if pa > pb { 1 } else { 0 }
+    fn split(v: &str) -> (Vec<u64>, Option<&str>) {
+        let no_build = v.trim().trim_start_matches(['v', 'V']).split('+').next().unwrap_or("");
+        let (core, pre) = match no_build.split_once('-') {
+            Some((c, p)) if !p.is_empty() => (c, Some(p)),
+            Some((c, _)) => (c, None),
+            None => (no_build, None),
+        };
+        let nums = core
+            .split('.')
+            .map(|s| s.parse::<u64>().unwrap_or(0))
+            .collect();
+        (nums, pre)
+    }
+    let (ca, pa) = split(a);
+    let (cb, pb) = split(b);
+    let max_len = ca.len().max(cb.len());
+    for idx in 0..max_len {
+        let na = ca.get(idx).copied().unwrap_or(0);
+        let nb = cb.get(idx).copied().unwrap_or(0);
+        if na < nb {
+            return -1;
+        }
+        if na > nb {
+            return 1;
+        }
+    }
+    match (pa, pb) {
+        (None, None) => 0,
+        (Some(_), None) => -1,
+        (None, Some(_)) => 1,
+        (Some(sa), Some(sb)) => {
+            let mut ia = sa.split('.');
+            let mut ib = sb.split('.');
+            loop {
+                match (ia.next(), ib.next()) {
+                    (None, None) => return 0,
+                    (None, Some(_)) => return -1,
+                    (Some(_), None) => return 1,
+                    (Some(ta), Some(tb)) => {
+                        if ta == tb {
+                            continue;
+                        }
+                        let a_num = !ta.is_empty() && ta.bytes().all(|c| c.is_ascii_digit());
+                        let b_num = !tb.is_empty() && tb.bytes().all(|c| c.is_ascii_digit());
+                        let ord = match (a_num, b_num) {
+                            (true, true) => match (ta.parse::<u64>(), tb.parse::<u64>()) {
+                                (Ok(xa), Ok(xb)) => xa.cmp(&xb),
+                                _ => ta.trim_start_matches('0').len()
+                                    .cmp(&tb.trim_start_matches('0').len())
+                                    .then_with(|| ta.cmp(tb)),
+                            },
+                            (true, false) => std::cmp::Ordering::Less,
+                            (false, true) => std::cmp::Ordering::Greater,
+                            (false, false) => ta.cmp(tb),
+                        };
+                        if ord != std::cmp::Ordering::Equal {
+                            return if ord == std::cmp::Ordering::Less { -1 } else { 1 };
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn migrate_folder(
@@ -2314,7 +2492,10 @@ fn notify(app: &tauri::AppHandle, value: Value) -> Result<(), String> {
             let _ = panel.eval("window.dispatchEvent(new Event('yunduo:tray-refresh'))");
         }
     }
-    let minutes = value.get("minute").and_then(Value::as_u64).unwrap_or(0) as u32;
+    let minutes = value
+        .get("minute")
+        .and_then(Value::as_u64)
+        .unwrap_or_else(|| current_local_minute() as u64) as u32;
     let quiet = is_quiet_minute(&prefs, minutes);
     let foreground = app
         .get_webview_window("main")
@@ -2359,29 +2540,39 @@ fn notify(app: &tauri::AppHandle, value: Value) -> Result<(), String> {
             let _ = window.request_user_attention(Some(tauri::UserAttentionType::Informational));
         }
     }
-    if prefs.tray_blink
-        && !app
-            .state::<DesktopState>()
-            .blinking
-            .swap(true, std::sync::atomic::Ordering::Relaxed)
-    {
+    let my_gen = if prefs.tray_blink {
+        let state = app.state::<DesktopState>();
+        let mut blink = state.blink_state.recover_lock();
+        if blink.0 {
+            None
+        } else {
+            blink.0 = true;
+            blink.1 = blink.1.wrapping_add(1);
+            Some(blink.1)
+        }
+    } else {
+        None
+    };
+    if let Some(my_gen) = my_gen {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png"))
             else {
-                app.state::<DesktopState>()
-                    .blinking
-                    .store(false, std::sync::atomic::Ordering::Relaxed);
+                let state = app.state::<DesktopState>();
+                let mut blink = state.blink_state.recover_lock();
+                if blink.1 == my_gen {
+                    blink.0 = false;
+                }
                 return;
             };
             // 生成带右上角提醒红点的图标副本，避免 Windows 将全透明空图标渲染为黑色闪烁方块
             let badge_icon = make_tray_badge_icon(&icon);
             let mut show_badge = true;
-            while app
-                .state::<DesktopState>()
-                .blinking
-                .load(std::sync::atomic::Ordering::Relaxed)
-            {
+            while {
+                let state = app.state::<DesktopState>();
+                let blink = state.blink_state.recover_lock();
+                blink.0 && blink.1 == my_gen
+            } {
                 if let Some(tray) = app.tray_by_id("yunduo") {
                     let _ = tray.set_icon(Some(if show_badge {
                         badge_icon.clone()
@@ -2392,8 +2583,10 @@ fn notify(app: &tauri::AppHandle, value: Value) -> Result<(), String> {
                 show_badge = !show_badge;
                 tokio::time::sleep(std::time::Duration::from_millis(650)).await;
             }
-            if let Some(tray) = app.tray_by_id("yunduo") {
-                let _ = tray.set_icon(Some(icon));
+            if app.state::<DesktopState>().blink_state.recover_lock().1 == my_gen {
+                if let Some(tray) = app.tray_by_id("yunduo") {
+                    let _ = tray.set_icon(Some(icon));
+                }
             }
         });
     }
@@ -2601,5 +2794,30 @@ mod tests {
         assert_eq!(reloaded.updates_directory, prefs.updates_directory);
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn extract_and_compare_handles_four_segment_and_prerelease_versions() {
+        assert_eq!(
+            extract_version_from_name("OpsDeck_0.2.45-x64-setup.exe").as_deref(),
+            Some("0.2.45")
+        );
+        assert_eq!(
+            extract_version_from_name("OpsDeck_v0.2.45.1-setup.msi").as_deref(),
+            Some("0.2.45.1")
+        );
+        assert_eq!(
+            extract_version_from_name("OpsDeck_0.2.45-beta.1_x64-setup.exe").as_deref(),
+            Some("0.2.45-beta.1")
+        );
+        assert_eq!(
+            extract_version_from_name("OpsDeck-0.2.45-rc.2-arm64.dmg").as_deref(),
+            Some("0.2.45-rc.2")
+        );
+        assert!(compare_semver_simple("0.2.45-beta.1", "0.2.45") < 0);
+        assert!(compare_semver_simple("0.2.45-beta.1", "0.2.44") > 0);
+        assert!(compare_semver_simple("0.2.45-beta.2", "0.2.45-beta.10") < 0);
+        assert!(compare_semver_simple("0.2.44.1", "0.2.44") > 0);
+        assert_eq!(compare_semver_simple("0.2.44.0", "0.2.44"), 0);
     }
 }
