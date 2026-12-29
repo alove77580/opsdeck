@@ -541,11 +541,13 @@ impl DynamicPlugins {
     pub async fn snapshot(&self) -> Value {
         let s = self.state.lock().await;
         let mut releases = BTreeMap::new();
+        let mut catalog_ids = std::collections::BTreeSet::new();
         for (id, p) in &s.registry.installed {
             releases.insert(id.clone(), p.release.clone());
         }
         if let Some(c) = &s.catalog {
             for r in &c.plugins {
+                catalog_ids.insert(r.manifest.id.clone());
                 releases.insert(r.manifest.id.clone(), r.clone());
             }
         }
@@ -560,7 +562,7 @@ impl DynamicPlugins {
                     .keys()
                     .any(|l| l.starts_with(&plugin_window_prefix(&id)));
             let install_dir = inst.map(|_| self.root.join(&id).to_string_lossy().into_owned());
-            items.push(json!({"id":id,"manifest":r.manifest,"installedManifest":inst.map(|p| &p.release.manifest),"installedVersion":inst.map(|p| &p.release.manifest.version),"installDir":install_dir,"installed":inst.is_some(),"enabled":enabled,"background":inst.is_some_and(|p|p.background),"backgroundRecommended":r.manifest.background.is_some(),"running":running,"compatible":r.manifest.compatible(env!("CARGO_PKG_VERSION")),"revoked":r.revoked,"updateAvailable":inst.is_some_and(|p| package::version(&r.manifest.version).ok()>package::version(&p.release.manifest.version).ok()),"error":""}));
+            items.push(json!({"id":id,"manifest":r.manifest,"installedManifest":inst.map(|p| &p.release.manifest),"installedVersion":inst.map(|p| &p.release.manifest.version),"installDir":install_dir,"installed":inst.is_some(),"inCatalog":catalog_ids.contains(&id),"enabled":enabled,"background":inst.is_some_and(|p|p.background),"backgroundRecommended":r.manifest.background.is_some(),"running":running,"compatible":r.manifest.compatible(env!("CARGO_PKG_VERSION")),"revoked":r.revoked,"updateAvailable":inst.is_some_and(|p| package::version(&r.manifest.version).ok()>package::version(&p.release.manifest.version).ok()),"error":""}));
         }
         json!({"plugins":items,"channel":s.channel,"marketError":s.error,"busy":s.active_op.is_some(),"cards":s.cards.values().cloned().collect::<Vec<_>>(),"apiVersion":2,"nodeAvailable":true,"operation":s.active_op})
     }

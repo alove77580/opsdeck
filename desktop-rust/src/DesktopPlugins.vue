@@ -34,6 +34,7 @@ interface PluginItem {
   installedManifest?: any
   installedVersion?: string | null
   installDir?: string | null
+  inCatalog?: boolean
   enabled: boolean
   background: boolean
   backgroundRecommended?: boolean
@@ -75,9 +76,12 @@ const uninstallItem = ref<PluginItem | null>(null)
 const clearDataOnUninstall = ref(false)
 let statusTimer: ReturnType<typeof setTimeout> | undefined
 
-const installedCount = computed(() => center.value.plugins.filter(p => p.installedVersion).length)
+const installedPlugins = computed(() => center.value.plugins.filter(p => Boolean(p.installedVersion)))
+const marketPlugins = computed(() => center.value.plugins.filter(p => p.inCatalog !== false))
+const installedCount = computed(() => installedPlugins.value.length)
+const marketInstalledCount = computed(() => marketPlugins.value.filter(p => Boolean(p.installedVersion)).length)
 const updatesCount = computed(() => center.value.plugins.filter(p => p.updateAvailable).length)
-const totalCount = computed(() => center.value.plugins.length)
+const totalCount = computed(() => marketPlugins.value.length)
 const displayCount = computed(() => tab.value === 'installed' ? installedCount.value : totalCount.value)
 const mutatingBusy = computed(() => Boolean(activeOpId.value) || center.value.busy)
 const refreshBusy = computed(() => refreshing.value || mutatingBusy.value)
@@ -100,8 +104,8 @@ const filterOptions = computed<Array<{ value: 'all' | 'updates'; label: string }
 
 const visiblePlugins = computed(() => {
   const kw = query.value.trim().toLowerCase()
-  return center.value.plugins.filter(item => {
-    if (tab.value === 'installed' && !item.installedVersion) return false
+  const base = tab.value === 'installed' ? installedPlugins.value : marketPlugins.value
+  return base.filter(item => {
     if (filter.value === 'updates' && !item.updateAvailable) return false
     if (!kw) return true
     const hay = `${item.manifest?.name || ''} ${item.manifest?.description || ''} ${item.manifest?.author || ''} ${item.id}`.toLowerCase()
@@ -109,7 +113,7 @@ const visiblePlugins = computed(() => {
   })
 })
 
-const showHero = computed(() => tab.value === 'market' && !query.value.trim() && filter.value === 'all' && !loading.value && center.value.plugins.length > 0)
+const showHero = computed(() => tab.value === 'market' && !query.value.trim() && filter.value === 'all' && !loading.value && marketPlugins.value.length > 0)
 const showSkeleton = computed(() => loading.value && !center.value.plugins.length)
 
 function pluginVisual(item: PluginItem): { icon: string; tone: string } {
@@ -553,7 +557,7 @@ onUnmounted(() => {
           </span>
           <div class="pm-hero-copy">
             <strong>{{ updatesCount > 0 ? `有 ${updatesCount} 个插件可升级` : '签名插件生态 · 独立更新' }}</strong>
-            <small>{{ updatesCount > 0 ? '点击右侧查看待更新列表，升级过程保留原有配置与密钥。' : `当前 ${center.channel === 'beta' ? '测试版' : '稳定版'}通道 · 已安装 ${installedCount} / ${totalCount} 个扩展，按需启动更省内存。` }}</small>
+            <small>{{ updatesCount > 0 ? '点击右侧查看待更新列表，升级过程保留原有配置与密钥。' : `当前 ${center.channel === 'beta' ? '测试版' : '稳定版'}通道 · 已收录 ${totalCount} 款签名插件（本机已安装 ${marketInstalledCount} 款），按需启动更省内存。` }}</small>
           </div>
         </div>
         <button
