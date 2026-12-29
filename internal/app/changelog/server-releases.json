@@ -1,5 +1,43 @@
 [
   {
+    "version": "0.2.92",
+    "date": "2026-12-29",
+    "summary": [
+      "新增客户端公告接口与弹窗开关字段（与官网首页弹窗独立隔离）",
+      "修复文档存储目录环境变量解析，确保显式 AUTOSHIP_DOCUMENTS_DIR 生效",
+      "修复 Web 工作台弹窗竞态、存储异常防护、URL 参数编码及开关行排版"
+    ],
+    "items": [
+      {
+        "category": "feature",
+        "title": "公告接口支持独立的客户端弹窗标记",
+        "description": "公告模型新增 clientPopup 字段（默认 false，与官网首页 popup 相互独立），新增 GET /api/announcements/client-latest（附带 Cache-Control: no-store）供客户端拉取最新已发布公告，并支持管理接口创建与 PATCH 切换。"
+      },
+      {
+        "category": "fix",
+        "title": "确保显式 AUTOSHIP_DOCUMENTS_DIR 文档目录生效",
+        "description": "修正文档中心在配置显式 AUTOSHIP_DOCUMENTS_DIR 时的路径解析逻辑，并在私有 Compose 示例与部署引导脚本中补齐文档目录挂载说明与回归测试。"
+      },
+      {
+        "category": "fix",
+        "title": "修复 Web 工作台竞态、异常处理与参数编码",
+        "description": "消除多处弹窗与会话切换竞态，为浏览器存储与 API 请求补充错误防护，补齐缺失图标并对查询参数统一编码。"
+      },
+      {
+        "category": "fix",
+        "title": "修正弹窗开关行排版与节日主题注册表参数",
+        "description": "调整弹窗内开关行布局避免窄屏错位，统一 holidayRegistry 参数签名并清理废弃前端页面文件。"
+      }
+    ],
+    "fnosItems": [
+      {
+        "category": "upgrade",
+        "title": "同步内置服务端 v0.2.92 与部署引导改进",
+        "description": "随服务端 v0.2.92 同步打包 x86 / arm 原生 .fpk，包含显式 AUTOSHIP_DOCUMENTS_DIR 路径处理与 Web 工作台修复。"
+      }
+    ]
+  },
+  {
     "version": "0.2.90",
     "date": "2026-12-27",
     "summary": [
