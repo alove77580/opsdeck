@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"log"
 	"net/http"
 	"os"
 	"path"
@@ -26,13 +27,30 @@ type documentEntry struct {
 	Modified  time.Time `json:"modified"`  // 文件实际修改时间
 }
 
-// openDocumentsRoot 将每次读取限制在部署机器的文档目录内；不读取已配置的远端服务器。
-func openDocumentsRoot() (*os.Root, error) {
+func documentsDirPath() string {
 	directory := strings.TrimSpace(os.Getenv("AUTOSHIP_DOCUMENTS_DIR"))
 	if directory == "" {
-		directory = defaultDocumentsDir
+		return defaultDocumentsDir
 	}
-	return os.OpenRoot(directory)
+	return directory
+}
+
+// openDocumentsRoot 将每次读取限制在部署机器的文档目录内；不读取已配置的远端服务器。
+func openDocumentsRoot() (*os.Root, error) {
+	return os.OpenRoot(documentsDirPath())
+}
+
+func documentRootUnavailable(w http.ResponseWriter, err error) {
+	log.Printf("文档中心打开目录失败（%s）：%v", documentsDirPath(), err)
+	if errors.Is(err, fs.ErrNotExist) {
+		fail(w, 503, "文档目录不存在或尚未挂载，请检查文档目录挂载及 AUTOSHIP_DOCUMENTS_DIR 配置")
+		return
+	}
+	if errors.Is(err, fs.ErrPermission) {
+		fail(w, 503, "程序没有读取文档目录的权限，请检查挂载目录的读取权限")
+		return
+	}
+	fail(w, 503, "文档目录不可用，请检查文档目录只读挂载、AUTOSHIP_DOCUMENTS_DIR 与读取权限")
 }
 
 func documentPath(raw string) (string, bool) {
@@ -65,7 +83,7 @@ func (a *App) listDocuments(w http.ResponseWriter, r *http.Request) {
 	}
 	root, err := openDocumentsRoot()
 	if err != nil {
-		fail(w, 503, "文档目录不可用，请检查文档目录是否已只读挂载，以及程序是否有读取权限")
+		documentRootUnavailable(w, err)
 		return
 	}
 	defer root.Close()
@@ -130,7 +148,7 @@ func (a *App) readDocument(w http.ResponseWriter, r *http.Request) {
 	}
 	root, err := openDocumentsRoot()
 	if err != nil {
-		fail(w, 503, "文档目录不可用，请检查只读挂载和读取权限")
+		documentRootUnavailable(w, err)
 		return
 	}
 	defer root.Close()
@@ -180,7 +198,7 @@ func (a *App) documentAsset(w http.ResponseWriter, r *http.Request) {
 	}
 	root, err := openDocumentsRoot()
 	if err != nil {
-		fail(w, 503, "文档目录不可用")
+		documentRootUnavailable(w, err)
 		return
 	}
 	defer root.Close()

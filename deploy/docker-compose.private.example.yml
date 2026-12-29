@@ -16,6 +16,8 @@ services:
       AUTOSHIP_PRIVATE_UPDATES: "1"
       AUTOSHIP_UPDATE_CHANNEL: stable
       AUTOSHIP_ADMIN_PASSWORD_FILE: /data/bootstrap-password
+      # 文档中心目录：启用文档中心时请取消下方挂载注释并保持与 AUTOSHIP_DOCUMENTS_DIR 一致，避免自动更新后路径失配。
+      AUTOSHIP_DOCUMENTS_DIR: /opt/opsdeck/documents
       # 可选：配置自有云端的公开配置接口，线路变更将于下次检查或下载时自动同步。
       # AUTOSHIP_DISTRIBUTION_CONFIG_URL: https://updates.example.com/api/distribution/public-config
       GITHUB_RELEASE_REPO: alove77580/opsdeck
@@ -23,6 +25,8 @@ services:
     volumes:
       - ../data:/data
       - ../oss-bundle:/opt/autoship:ro
+      # 如需启用文档中心，请将宿主机文档目录只读挂载到 AUTOSHIP_DOCUMENTS_DIR 对应路径（并确保 UID 10001 可读）。
+      # - /path/to/your/docs:/opt/opsdeck/documents:ro
     stop_grace_period: 45s
     healthcheck:
       test: ["CMD", "wget", "-q", "-T", "2", "-O", "/dev/null", "http://127.0.0.1:8088/healthz"]

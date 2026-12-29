@@ -59,7 +59,11 @@ def configure_document_mount(service, existing, only_frontend):
         volumes[matches[0]] = binding
     else:
         volumes.append(binding)
-    return not existing or not any(m.get('Source') == source and m.get('Destination') == source and not m.get('RW', True) for m in existing.get('Mounts', []))
+    # 显式写入 AUTOSHIP_DOCUMENTS_DIR，防止开源自动更新把默认路径改写为 /opt/opsdeck/documents 后找不到挂载目录。
+    env_changed = service['environment'].get('AUTOSHIP_DOCUMENTS_DIR') != source
+    service['environment']['AUTOSHIP_DOCUMENTS_DIR'] = source
+    prev_env = dict(item.split('=', 1) for item in existing['Config'].get('Env', []) if '=' in item) if existing else {}
+    return env_changed or prev_env.get('AUTOSHIP_DOCUMENTS_DIR') != source or not existing or not any(m.get('Source') == source and m.get('Destination') == source and not m.get('RW', True) for m in existing.get('Mounts', []))
 
 
 def helper(source, dest, operation):

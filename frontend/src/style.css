@@ -426,14 +426,22 @@ input[type=checkbox].ui-switch.ui-switch-lg{width:42px;height:24px;min-height:24
 input[type=checkbox].ui-switch.ui-switch-lg::after{width:18px;height:18px;left:2px;top:2px}
 input[type=checkbox].ui-switch.ui-switch-lg:checked::after{transform:translateX(18px)}
 input[type=checkbox].ui-switch.ui-switch-warn:checked{background:var(--prod,#ea580c);border-color:var(--prod,#ea580c)}
-.ui-switch-label{display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;color:var(--text-2);user-select:none}
+.modal label.ui-switch-label,
+.ui-switch-label{display:inline-flex;flex-direction:row;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;color:var(--text-2);user-select:none}
+.modal label.ui-switch-row,
 .ui-switch-row{
-  display:flex;align-items:center;justify-content:space-between;gap:14px;
-  padding:10px 12px;border-radius:var(--radius-lg,10px);
+  display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:16px;
+  padding:12px 14px;border-radius:var(--radius-lg,10px);text-align:left;
   border:1px solid var(--border);background:var(--surface-2);cursor:pointer;
 }
-.ui-switch-row>span{display:grid;gap:2px;min-width:0}
-.ui-switch-row strong{font-size:13px;font-weight:600;color:var(--text-1)}
-.ui-switch-row small{font-size:12px;color:var(--text-3);line-height:1.45}
-.ui-switch-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.modal label.ui-switch-row{margin-bottom:10px}
+.modal label.ui-switch-row>span,
+.ui-switch-row>span{display:grid;gap:3px;min-width:0;flex:1;text-align:left}
+.ui-switch-row strong{font-size:13px;font-weight:600;color:var(--text-1);line-height:1.35}
+.ui-switch-row small{font-size:12px;color:var(--text-3);line-height:1.45;margin-top:0}
+.ui-switch-row>input.ui-switch{flex-shrink:0;align-self:center}
+.ui-switch-row.production-option{background:var(--prod-bg);border-color:var(--prod-border)}
+.ui-switch-row.readonly-option{background:var(--surface-2);border-color:var(--border)}
+.ui-switch-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:12px}
+.modal .ui-switch-grid label.ui-switch-row{margin-bottom:0}
 @media(max-width:640px){.ui-switch-grid{grid-template-columns:1fr}}
