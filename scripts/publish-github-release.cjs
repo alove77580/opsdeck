@@ -105,15 +105,26 @@ function prepareServer(input, output, channel = 'stable') {
   verifyPrepared(target, plan);
   return target;
 }
-async function preparePlugins(output, channel = 'stable') {
+async function preparePlugins(output, channel = 'stable', pluginFilter = '') {
   if (!['stable', 'beta'].includes(channel)) throw Error('发布通道必须为 stable 或 beta');
+  const selectedDirs = String(pluginFilter || '').split(/[\s,，]+/).map(item => item.trim()).filter(Boolean);
+  const uniqueDirs = [...new Set(selectedDirs)];
+  if (uniqueDirs.length > 0 && channel !== 'beta') throw Error('指定插件子集仅支持 beta 通道，避免从稳定版目录意外移除已有插件');
+  for (const name of uniqueDirs) {
+    if (!/^[a-z][a-z0-9.-]{0,99}$/.test(name) || !fs.existsSync(path.join(root, 'plugins-v2', name, 'plugin.json'))) {
+      throw Error(`指定的插件目录无效或不存在：${name}`);
+    }
+  }
   const privateKey = key('plugin');
   const tools = require('./plugin-tools-v2.cjs');
   const target = safeDirectory(output), plugins = [];
-  // 每次发布完整目录及全部包，固定不可变标签，避免客户端清单与附件跨版本。
-  for (const item of fs.readdirSync(path.join(root, 'plugins-v2'), { withFileTypes: true }).filter(item => item.isDirectory()).sort((a, b) => a.name.localeCompare(b.name))) {
-    if (!fs.existsSync(path.join(root, 'plugins-v2', item.name, 'plugin.json'))) continue;
-    const pkg = tools.build(item.name);
+  // 未指定子集时发布完整目录及全部包；仅 beta 通道允许定向发布指定插件。
+  const candidates = uniqueDirs.length > 0
+    ? uniqueDirs.sort((a, b) => a.localeCompare(b))
+    : fs.readdirSync(path.join(root, 'plugins-v2'), { withFileTypes: true }).filter(item => item.isDirectory()).map(item => item.name).sort((a, b) => a.localeCompare(b));
+  for (const name of candidates) {
+    if (!fs.existsSync(path.join(root, 'plugins-v2', name, 'plugin.json'))) continue;
+    const pkg = tools.build(name);
     const manifest = pkg.manifest;
     const release = { manifest, url: `plugins/${manifest.id}/versions/${manifest.version}/package.opsp`, size: pkg.raw.length, sha256: fmt.sha256(pkg.raw), revoked: false };
     const asset = `${manifest.id}-${manifest.version}`;
@@ -125,8 +136,9 @@ async function preparePlugins(output, channel = 'stable') {
   const revision = Date.now(), tag = `plugins-v${revision}${channel === 'beta' ? '-beta' : ''}`;
   const catalog = { schemaVersion: 1, revision, channel, publishedAt: new Date().toISOString(), plugins };
   write(target, channel === 'beta' ? 'catalog-v2-beta.json' : 'catalog-v2.json', sign(catalog, privateKey));
-  write(target, 'release-plan.json', { kind: 'plugins', tag, channel, repository: repo, revision });
-  console.log(`已准备 ${plugins.length} 个签名开源插件：${target}`);
+  const plan = { kind: 'plugins', tag, channel, repository: repo, revision, ...(uniqueDirs.length > 0 ? { onlyPlugins: plugins.map(item => item.manifest.id) } : {}) };
+  write(target, 'release-plan.json', plan);
+  console.log(`已准备 ${plugins.length} 个签名开源插件${uniqueDirs.length > 0 ? `（beta 定向：${uniqueDirs.join(', ')}）` : ''}：${target}`);
   return target;
 }
 function token() {
@@ -170,9 +182,14 @@ async function publish(directory) {
       if (!old) throw failure;
       const next = fmt.verify(json(path.join(directory,name)),fs.readFileSync(path.join(root,'scripts/plugin-public.pem')));
       if (next.revision <= old.revision || old.channel !== next.channel) throw Error('插件目录版本倒退或通道不一致');
+      const allowSubset = plan.channel === 'beta' && Array.isArray(plan.onlyPlugins) && plan.onlyPlugins.length > 0;
       for (const item of old.plugins) {
         const updated = next.plugins.find(entry => entry.manifest.id === item.manifest.id);
-        if (!updated || item.revoked && !updated.revoked || fmt.compareVersion(updated.manifest.version,item.manifest.version) < 0 || updated.manifest.version === item.manifest.version && updated.sha256 !== item.sha256) throw Error(`插件 ${item.manifest.id} 存在撤回、降级或同版本替换冲突，请增加版本或明确处理撤回目录`);
+        if (!updated) {
+          if (allowSubset) continue;
+          throw Error(`插件 ${item.manifest.id} 存在撤回、降级或同版本替换冲突，请增加版本或明确处理撤回目录`);
+        }
+        if (item.revoked && !updated.revoked || fmt.compareVersion(updated.manifest.version,item.manifest.version) < 0 || updated.manifest.version === item.manifest.version && updated.sha256 !== item.sha256) throw Error(`插件 ${item.manifest.id} 存在撤回、降级或同版本替换冲突，请增加版本或明确处理撤回目录`);
       }
     }
   }
@@ -183,6 +200,8 @@ async function publish(directory) {
     ? plan.releaseBody
     : plan.kind === 'server'
       ? (plan.extraFiles?.length ? '开源私有部署服务端发布包，包含 Linux amd64 / arm64 Docker 更新包及飞牛 fnOS 原生 .fpk 安装包（x86 / arm，当前为未签名手动安装包）。' : '开源私有部署 Docker 更新包，仅包含 Linux amd64 / arm64 后端与 Web 工作台。')
+    : plan.kind === 'plugins' && Array.isArray(plan.onlyPlugins) && plan.onlyPlugins.length > 0
+      ? `测试版通道定向发布签名插件：${plan.onlyPlugins.join('、')}。`
       : '完整签名插件目录与独立开源插件包。';
   const release = await request(`${api}/releases`, 'POST', { tag_name: plan.tag, target_commitish: process.env.GITHUB_SHA || 'main', name: plan.tag, draft: true, prerelease: plan.channel === 'beta', body });
   try {
@@ -246,6 +265,12 @@ function verifyPrepared(directory, plan = json(path.join(directory, 'release-pla
     if (plan.tag !== `plugins-v${plan.revision}${plan.channel === 'beta' ? '-beta' : ''}`) throw Error('插件发布标签无效');
     const catalog = readSigned(plan.channel === 'beta' ? 'catalog-v2-beta.json' : 'catalog-v2.json','plugin-public.pem');
     if (catalog.channel !== plan.channel || catalog.revision !== plan.revision || catalog.schemaVersion !== 1 || !catalog.plugins.length) throw Error('插件目录与发布计划不一致');
+    if (plan.onlyPlugins !== undefined) {
+      if (plan.channel !== 'beta' || !Array.isArray(plan.onlyPlugins) || !plan.onlyPlugins.length) throw Error('定向插件发布仅支持 beta 通道且列表不能为空');
+      const expectedIds = [...new Set(plan.onlyPlugins)].sort().join(',');
+      const actualIds = catalog.plugins.map(item => item.manifest.id).sort().join(',');
+      if (expectedIds !== actualIds) throw Error('插件目录与定向发布计划不一致');
+    }
     for (const release of catalog.plugins) {
       if (release.revoked) continue;
       const manifest = fmt.manifest(release.manifest), name = `${manifest.id}-${manifest.version}`;
@@ -267,7 +292,7 @@ if (require.main === module) (async () => {
   const [action, input, output, channel] = process.argv.slice(2);
   if (action === 'prepare-desktop') prepareDesktop(path.resolve(input), path.resolve(output), channel || 'stable');
   else if (action === 'prepare-server') prepareServer(path.resolve(input), path.resolve(output), channel || 'stable');
-  else if (action === 'prepare-plugins') await preparePlugins(path.resolve(input), output || 'stable');
+  else if (action === 'prepare-plugins') await preparePlugins(path.resolve(input), output || 'stable', channel || '');
   else if (action === 'publish') await publish(path.resolve(input));
-  else throw Error('用法：prepare-desktop <双平台产物目录> <新暂存目录> [stable|beta]；prepare-plugins <新暂存目录> [stable|beta]；publish <暂存目录>');
+  else throw Error('用法：prepare-desktop <双平台产物目录> <新暂存目录> [stable|beta]；prepare-plugins <新暂存目录> [stable|beta] [仅beta:插件目录名,逗号分隔]；publish <暂存目录>');
 })().catch(error => { console.error(error.message); process.exitCode = 1; });

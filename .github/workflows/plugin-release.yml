@@ -8,6 +8,11 @@ on:
         type: choice
         options: [stable, beta]
         default: stable
+      plugins:
+        description: '仅 beta 通道生效：定向发布的插件目录名（逗号分隔，如 ide-arcade；留空发布全量）'
+        type: string
+        required: false
+        default: ''
 permissions:
   contents: read
 concurrency:
@@ -23,11 +28,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: 构建完整插件目录并签名
+      - name: 构建插件目录并签名
         env:
           OPSDECK_PLUGIN_SIGNING_KEY: ${{ secrets.OPSDECK_PLUGIN_SIGNING_KEY }}
           RELEASE_CHANNEL: ${{ inputs.channel }}
-        run: node scripts/publish-github-release.cjs prepare-plugins .local/github-plugins "$RELEASE_CHANNEL"
+          RELEASE_PLUGINS: ${{ inputs.plugins }}
+        run: node scripts/publish-github-release.cjs prepare-plugins .local/github-plugins "$RELEASE_CHANNEL" "$RELEASE_PLUGINS"
       - name: 上传草稿后正式公开
         env:
           GITHUB_TOKEN: ${{ github.token }}
