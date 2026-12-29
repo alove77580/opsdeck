@@ -66,6 +66,8 @@ pub struct DynamicPlugins {
     // 目录刷新锁：串行化 catalog 拉取，避免并发刷新覆盖或触发连接切换报错。
     refresh_lock: Arc<Mutex<()>>,
     client: reqwest::Client,
+    // 插件 http.request 专用无重定向客户端，防止无代理时跟随 3xx 绕过 http_origins 白名单。
+    http_client: reqwest::Client,
 }
 pub fn init(app: &tauri::AppHandle, data: PathBuf) {
     let root = data.join("plugins-v2");
@@ -98,6 +100,8 @@ pub fn init(app: &tauri::AppHandle, data: PathBuf) {
         io_lock: Arc::new(Mutex::new(())),
         refresh_lock: Arc::new(Mutex::new(())),
         client: crate::distribution::client(),
+        http_client: new_plugin_http_client()
+            .expect("failed to build plugin no-redirect http client"),
     };
     app.manage(runtime.clone());
     tauri::async_runtime::spawn(async move {
@@ -360,6 +364,14 @@ fn parse_proxy_config(value: &Value) -> Result<Option<PluginProxyConfig>, String
         username,
         password,
     }))
+}
+
+fn new_plugin_http_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "创建插件网络客户端失败".into())
 }
 
 fn build_plugin_http_client(
@@ -1657,7 +1669,7 @@ async fn host_call(server: &WindowServer, body: &Value) -> Result<Value, String>
             no_links(&runtime.root, &file)?;
             if let Some(cfg) = parsed {
                 // 在保存前提前校验能否构造代理客户端。
-                let _ = build_plugin_http_client(&runtime.client, Some(&cfg))?;
+                let _ = build_plugin_http_client(&runtime.http_client, Some(&cfg))?;
                 fs::create_dir_all(file.parent().ok_or("插件存储路径缺少父目录")?)
                     .map_err(|_| "创建代理配置目录失败")?;
                 json_write(&file, &cfg)?;
@@ -1700,7 +1712,7 @@ async fn host_call(server: &WindowServer, body: &Value) -> Result<Value, String>
             } else {
                 None
             };
-            let client = build_plugin_http_client(&runtime.client, proxy_cfg.as_ref())?;
+            let client = build_plugin_http_client(&runtime.http_client, proxy_cfg.as_ref())?;
             let mut request = client.get(url);
             if let Some(headers) = value["headers"].as_object() {
                 if headers.len() > 12 {
@@ -2017,5 +2029,29 @@ mod tests {
         assert!(root.join(id).join("2.1.8").exists());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn plugin_http_client_does_not_follow_redirects() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = socket.read(&mut buf).await;
+            let _ = socket
+                .write_all(
+                    b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:9/escape\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+        });
+
+        let default_client = new_plugin_http_client().unwrap();
+        let client = build_plugin_http_client(&default_client, None).unwrap();
+        let resp = client.get(format!("http://{addr}/start")).send().await.unwrap();
+        assert!(resp.status().is_redirection());
+        assert_eq!(resp.status(), reqwest::StatusCode::FOUND);
+        let _ = server.await;
     }
 }

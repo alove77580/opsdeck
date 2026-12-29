@@ -59,6 +59,7 @@ fn main() {
             std::fs::create_dir_all(&base_data_dir)?;
             let data_dir = desktop::resolve_data_dir(&base_data_dir);
             std::fs::create_dir_all(&data_dir)?;
+            plugin_host::set_protected_roots(vec![base_data_dir.clone(), data_dir.clone()]);
             desktop::init(app.handle(), base_data_dir, data_dir.clone());
             updater::init(app.handle());
             let handle = app.handle().clone();

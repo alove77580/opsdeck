@@ -88,11 +88,17 @@ impl OfficialAuth {
     }
 
     pub async fn headers(&self) -> reqwest::header::HeaderMap {
+        self.headers_and_token().await.0
+    }
+
+    pub async fn headers_and_token(&self) -> (reqwest::header::HeaderMap, Option<String>) {
         let state = self.state.lock().await;
         let mut headers = reqwest::header::HeaderMap::new();
-        if let Some(token) = state.session["sessionToken"].as_str() {
+        let mut used_token = None;
+        if let Some(token) = state.session["sessionToken"].as_str().filter(|s| !s.is_empty()) {
             if let Ok(value) = format!("Bearer {token}").parse() {
                 headers.insert(reqwest::header::AUTHORIZATION, value);
+                used_token = Some(token.to_owned());
             }
         }
         if let Some(id) = state.session["activeWorkspaceId"]
@@ -103,7 +109,7 @@ impl OfficialAuth {
                 headers.insert("x-opsdeck-workspace", value);
             }
         }
-        headers
+        (headers, used_token)
     }
 
     pub async fn begin(&self) -> Result<Value, String> {
@@ -290,6 +296,22 @@ impl OfficialAuth {
         guard.pending = None;
         Ok(())
     }
+
+    /// 仅当请求发起时携带的令牌仍是当前有效会话令牌时才清除，防止迟到的 401 误踢新登录会话。
+    pub async fn clear_if_token(&self, expected_token: &str) -> Result<bool, String> {
+        if expected_token.is_empty() {
+            return Ok(false);
+        }
+        let mut guard = self.state.lock().await;
+        let current = guard.session["sessionToken"].as_str().unwrap_or("");
+        if current != expected_token {
+            return Ok(false);
+        }
+        self.save(&Value::Null)?;
+        guard.session = Value::Null;
+        guard.pending = None;
+        Ok(true)
+    }
 }
 
 fn has_workspace(session: &Value, id: &str) -> bool {
@@ -323,4 +345,46 @@ fn parse_callback(raw: &str) -> Result<(String, String), String> {
         Ok(values[0].clone())
     };
     Ok((values("code")?, values("state")?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn clear_if_token_preserves_newer_session() {
+        let root = std::env::temp_dir().join(format!("opsdeck-auth-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let auth = OfficialAuth {
+            root: root.clone(),
+            origin: "https://opsdeck.example".into(),
+            state: Mutex::new(State {
+                session: json!({
+                    "officialOrigin": "https://opsdeck.example",
+                    "sessionToken": "token-new",
+                    "activeWorkspaceId": "ws-1",
+                }),
+                pending: None,
+            }),
+        };
+
+        // 迟到的旧令牌 401 不能清掉新会话
+        assert!(!auth.clear_if_token("token-old").await.unwrap());
+        let (headers, used) = auth.headers_and_token().await;
+        assert_eq!(used.as_deref(), Some("token-new"));
+        assert_eq!(
+            headers.get(reqwest::header::AUTHORIZATION).and_then(|v| v.to_str().ok()),
+            Some("Bearer token-new")
+        );
+
+        // 空令牌不能误清会话
+        assert!(!auth.clear_if_token("").await.unwrap());
+
+        // 当前有效令牌失效时应正常清除
+        assert!(auth.clear_if_token("token-new").await.unwrap());
+        let (_, after) = auth.headers_and_token().await;
+        assert!(after.is_none());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

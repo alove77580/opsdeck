@@ -10,9 +10,94 @@ use serde_json::{json, Value};
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
     time::Duration,
 };
 use tokio::io::AsyncReadExt;
+
+static PROTECTED_ROOTS: OnceLock<Mutex<Vec<PathBuf>>> = OnceLock::new();
+
+/// 注册宿主自身的数据根目录（含基础重定向目录与实际数据目录），禁止插件经 `localSystem` 越权访问。
+pub fn set_protected_roots(roots: Vec<PathBuf>) {
+    let lock = PROTECTED_ROOTS.get_or_init(|| Mutex::new(Vec::new()));
+    if let Ok(mut guard) = lock.lock() {
+        *guard = roots;
+    }
+}
+
+fn current_protected_roots() -> Vec<PathBuf> {
+    PROTECTED_ROOTS
+        .get()
+        .and_then(|lock| lock.lock().ok().map(|g| g.clone()))
+        .unwrap_or_default()
+}
+
+fn normalize_path_str(raw: &str) -> String {
+    let trimmed = raw
+        .strip_prefix("\\\\?\\UNC\\")
+        .map(|rest| format!("//{rest}"))
+        .or_else(|| raw.strip_prefix("\\\\?\\").map(str::to_owned))
+        .unwrap_or_else(|| raw.to_owned());
+    let normalized = trimmed.replace('\\', "/");
+    #[cfg(windows)]
+    let normalized = normalized.to_lowercase();
+    normalized.trim_end_matches('/').to_owned()
+}
+
+/// 将路径或其最长已存在祖先规范化为真实长路径，防止 Windows 8.3 短文件名或联接点绕过黑名单。
+fn canonical_compare_value(path: &Path) -> Option<String> {
+    let mut existing = path;
+    let mut suffix = Vec::new();
+    while !existing.exists() {
+        if let Some(name) = existing.file_name() {
+            suffix.push(name.to_os_string());
+        } else {
+            return None;
+        }
+        existing = existing.parent()?;
+    }
+    let mut resolved = fs::canonicalize(existing).ok()?;
+    for part in suffix.into_iter().rev() {
+        resolved.push(part);
+    }
+    Some(normalize_path_str(&resolved.to_string_lossy()))
+}
+
+fn is_disallowed_write_extension(path_str: &str) -> bool {
+    let name = path_str.rsplit('/').next().unwrap_or(path_str);
+    let Some((_, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "exe"
+            | "dll"
+            | "sys"
+            | "com"
+            | "bat"
+            | "cmd"
+            | "ps1"
+            | "psm1"
+            | "vbs"
+            | "vbe"
+            | "js"
+            | "jse"
+            | "wsf"
+            | "wsh"
+            | "scr"
+            | "msi"
+            | "msp"
+            | "hta"
+            | "lnk"
+            | "sh"
+            | "dylib"
+            | "so"
+    )
+}
+
+fn within_base(value: &str, base: &str) -> bool {
+    !base.is_empty() && (value == base || value.starts_with(&format!("{base}/")))
+}
 
 pub fn checked_path(raw: &str) -> Result<PathBuf, String> {
     let path = PathBuf::from(raw);
@@ -43,8 +128,18 @@ pub fn checked_path(raw: &str) -> Result<PathBuf, String> {
     }
     Ok(path)
 }
-// 系统目录默认封闭，仅保留 Nginx 配置与 hosts 的必要访问，不允许删除或移动 hosts。
+// 系统目录与宿主数据目录默认封闭，仅保留 Nginx 配置、hosts 及插件自身数据目录的必要访问。
+#[cfg(test)]
 fn checked_file_path(raw: &str, method: &str) -> Result<PathBuf, String> {
+    checked_file_path_with_scope(raw, method, None, &[])
+}
+
+fn checked_file_path_with_scope(
+    raw: &str,
+    method: &str,
+    self_data: Option<&Path>,
+    extra_protected: &[PathBuf],
+) -> Result<PathBuf, String> {
     #[cfg(target_os = "macos")]
     let mapped = if raw.starts_with("/etc/") {
         format!("/private{raw}")
@@ -62,118 +157,248 @@ fn checked_file_path(raw: &str, method: &str) -> Result<PathBuf, String> {
         return Err("不允许设备路径或网络路径".into());
     }
     let value = normalized.trim_end_matches('/');
+    let canon_value = canonical_compare_value(&path);
+    if let Some(ref canon) = canon_value {
+        #[cfg(windows)]
+        if canon.starts_with("//") {
+            return Err("不允许设备路径或网络路径".into());
+        }
+    }
+    let candidates: Vec<&str> = match canon_value.as_deref() {
+        Some(canon) if canon != value => vec![value, canon],
+        _ => vec![value],
+    };
     if value.is_empty() || path.parent().is_none() {
         if matches!(method, "stat" | "list") {
             return Ok(path);
         }
         return Err("不允许修改文件系统根目录".into());
     }
-    let within = |base: &str| value == base || value.starts_with(&format!("{base}/"));
-    let components: Vec<_> = value.split('/').collect();
-    if components
-        .iter()
-        .any(|part| matches!(*part, ".ssh" | ".aws" | ".azure" | ".gnupg" | ".kube"))
+    if matches!(method, "write" | "rename")
+        && candidates.iter().any(|c| is_disallowed_write_extension(c))
     {
-        return Err("不允许访问本机凭据目录".into());
+        return Err("不允许写入或重命名为可执行脚本或程序文件".into());
     }
-    #[cfg(windows)]
-    {
-        if normalized[2.min(normalized.len())..].contains(':')
-            || components.iter().any(|part| {
-                part.ends_with('.')
-                    || part.ends_with(' ')
-                    || matches!(
-                        part.split('.').next().unwrap_or(""),
-                        "con"
-                            | "prn"
-                            | "aux"
-                            | "nul"
-                            | "com1"
-                            | "com2"
-                            | "com3"
-                            | "com4"
-                            | "com5"
-                            | "com6"
-                            | "com7"
-                            | "com8"
-                            | "com9"
-                            | "lpt1"
-                            | "lpt2"
-                            | "lpt3"
-                            | "lpt4"
-                            | "lpt5"
-                            | "lpt6"
-                            | "lpt7"
-                            | "lpt8"
-                            | "lpt9"
-                    )
-            })
-        {
-            return Err("不允许设备路径、网络路径或特殊文件名".into());
-        }
-        let windows = std::env::var("SystemRoot")
-            .unwrap_or_else(|_| "C:/Windows".into())
-            .replace('\\', "/")
-            .to_lowercase();
-        let windows = windows.trim_end_matches('/');
-        let hosts = format!("{windows}/system32/drivers/etc/hosts");
-        if value == hosts && matches!(method, "read" | "write" | "stat") {
-            return Ok(path);
-        }
-        if within(windows)
-            || within("c:/programdata/microsoft")
-            || components
-                .iter()
-                .any(|p| matches!(*p, "system volume information" | "$recycle.bin"))
-        {
-            return Err("不允许访问敏感系统目录".into());
+    // 检查宿主自身受保护目录（含 vault.key、official-session.enc、registry.json 等），
+    // 文件原语仅放行当前插件自己的 data/<id> 目录；exec/cwd 一律禁止进入宿主目录。
+    let mut protected_roots = current_protected_roots();
+    protected_roots.extend_from_slice(extra_protected);
+    if let Some(self_dir) = self_data {
+        if let (Some(data_dir), Some(plugins_dir)) = (
+            self_dir.parent(),
+            self_dir.parent().and_then(Path::parent),
+        ) {
+            if data_dir.file_name().is_some_and(|n| n == "data")
+                && plugins_dir.file_name().is_some_and(|n| n == "plugins-v2")
+            {
+                if let Some(host_root) = plugins_dir.parent() {
+                    protected_roots.push(host_root.to_path_buf());
+                }
+            }
         }
     }
-    #[cfg(not(windows))]
-    {
-        if matches!(value, "/etc/hosts" | "/private/etc/hosts")
-            && matches!(method, "read" | "write" | "stat")
-        {
-            return Ok(path);
-        }
-        let nginx = [
-            "/etc/nginx",
-            "/private/etc/nginx",
-            "/usr/local/nginx",
-            "/usr/local/etc/nginx",
-            "/opt/homebrew/etc/nginx",
-        ];
-        if !nginx.iter().any(|base| within(base))
-            && [
-                "/etc",
-                "/private/etc",
-                "/private/var/root",
-                "/private/var/db",
-                "/private/var/run",
-                "/System",
-                "/Library",
-                "/bin",
-                "/sbin",
-                "/usr",
-                "/dev",
-                "/proc",
-                "/sys",
-                "/boot",
-                "/root",
-                "/var/run",
-                "/var/db",
-                "/var/root",
-            ]
+    let self_bases: Vec<String> = self_data
+        .filter(|_| !matches!(method, "exec" | "cwd"))
+        .map(|d| {
+            let mut list = vec![normalize_path_str(&d.to_string_lossy())];
+            if let Some(c) = canonical_compare_value(d) {
+                if !list.contains(&c) {
+                    list.push(c);
+                }
+            }
+            list
+        })
+        .unwrap_or_default();
+    let in_self = !self_bases.is_empty()
+        && candidates
             .iter()
-            .any(|base| within(base))
+            .all(|c| self_bases.iter().any(|b| within_base(c, b)));
+    if !in_self {
+        for root in &protected_roots {
+            let mut root_bases = vec![normalize_path_str(&root.to_string_lossy())];
+            if let Some(c) = canonical_compare_value(root) {
+                if !root_bases.contains(&c) {
+                    root_bases.push(c);
+                }
+            }
+            if candidates
+                .iter()
+                .any(|c| root_bases.iter().any(|b| within_base(c, b)))
+            {
+                return Err("不允许访问云舵宿主数据目录".into());
+            }
+        }
+    }
+    for candidate in &candidates {
+        let components: Vec<_> = candidate.split('/').collect();
+        if components
+            .iter()
+            .any(|part| matches!(*part, ".ssh" | ".aws" | ".azure" | ".gnupg" | ".kube"))
         {
-            return Err("不允许访问敏感系统目录".into());
+            return Err("不允许访问本机凭据目录".into());
+        }
+        #[cfg(windows)]
+        {
+            if candidate[2.min(candidate.len())..].contains(':')
+                || components.iter().any(|part| {
+                    part.ends_with('.')
+                        || part.ends_with(' ')
+                        || matches!(
+                            part.split('.').next().unwrap_or(""),
+                            "con"
+                                | "prn"
+                                | "aux"
+                                | "nul"
+                                | "com1"
+                                | "com2"
+                                | "com3"
+                                | "com4"
+                                | "com5"
+                                | "com6"
+                                | "com7"
+                                | "com8"
+                                | "com9"
+                                | "lpt1"
+                                | "lpt2"
+                                | "lpt3"
+                                | "lpt4"
+                                | "lpt5"
+                                | "lpt6"
+                                | "lpt7"
+                                | "lpt8"
+                                | "lpt9"
+                        )
+                })
+            {
+                return Err("不允许设备路径、网络路径或特殊文件名".into());
+            }
+            let windows = normalize_path_str(
+                &std::env::var("SystemRoot").unwrap_or_else(|_| "C:/Windows".into()),
+            );
+            let program_data = normalize_path_str(
+                &std::env::var("ProgramData").unwrap_or_else(|_| "C:/ProgramData".into()),
+            );
+            let hosts = format!("{windows}/system32/drivers/etc/hosts");
+            if *candidate == hosts && matches!(method, "read" | "write" | "stat") {
+                continue;
+            }
+            if within_base(candidate, &windows)
+                || within_base(candidate, &format!("{program_data}/microsoft"))
+                || components
+                    .iter()
+                    .any(|p| matches!(*p, "system volume information" | "$recycle.bin"))
+            {
+                return Err("不允许访问敏感系统目录".into());
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            if matches!(*candidate, "/etc/hosts" | "/private/etc/hosts")
+                && matches!(method, "read" | "write" | "stat")
+            {
+                continue;
+            }
+            let nginx = [
+                "/etc/nginx",
+                "/private/etc/nginx",
+                "/usr/local/nginx",
+                "/usr/local/etc/nginx",
+                "/opt/homebrew/etc/nginx",
+            ];
+            if !nginx.iter().any(|base| within_base(candidate, base))
+                && [
+                    "/etc",
+                    "/private/etc",
+                    "/private/var/root",
+                    "/private/var/db",
+                    "/private/var/run",
+                    "/System",
+                    "/Library",
+                    "/bin",
+                    "/sbin",
+                    "/usr",
+                    "/dev",
+                    "/proc",
+                    "/sys",
+                    "/boot",
+                    "/root",
+                    "/var/run",
+                    "/var/db",
+                    "/var/root",
+                ]
+                .iter()
+                .any(|base| within_base(candidate, base))
+            {
+                return Err("不允许访问敏感系统目录".into());
+            }
         }
     }
     Ok(path)
 }
 
-// 可执行程序限定为插件现有能力；进程查询严格限定参数，避免借解释器执行任意代码。
+fn validate_nginx_args(values: &[&str]) -> Result<(), String> {
+    let mut i = 0;
+    while i < values.len() {
+        match values[i] {
+            "-t" | "-T" | "-v" | "-V" => i += 1,
+            "-s" => {
+                let signal = values.get(i + 1).copied().ok_or("Nginx 信号参数缺失")?;
+                if !matches!(signal, "reload" | "stop" | "quit" | "reopen") {
+                    return Err("Nginx 信号参数不在允许范围".into());
+                }
+                i += 2;
+            }
+            "-p" | "-c" | "-e" => {
+                let target = values.get(i + 1).copied().ok_or("Nginx 路径参数缺失")?;
+                let _ = checked_file_path_with_scope(target, "stat", None, &[])?;
+                i += 2;
+            }
+            _ => return Err("Nginx 参数不在允许范围".into()),
+        }
+    }
+    Ok(())
+}
+
+fn is_valid_nginx_binary_path(path: &Path) -> bool {
+    let candidate = canonical_compare_value(path)
+        .unwrap_or_else(|| normalize_path_str(&path.to_string_lossy()));
+    let temp = canonical_compare_value(&std::env::temp_dir())
+        .unwrap_or_else(|| normalize_path_str(&std::env::temp_dir().to_string_lossy()));
+    if within_base(&candidate, &temp) {
+        return false;
+    }
+    if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
+        let home_norm = normalize_path_str(&home);
+        for sub in ["downloads", "desktop"] {
+            if within_base(&candidate, &format!("{home_norm}/{sub}"))
+                || within_base(&candidate, &format!("{home_norm}/Downloads"))
+                || within_base(&candidate, &format!("{home_norm}/Desktop"))
+            {
+                return false;
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    if matches!(
+        candidate.as_str(),
+        "/usr/sbin/nginx"
+            | "/usr/bin/nginx"
+            | "/usr/local/bin/nginx"
+            | "/usr/local/sbin/nginx"
+            | "/opt/homebrew/bin/nginx"
+            | "/opt/homebrew/sbin/nginx"
+    ) {
+        return path.is_file();
+    }
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let has_conf = |dir: &Path| dir.join("conf/nginx.conf").is_file() || dir.join("nginx.conf").is_file();
+    let parent_ok = has_conf(parent) || parent.parent().is_some_and(has_conf);
+    path.is_file() && parent_ok
+}
+
+// 可执行程序限定为插件现有能力；进程查询与 Nginx 参数严格限定，避免借解释器或伪造二进制执行任意代码。
 fn checked_executable(executable: &str, args: &[Value]) -> Result<PathBuf, String> {
     let name = executable
         .rsplit(['/', '\\'])
@@ -186,8 +411,13 @@ fn checked_executable(executable: &str, args: &[Value]) -> Result<PathBuf, Strin
         .collect::<Result<_, _>>()?;
     match name.as_str() {
         "nginx" | "nginx.exe" => {
+            validate_nginx_args(&values)?;
             if executable.contains(['/', '\\']) {
-                checked_file_path(executable, "stat")
+                let path = checked_file_path_with_scope(executable, "exec", None, &[])?;
+                if !is_valid_nginx_binary_path(&path) {
+                    return Err("Nginx 可执行路径不在允许范围或缺少配置目录".into());
+                }
+                Ok(path)
             } else {
                 Ok(PathBuf::from(executable))
             }
@@ -484,7 +714,7 @@ pub fn files(method: &str, v: &Value, data: &Path) -> Result<Value, String> {
         );
     }
     let raw_path = v["path"].as_str().ok_or("缺少本机路径")?;
-    let path = checked_file_path(raw_path, method)?;
+    let path = checked_file_path_with_scope(raw_path, method, Some(data), &[])?;
     match method {
         "stat" => match fs::metadata(&path) {
             Ok(m) => {
@@ -561,7 +791,12 @@ pub fn files(method: &str, v: &Value, data: &Path) -> Result<Value, String> {
             Ok(Value::Null)
         }
         "rename" => {
-            let target = checked_file_path(v["target"].as_str().ok_or("缺少目标路径")?, "rename")?;
+            let target = checked_file_path_with_scope(
+                v["target"].as_str().ok_or("缺少目标路径")?,
+                "rename",
+                Some(data),
+                &[],
+            )?;
             if target.exists() {
                 return Err("目标文件已经存在".into());
             }
@@ -587,7 +822,7 @@ pub async fn exec(v: &Value) -> Result<Value, String> {
         cmd.arg(arg);
     }
     if let Some(cwd) = v["cwd"].as_str() {
-        cmd.current_dir(checked_file_path(cwd, "cwd")?);
+        cmd.current_dir(checked_file_path_with_scope(cwd, "cwd", None, &[])?);
     }
     #[cfg(windows)]
     {
@@ -812,6 +1047,13 @@ mod boundary_tests {
             assert!(checked_executable(program, &[]).is_err());
         }
         assert!(checked_executable("nginx", &[]).is_ok());
+        assert!(checked_executable("nginx", &[json!("-g"), json!("daemon off;")]).is_err());
+        assert!(checked_executable("nginx", &[json!("-s"), json!("bad")]).is_err());
+        assert!(checked_executable(
+            &std::env::temp_dir().join("nginx.exe").to_string_lossy(),
+            &[]
+        )
+        .is_err());
         assert!(checked_executable(
             "powershell.exe",
             &[json!("-Command"), json!("Remove-Item C:/")]
@@ -862,6 +1104,52 @@ mod boundary_tests {
         let home = std::env::temp_dir();
         assert!(checked_file_path(home.join("../escape").to_str().unwrap(), "read").is_err());
         assert!(checked_file_path(home.join(".ssh/id_rsa").to_str().unwrap(), "read").is_err());
+        // 宿主受保护目录除当前插件自身 data/<id> 外一律拒绝读写，且禁止写入可执行文件扩展名。
+        let host_root = home.join(format!("opsdeck-host-{}", uuid::Uuid::new_v4()));
+        let self_data = host_root.join("plugins-v2/data/nginx-manager");
+        let other_data = host_root.join("plugins-v2/data/ai-usage");
+        assert!(checked_file_path_with_scope(
+            host_root.join("vault.key").to_str().unwrap(),
+            "read",
+            Some(&self_data),
+            std::slice::from_ref(&host_root)
+        )
+        .is_err());
+        assert!(checked_file_path_with_scope(
+            host_root.join("official-session.enc").to_str().unwrap(),
+            "read",
+            Some(&self_data),
+            std::slice::from_ref(&host_root)
+        )
+        .is_err());
+        assert!(checked_file_path_with_scope(
+            other_data.join("http-proxy.json").to_str().unwrap(),
+            "read",
+            Some(&self_data),
+            std::slice::from_ref(&host_root)
+        )
+        .is_err());
+        assert!(checked_file_path_with_scope(
+            self_data.join("backups/nginx.conf").to_str().unwrap(),
+            "write",
+            Some(&self_data),
+            std::slice::from_ref(&host_root)
+        )
+        .is_ok());
+        assert!(checked_file_path_with_scope(
+            self_data.join("evil.exe").to_str().unwrap(),
+            "write",
+            Some(&self_data),
+            std::slice::from_ref(&host_root)
+        )
+        .is_err());
+        assert!(checked_file_path_with_scope(
+            self_data.join("backups").to_str().unwrap(),
+            "cwd",
+            Some(&self_data),
+            std::slice::from_ref(&host_root)
+        )
+        .is_err());
         #[cfg(windows)]
         {
             assert!(checked_file_path("C:/Windows/System32/config/SAM", "read").is_err());

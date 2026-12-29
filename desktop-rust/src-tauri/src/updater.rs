@@ -18,7 +18,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
         Mutex,
     },
     time::{Duration, Instant},
@@ -105,7 +105,33 @@ pub struct UpdaterState {
     pub ready_file: Mutex<Option<(u64, ReleaseManifest, PathBuf)>>,
     pub generation: AtomicU64,
     pub progress: Mutex<UpdateProgress>,
-    pub downloading: AtomicBool,
+    pub active_download: Mutex<Option<u64>>,
+    pub next_download_id: AtomicU64,
+}
+
+fn acquire_download_slot(state: &UpdaterState) -> Option<u64> {
+    let mut active = state.active_download.recover_lock();
+    if active.is_some() {
+        return None;
+    }
+    let id = state.next_download_id.fetch_add(1, Ordering::SeqCst) + 1;
+    *active = Some(id);
+    Some(id)
+}
+
+fn release_download_slot(state: &UpdaterState, slot_id: u64) {
+    let mut active = state.active_download.recover_lock();
+    if *active == Some(slot_id) {
+        *active = None;
+    }
+}
+
+fn clear_download_slot(state: &UpdaterState) {
+    *state.active_download.recover_lock() = None;
+}
+
+fn is_download_active(state: &UpdaterState) -> bool {
+    state.active_download.recover_lock().is_some()
 }
 
 /// 读取当前更新进度快照，供独立更新窗口初始化与状态同步使用。
@@ -153,7 +179,7 @@ fn emit_progress(app: &tauri::AppHandle, progress: UpdateProgress) {
 pub fn cancel_download(app: &tauri::AppHandle) {
     if let Some(state) = app.try_state::<UpdaterState>() {
         state.generation.fetch_add(1, Ordering::SeqCst);
-        state.downloading.store(false, Ordering::SeqCst);
+        clear_download_slot(&state);
     }
     emit_progress(
         app,
@@ -168,12 +194,13 @@ pub fn cancel_download(app: &tauri::AppHandle) {
 
 struct DownloadActiveGuard {
     app: tauri::AppHandle,
+    slot_id: u64,
 }
 
 impl Drop for DownloadActiveGuard {
     fn drop(&mut self) {
         if let Some(state) = self.app.try_state::<UpdaterState>() {
-            state.downloading.store(false, Ordering::SeqCst);
+            release_download_slot(&state, self.slot_id);
         }
     }
 }
@@ -191,25 +218,21 @@ pub fn start_background_download(
     let state = app
         .try_state::<UpdaterState>()
         .ok_or_else(|| "更新模块未初始化".to_owned())?;
-    if state.downloading.load(Ordering::SeqCst) {
-        let current_snap = progress_snapshot(&app);
-        if current_snap.channel == channel
-            && matches!(
-                current_snap.phase.as_str(),
-                "checking" | "downloading" | "verifying"
-            )
-        {
-            return Ok(current_snap);
-        }
-    }
     let generation = selection(&app, &channel)?;
-    if state
-        .downloading
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
+    let Some(slot_id) = acquire_download_slot(&state) else {
+        if is_download_active(&state) {
+            let current_snap = progress_snapshot(&app);
+            if current_snap.channel == channel
+                && matches!(
+                    current_snap.phase.as_str(),
+                    "checking" | "downloading" | "verifying"
+                )
+            {
+                return Ok(current_snap);
+            }
+        }
         return Ok(progress_snapshot(&app));
-    }
+    };
 
     let current_version = app.package_info().version.to_string();
     let initial = UpdateProgress {
@@ -234,6 +257,7 @@ pub fn start_background_download(
     tauri::async_runtime::spawn(async move {
         let _guard = DownloadActiveGuard {
             app: bg_app.clone(),
+            slot_id,
         };
         let dummy_client = crate::distribution::client();
         let mut failure = "请在连接设置中配置远程更新服务地址".to_owned();
@@ -241,7 +265,7 @@ pub fn start_background_download(
             if ensure_selection(&bg_app, &channel, generation).is_err() {
                 return;
             }
-            match download(&bg_app, &dummy_client, &origin, &data_dir, &channel).await {
+            match download_inner(&bg_app, &dummy_client, &origin, &data_dir, &channel).await {
                 Ok(_) => return,
                 Err(message) => failure = message,
             }
@@ -643,6 +667,26 @@ pub async fn check(
 }
 
 pub async fn download(
+    app: &tauri::AppHandle,
+    client: &reqwest::Client,
+    origin: &str,
+    data_dir: &Path,
+    channel: &str,
+) -> Result<Value, String> {
+    let state = app
+        .try_state::<UpdaterState>()
+        .ok_or_else(|| "更新模块未初始化".to_owned())?;
+    let Some(slot_id) = acquire_download_slot(&state) else {
+        return Err("已有更新下载任务正在进行中，请稍候".into());
+    };
+    let _guard = DownloadActiveGuard {
+        app: app.clone(),
+        slot_id,
+    };
+    download_inner(app, client, origin, data_dir, channel).await
+}
+
+async fn download_inner(
     app: &tauri::AppHandle,
     _client: &reqwest::Client,
     origin: &str,
@@ -1483,5 +1527,28 @@ mod tests {
         }
         assert!(dir2.exists());
         let _ = fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn download_slot_prevents_stale_guard_release() {
+        let state = UpdaterState::default();
+        let slot_a = acquire_download_slot(&state).expect("任务 A 应抢占槽位");
+        assert!(acquire_download_slot(&state).is_none(), "并发任务必须被互斥拦截");
+        assert!(is_download_active(&state));
+
+        // 模拟 cancel_download 后任务 B 立即重启抢占新槽位
+        clear_download_slot(&state);
+        let slot_b = acquire_download_slot(&state).expect("取消后任务 B 应抢占新槽位");
+        assert_ne!(slot_a, slot_b);
+
+        // 任务 A 收尾释放时不能清掉任务 B 的槽位
+        release_download_slot(&state, slot_a);
+        assert!(is_download_active(&state));
+        assert!(acquire_download_slot(&state).is_none());
+
+        // 只有任务 B 自己收尾才能释放槽位
+        release_download_slot(&state, slot_b);
+        assert!(!is_download_active(&state));
+        assert!(acquire_download_slot(&state).is_some());
     }
 }

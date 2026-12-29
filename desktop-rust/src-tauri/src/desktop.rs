@@ -616,6 +616,26 @@ fn validate(prefs: &Preferences) -> Result<(), String> {
     }
     Ok(())
 }
+fn write_settings_files(data_dir: &Path, prefs: &Preferences) -> Result<(), String> {
+    let encoded = serde_json::to_vec_pretty(prefs).map_err(|_| "设置无法编码")?;
+    let temporary = data_dir.join("desktop-settings.tmp");
+    fs::write(&temporary, &encoded)
+        .and_then(|_| fs::rename(&temporary, data_dir.join("desktop-settings.json")))
+        .map_err(|_| "桌面设置保存失败")?;
+    // 若用户已迁移应用数据目录（如一键迁 D 盘）但尚未重启，同步原子写入新目录，避免后续修改重启后丢失。
+    if !prefs.data_directory.is_empty() {
+        let redirect_dir = PathBuf::from(prefs.data_directory.trim());
+        if redirect_dir.is_absolute() && redirect_dir != data_dir {
+            fs::create_dir_all(&redirect_dir).map_err(|_| "应用数据目录无法创建")?;
+            let redirect_tmp = redirect_dir.join("desktop-settings.tmp");
+            fs::write(&redirect_tmp, &encoded)
+                .and_then(|_| fs::rename(&redirect_tmp, redirect_dir.join("desktop-settings.json")))
+                .map_err(|_| "同步写入迁移后的应用数据设置失败")?;
+        }
+    }
+    Ok(())
+}
+
 pub fn save(app: &tauri::AppHandle, prefs: Preferences) -> Result<(), String> {
     let prefs = normalize_seasonal_prefs(prefs);
     validate(&prefs)?;
@@ -643,13 +663,7 @@ pub fn save(app: &tauri::AppHandle, prefs: Preferences) -> Result<(), String> {
         if !prefs.updates_directory.is_empty() {
             fs::create_dir_all(&prefs.updates_directory).map_err(|_| "更新包目录无法创建")?;
         }
-        let temporary = state.data.join("desktop-settings.tmp");
-        fs::write(
-            &temporary,
-            serde_json::to_vec_pretty(&prefs).map_err(|_| "设置无法编码")?,
-        )
-        .and_then(|_| fs::rename(&temporary, state.data.join("desktop-settings.json")))
-        .map_err(|_| "桌面设置保存失败")?;
+        write_settings_files(&state.data, &prefs)?;
         Ok(())
     })();
     if result.is_err() {
@@ -1475,30 +1489,30 @@ fn pick_file(title: &str, kind: &str) -> Result<Option<String>, String> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
-        let safe_title = title.replace('\'', "''");
         let filter = match kind {
             "site" => "前端压缩包 (*.zip)|*.zip",
             "jar" => "JAR 安装包 (*.jar)|*.jar",
             "opsp" => "云舵插件包 (*.opsp)|*.opsp",
             _ => "安装包 (*.zip;*.jar)|*.zip;*.jar",
         };
-        let script = format!(
-            "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;\
-try{{Add-Type -MemberDefinition '[DllImport(\"user32.dll\")]public static extern bool SetProcessDpiAwarenessContext(System.IntPtr v);[DllImport(\"user32.dll\")]public static extern bool SetProcessDPIAware();' -Name 'DpiHelper' -Namespace 'Win32' -ErrorAction SilentlyContinue;if(-not [Win32.DpiHelper]::SetProcessDpiAwarenessContext([System.IntPtr](-4))){{[void][Win32.DpiHelper]::SetProcessDPIAware()}}}}catch{{}};\
+        // 通过环境变量传入标题与筛选器，彻底避免引号（含 PowerShell 5.1 弯引号）命令注入。
+        let script = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;\
+try{Add-Type -MemberDefinition '[DllImport(\"user32.dll\")]public static extern bool SetProcessDpiAwarenessContext(System.IntPtr v);[DllImport(\"user32.dll\")]public static extern bool SetProcessDPIAware();' -Name 'DpiHelper' -Namespace 'Win32' -ErrorAction SilentlyContinue;if(-not [Win32.DpiHelper]::SetProcessDpiAwarenessContext([System.IntPtr](-4))){[void][Win32.DpiHelper]::SetProcessDPIAware()}}catch{};\
 Add-Type -AssemblyName System.Windows.Forms;\
 [System.Windows.Forms.Application]::EnableVisualStyles();\
 $d=New-Object System.Windows.Forms.OpenFileDialog;\
-$d.Title='{safe_title}';\
-$d.Filter='{filter}';\
+$d.Title=$env:YUNDUO_PICK_TITLE;\
+$d.Filter=$env:YUNDUO_PICK_FILTER;\
 $d.CheckFileExists=$true;\
 $d.Multiselect=$false;\
 $owner=New-Object System.Windows.Forms.Form;\
 $owner.TopMost=$true;\
-if($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK){{[Console]::Write($d.FileName)}};\
-$owner.Dispose();$d.Dispose()"
-        );
+if($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK){[Console]::Write($d.FileName)};\
+$owner.Dispose();$d.Dispose()";
         let output = Command::new("powershell.exe")
-            .args(["-NoProfile", "-STA", "-Command", &script])
+            .args(["-NoProfile", "-STA", "-Command", script])
+            .env("YUNDUO_PICK_TITLE", title)
+            .env("YUNDUO_PICK_FILTER", filter)
             .creation_flags(0x08000000)
             .output()
             .map_err(|_| "无法打开系统文件选择窗口")?;
@@ -1510,7 +1524,6 @@ $owner.Dispose();$d.Dispose()"
     }
     #[cfg(target_os = "macos")]
     {
-        let safe_title = title.replace('"', "\\\"");
         let type_filter = match kind {
             "site" => " of type {\"zip\"}",
             "jar" => " of type {\"jar\"}",
@@ -1520,7 +1533,13 @@ $owner.Dispose();$d.Dispose()"
         let output = Command::new("osascript")
             .args([
                 "-e",
-                &format!("POSIX path of (choose file with prompt \"{safe_title}\"{type_filter})"),
+                "on run argv",
+                "-e",
+                &format!("POSIX path of (choose file with prompt (item 1 of argv){type_filter})"),
+                "-e",
+                "end run",
+                "--",
+                title,
             ])
             .output()
             .map_err(|_| "无法打开文件选择窗口")?;
@@ -1541,22 +1560,21 @@ fn pick_directory(title: &str, initial: &str) -> Result<Option<String>, String> 
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
-        let safe_title = title.replace('\'', "''");
-        let safe_initial = initial.replace('\'', "''");
-        let script = format!(
-            "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;\
+        // 通过环境变量传入标题与初始路径，彻底避免引号（含 PowerShell 5.1 弯引号）命令注入。
+        let script = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;\
 Add-Type -AssemblyName System.Windows.Forms;\
 $d=New-Object System.Windows.Forms.FolderBrowserDialog;\
-$d.Description='{safe_title}';\
+$d.Description=$env:YUNDUO_PICK_TITLE;\
 $d.ShowNewFolderButton=$true;\
-if('{safe_initial}' -and (Test-Path -LiteralPath '{safe_initial}')){{$d.SelectedPath='{safe_initial}'}};\
+if($env:YUNDUO_PICK_INITIAL -and (Test-Path -LiteralPath $env:YUNDUO_PICK_INITIAL)){$d.SelectedPath=$env:YUNDUO_PICK_INITIAL};\
 $owner=New-Object System.Windows.Forms.Form;\
 $owner.TopMost=$true;\
-if($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK){{[Console]::Write($d.SelectedPath)}};\
-$owner.Dispose();$d.Dispose()"
-        );
+if($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK){[Console]::Write($d.SelectedPath)};\
+$owner.Dispose();$d.Dispose()";
         let output = Command::new("powershell.exe")
-            .args(["-NoProfile", "-STA", "-Command", &script])
+            .args(["-NoProfile", "-STA", "-Command", script])
+            .env("YUNDUO_PICK_TITLE", title)
+            .env("YUNDUO_PICK_INITIAL", initial)
             .creation_flags(0x08000000)
             .output()
             .map_err(|_| "无法打开系统目录选择窗口")?;
@@ -1573,11 +1591,16 @@ $owner.Dispose();$d.Dispose()"
     #[cfg(target_os = "macos")]
     {
         let _ = initial;
-        let safe_title = title.replace('"', "\\\"");
         let output = Command::new("osascript")
             .args([
                 "-e",
-                &format!("POSIX path of (choose folder with prompt \"{safe_title}\")"),
+                "on run argv",
+                "-e",
+                "POSIX path of (choose folder with prompt (item 1 of argv))",
+                "-e",
+                "end run",
+                "--",
+                title,
             ])
             .output()
             .map_err(|_| "无法打开目录选择窗口")?;
@@ -1735,20 +1758,28 @@ fn migrate_folder(
             copy_dir_recursive(&old_dir, &new_dir, &mut migrated, &mut retained);
         }
         let state = app.state::<DesktopState>();
-        let redirect_path = state.base_data.join("storage-redirect.json");
-        let redirect_body = json!({ "dataDirectory": new_dir.to_string_lossy() });
-        fs::write(
-            &redirect_path,
-            serde_json::to_vec_pretty(&redirect_body).map_err(|_| "保存目录指针失败")?,
-        )
-        .map_err(|_| "保存应用数据目录重定向失败")?;
         let mut prefs = preferences(app);
         prefs.data_directory = new_dir.to_string_lossy().into_owned();
-        // 同时将最新设置写入新目录一份，确保重启后无缝衔接。
-        let _ = fs::write(
-            new_dir.join("desktop-settings.json"),
-            serde_json::to_vec_pretty(&prefs).unwrap_or_default(),
-        );
+        let encoded_prefs = serde_json::to_vec_pretty(&prefs).map_err(|_| "设置无法编码")?;
+        // 先原子写入新目录设置文件，再切换重定向指针，避免半途失败指向空配置目录。
+        let new_settings_tmp = new_dir.join("desktop-settings.tmp");
+        fs::write(&new_settings_tmp, &encoded_prefs)
+            .and_then(|_| fs::rename(&new_settings_tmp, new_dir.join("desktop-settings.json")))
+            .map_err(|_| "新应用数据目录写入设置失败")?;
+        let redirect_path = state.base_data.join("storage-redirect.json");
+        let redirect_tmp = state.base_data.join("storage-redirect.tmp");
+        let redirect_body = json!({ "dataDirectory": new_dir.to_string_lossy() });
+        fs::write(
+            &redirect_tmp,
+            serde_json::to_vec_pretty(&redirect_body).map_err(|_| "保存目录指针失败")?,
+        )
+        .and_then(|_| fs::rename(&redirect_tmp, &redirect_path))
+        .map_err(|_| "保存应用数据目录重定向失败")?;
+        crate::plugin_host::set_protected_roots(vec![
+            state.base_data.clone(),
+            state.data.clone(),
+            new_dir.clone(),
+        ]);
         save(app, prefs)?;
         return Ok(json!({
             "kind": "data",
@@ -2544,5 +2575,31 @@ mod tests {
 
         prefs.auto_download_updates = false;
         assert!(should_notify_update_available(&prefs, false));
+    }
+
+    #[test]
+    fn write_settings_files_keeps_migrated_data_dir_in_sync() {
+        let base = std::env::temp_dir().join(format!("opsdeck-migrate-test-{}", uuid::Uuid::new_v4()));
+        let old_dir = base.join("old");
+        let new_dir = base.join("new");
+        fs::create_dir_all(&old_dir).unwrap();
+        fs::create_dir_all(&new_dir).unwrap();
+
+        let mut prefs = Preferences::default();
+        prefs.data_directory = new_dir.to_string_lossy().into_owned();
+        write_settings_files(&old_dir, &prefs).unwrap();
+
+        // 模拟紧接着迁移 logs 和 updates（此时 state.data 仍为 old_dir）
+        prefs.log_directory = base.join("logs").to_string_lossy().into_owned();
+        prefs.updates_directory = base.join("updates").to_string_lossy().into_owned();
+        write_settings_files(&old_dir, &prefs).unwrap();
+
+        let reloaded: Preferences =
+            serde_json::from_slice(&fs::read(new_dir.join("desktop-settings.json")).unwrap()).unwrap();
+        assert_eq!(reloaded.data_directory, prefs.data_directory);
+        assert_eq!(reloaded.log_directory, prefs.log_directory);
+        assert_eq!(reloaded.updates_directory, prefs.updates_directory);
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

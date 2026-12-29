@@ -390,6 +390,110 @@ struct LocalAccessCheck {
     task_id: String,
 }
 
+/// 与 Go `encoding/json` 的大小写折叠语义对齐（含 Unicode K/ſ 折叠），用于杜绝重复键与大小写覆盖绕过。
+fn fold_json_key(key: &str) -> String {
+    let mut folded = String::with_capacity(key.len());
+    for ch in key.chars() {
+        match ch {
+            '\u{212A}' => folded.push('k'),
+            '\u{017F}' => folded.push('s'),
+            _ => {
+                for lower in ch.to_lowercase() {
+                    folded.push(lower);
+                }
+            }
+        }
+    }
+    folded
+}
+
+struct StrictJsonValue(serde_json::Value);
+
+impl<'de> serde::Deserialize<'de> for StrictJsonValue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct StrictVisitor;
+        impl<'de> serde::de::Visitor<'de> for StrictVisitor {
+            type Value = serde_json::Value;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("valid JSON value without duplicate keys")
+            }
+            fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(serde_json::Value::Bool(v))
+            }
+            fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(serde_json::Value::Number(v.into()))
+            }
+            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(serde_json::Value::Number(v.into()))
+            }
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Self::Value, E> {
+                serde_json::Number::from_f64(v)
+                    .map(serde_json::Value::Number)
+                    .ok_or_else(|| E::custom("invalid JSON number"))
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(serde_json::Value::String(v.to_owned()))
+            }
+            fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
+                Ok(serde_json::Value::String(v))
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(serde_json::Value::Null)
+            }
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(serde_json::Value::Null)
+            }
+            fn visit_some<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+                StrictJsonValue::deserialize(d).map(|v| v.0)
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut items = Vec::new();
+                while let Some(StrictJsonValue(item)) = seq.next_element()? {
+                    items.push(item);
+                }
+                Ok(serde_json::Value::Array(items))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut out = serde_json::Map::new();
+                let mut seen = HashSet::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if !seen.insert(fold_json_key(&key)) {
+                        return Err(serde::de::Error::custom("duplicate or case-colliding key"));
+                    }
+                    let StrictJsonValue(val) = map.next_value()?;
+                    out.insert(key, val);
+                }
+                Ok(serde_json::Value::Object(out))
+            }
+        }
+        deserializer.deserialize_any(StrictVisitor).map(StrictJsonValue)
+    }
+}
+
+fn parse_strict_json(bytes: &[u8]) -> Result<serde_json::Value, &'static str> {
+    let mut de = serde_json::Deserializer::from_slice(bytes);
+    let StrictJsonValue(value) = serde::Deserialize::deserialize(&mut de)
+        .map_err(|_| "本机操作参数无效或包含重复/大小写冲突字段")?;
+    de.end().map_err(|_| "本机操作参数格式无效")?;
+    Ok(value)
+}
+
+fn get_ci<'a>(value: &'a serde_json::Value, target: &str) -> Option<&'a serde_json::Value> {
+    let folded = fold_json_key(target);
+    value
+        .as_object()?
+        .iter()
+        .find(|(k, _)| fold_json_key(k) == folded)
+        .map(|(_, v)| v)
+}
+
+fn should_clear_official_session_on_401(path: &str) -> bool {
+    let path = path.split('?').next().unwrap_or(path);
+    !matches!(path, "/api/login" | "/api/logout")
+        && !path.starts_with("/api/auth/")
+        && !path.starts_with("/api/relay/")
+}
+
 // 只发送权限与资源编号，文件、SQL 和 SSH 凭据始终留在本机。
 fn local_access_checks(
     method: &str,
@@ -405,15 +509,14 @@ fn local_access_checks(
             task_id: task_id.into(),
         });
     };
-    let value = |key: &str| body.get(key).and_then(|v| v.as_str()).unwrap_or("");
+    let value = |key: &str| get_ci(body, key).and_then(|v| v.as_str()).unwrap_or("");
     if path == "/api/local-sync/servers" && method == "POST" {
         let servers = body
             .as_array()
-            .or_else(|| body.get("servers").and_then(|v| v.as_array()))
+            .or_else(|| get_ci(body, "servers").and_then(|v| v.as_array()))
             .ok_or("服务器列表无效")?;
         for server in servers {
-            let id = server
-                .get("id")
+            let id = get_ci(server, "id")
                 .and_then(|v| v.as_str())
                 .filter(|v| !v.is_empty())
                 .ok_or("服务器编号无效")?;
@@ -1992,10 +2095,12 @@ async fn proxy(
         let (parts, body) = request.into_parts();
         let buffered_body = match axum::body::to_bytes(body, 8 * 1024 * 1024).await {
             Ok(bytes) => {
-                if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-                    if json.get("database").is_some_and(|v| !v.is_null()) {
-                        route = RouteTarget::Remote;
-                    }
+                let json = match parse_strict_json(&bytes) {
+                    Ok(val) => val,
+                    Err(msg) => return error(StatusCode::BAD_REQUEST, msg),
+                };
+                if get_ci(&json, "database").is_some_and(|v| !v.is_null()) {
+                    route = RouteTarget::Remote;
                 }
                 bytes
             }
@@ -2070,11 +2175,13 @@ async fn proxy_inner(
     let mut access_headers = headers.clone();
     let mut access_checks = Vec::new();
     let official_profile = state.config.read().await.service_profile == "official";
+    let mut used_official_token: Option<String> = None;
     if official_profile {
         headers.remove(header::AUTHORIZATION);
         headers.remove(header::COOKIE);
         headers.remove("x-opsdeck-workspace");
-        let official_headers = state.official_auth.headers().await;
+        let (official_headers, token) = state.official_auth.headers_and_token().await;
+        used_official_token = token;
         if !official_headers.contains_key(header::AUTHORIZATION) {
             return error(StatusCode::UNAUTHORIZED, "请先在浏览器登录官方云端");
         }
@@ -2123,9 +2230,9 @@ async fn proxy_inner(
                 request = Request::from_parts(parts, Body::empty());
                 buffered_body = Some(bytes);
             }
-            match serde_json::from_slice::<serde_json::Value>(buffered_body.as_ref().unwrap()) {
+            match parse_strict_json(buffered_body.as_ref().unwrap()) {
                 Ok(value) => value,
-                Err(_) => return error(StatusCode::BAD_REQUEST, "本机操作参数无效"),
+                Err(msg) => return error(StatusCode::BAD_REQUEST, msg),
             }
         } else {
             serde_json::Value::Null
@@ -2332,10 +2439,16 @@ async fn proxy_inner(
         *guard = Some((remote_target.generation, cookies.join("; ")));
     }
     let status = response.status();
-    if !use_local && state.config.read().await.service_profile == "official"
-        && ((suffix.split('?').next() == Some("/api/logout") && status.is_success()) || status == StatusCode::UNAUTHORIZED) {
-        if state.official_auth.clear().await.is_ok() {
-            crate::desktop::send(&state.app, "official-auth-cleared", serde_json::Value::Null);
+    if !use_local && official_profile {
+        let req_path = suffix.split('?').next().unwrap_or(&suffix);
+        let should_clear = (req_path == "/api/logout" && status.is_success())
+            || (status == StatusCode::UNAUTHORIZED && should_clear_official_session_on_401(req_path));
+        if should_clear {
+            if let Some(ref token) = used_official_token {
+                if matches!(state.official_auth.clear_if_token(token).await, Ok(true)) {
+                    crate::desktop::send(&state.app, "official-auth-cleared", serde_json::Value::Null);
+                }
+            }
         }
     }
     let mut response_headers = clean_headers(response.headers());
@@ -2785,6 +2898,44 @@ mod csp_tests {
             exe,
             "opsdeck://auth/callback?code=1&state=2".into(),
         ]));
+    }
+
+    #[test]
+    fn strict_json_blocks_duplicate_and_case_collision_keys() {
+        assert!(parse_strict_json(br#"{"action":"read","ACTION":"delete"}"#).is_err());
+        assert!(parse_strict_json(br#"{"action":"read","action":"delete"}"#).is_err());
+        assert!(parse_strict_json(br#"{"servers":[{"id":"a","ID":"b"}]}"#).is_err());
+        assert!(parse_strict_json(br#"{"kind":"site","Kind":"jar"}"#).is_err());
+        assert!(parse_strict_json(br#"{"database":null,"Database":{}}"#).is_err());
+        // Go strings.EqualFold 会将 U+212A (K) 折叠为 k，将 U+017F (ſ) 折叠为 s。
+        assert!(parse_strict_json("{\"kind\":\"site\",\"\u{212A}ind\":\"jar\"}".as_bytes()).is_err());
+        assert!(parse_strict_json("{\"serverId\":\"a\",\"\u{017F}erverId\":\"b\"}".as_bytes()).is_err());
+        assert!(parse_strict_json(br#"{"action":"read","path":"/etc/hosts"}"#).is_ok());
+
+        let mixed = parse_strict_json(br#"{"Kind":"jar","ServerId":"srv-2"}"#).unwrap();
+        let checks = local_access_checks("POST", "/api/releases", &mixed, &serde_json::Value::Null).unwrap();
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].permission, "container.release");
+        assert_eq!(checks[0].server_id, "srv-2");
+
+        let file_del = parse_strict_json(br#"{"ACTION":"delete"}"#).unwrap();
+        let checks = local_access_checks("POST", "/api/servers/srv-1/files", &file_del, &serde_json::Value::Null).unwrap();
+        assert_eq!(checks[0].permission, "terminal.files.write");
+
+        let sync = parse_strict_json(br#"{"Servers":[{"ID":"srv-9"}]}"#).unwrap();
+        let checks = local_access_checks("POST", "/api/local-sync/servers", &sync, &serde_json::Value::Null).unwrap();
+        assert_eq!(checks[0].permission, "server.view");
+        assert_eq!(checks[0].server_id, "srv-9");
+    }
+
+    #[test]
+    fn official_401_clear_policy_skips_auth_and_relay_paths() {
+        assert!(!should_clear_official_session_on_401("/api/login"));
+        assert!(!should_clear_official_session_on_401("/api/logout"));
+        assert!(!should_clear_official_session_on_401("/api/auth/desktop/token"));
+        assert!(!should_clear_official_session_on_401("/api/relay/ping"));
+        assert!(should_clear_official_session_on_401("/api/me"));
+        assert!(should_clear_official_session_on_401("/api/workspaces?refresh=1"));
     }
 }
 
