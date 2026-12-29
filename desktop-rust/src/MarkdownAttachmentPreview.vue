@@ -6,6 +6,7 @@ import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import SpringModal from './SpringModal.vue'
 import Icon from './Icon.vue'
+import { openExternalUrl } from './desktopClient'
 import { api } from './api'
 
 const props = defineProps<{ attachment: { id: string; originalName: string } | null; open: boolean }>()
@@ -38,7 +39,8 @@ function followLink(event: MouseEvent) {
   if (!link) return
   event.preventDefault()
   const href = link.getAttribute('href') || ''
-  if (/^https?:\/\//i.test(href) || /^mailto:/i.test(href)) window.open(href, '_blank', 'noopener,noreferrer')
+  if (/^https?:\/\//i.test(href)) void openExternalUrl(href)
+  else if (/^mailto:/i.test(href)) window.open(href, '_blank', 'noopener,noreferrer')
 }
 </script>
 
@@ -46,7 +48,7 @@ function followLink(event: MouseEvent) {
   <SpringModal :open="open" priority @close="emit('close')">
     <section class="modal large markdown-preview" aria-label="Markdown 附件预览">
       <div class="modal-heading"><h2>{{ attachment?.originalName }}</h2><button type="button" class="icon-button" aria-label="关闭文档预览" @click="emit('close')"><Icon name="close" /></button></div>
-      <div class="preview-toolbar"><div class="pj-view-toggle" role="group" aria-label="文档展示方式"><button type="button" :aria-pressed="!source" @click="source = false">阅读</button><button type="button" :aria-pressed="source" @click="source = true">源码</button></div><a v-if="attachment" class="secondary" :href="`/api/work-attachments/${attachment.id}`" download>下载原文</a></div>
+      <div class="preview-toolbar"><div class="pj-view-toggle" role="group" aria-label="文档展示方式"><button type="button" :aria-pressed="!source" @click="source = false">阅读</button><button type="button" :aria-pressed="source" @click="source = true">源码</button></div><a v-if="attachment" class="secondary" :href="`/api/work-attachments/${encodeURIComponent(attachment.id)}`" download>下载原文</a></div>
       <p v-if="loading" role="status" class="muted">正在读取文档…</p>
       <p v-else-if="error" role="alert" class="pj-error">{{ error }} <button type="button" class="text-button" @click="retry++">重试</button></p>
       <p v-else-if="!content" class="muted">文档内容为空</p>

@@ -50,7 +50,7 @@ const emit = defineEmits<{
   connect: []
   'switch-service-profile': [profile: 'official' | 'self_hosted']
   action: [action: string]
-  'show-update-notes': [payload?: { mode?: 'available' | 'history'; version?: string; publishedAt?: string; notes?: string; releaseUrl?: string; releases?: any[]; size?: number; ready?: boolean }]
+  'show-update-notes': [payload?: { mode?: 'available' | 'history'; version?: string; publishedAt?: string; notes?: string; releaseUrl?: string; releases?: any[]; size?: number; ready?: boolean; installMode?: string }]
 }>()
 
 const scrollPaneRef = ref<HTMLElement | null>(null)

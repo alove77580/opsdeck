@@ -58,6 +58,11 @@ const paths: Record<string, string> = {
   'zap': 'M13 2L3 14h9l-1 8 10-12h-9l1-8z',
   'hard-drive': 'M22 12H2 M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z M6 16h.01 M10 16h.01',
   'palette': 'M12 22a10 10 0 1 1 10-10c0 2.76-2.24 4-4.5 4H15a1.5 1.5 0 0 0-1.5 1.5c0 .4.16.78.44 1.06.28.28.44.66.44 1.06 0 1.31-1.07 2.38-2.38 2.38z M7.5 11.5h.01 M10.5 7.5h.01 M14.5 7.5h.01 M17 11.5h.01',
+  monitor: 'M3 4h18v12H3z M8 20h8 M12 16v4',
+  'credit-card': 'M2 5h20v14H2z M2 10h20',
+  key: 'M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4',
+  mail: 'M3 5h18v14H3z M3 7l9 6 9-6',
+  tag: 'M12 2H4a2 2 0 0 0-2 2v8l8.59 8.59a2 2 0 0 0 2.82 0l7.18-7.18a2 2 0 0 0 0-2.82z M7.5 7.5h.01',
 }
 </script>
 <template><svg :width="size || 20" :height="size || 20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path :d="paths[name] || paths.box" /></svg></template>

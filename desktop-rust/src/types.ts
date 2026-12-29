@@ -1,8 +1,9 @@
 // 作者：Lethe；创建日期：2026-10-12。
 // 旧版固定角色已迁移为动态角色授权，role 仅作兼容读取，不再用于任何界面判断。
-export type User = { id: string; username: string; name?: string; email?: string; avatar?: string; plan?: string; role?: string; isSuper?: boolean; cloudMode?: boolean; permissionVersion?: string; localMode?: boolean }
-export type Server = { id: string; name: string; host: string; port: number; username: string; fingerprint: string; backupDir: string; jarDir: string; jarDirs?: string[]; allowedSiteRoots?: string[]; manualSites?: { id: string; name: string; domains: string[]; path: string }[]; jarConcurrency?: number; readOnly: boolean; production?: boolean; hasCredentials: boolean }
-export type Site = { containerId?: string; id: string; name: string; note: string; domains: string[]; path: string; realPath: string; link: boolean; linkTarget: string; primary: string; shared: string[]; valid: boolean; problem: string }
+export type User = { id: string; username: string; name?: string; email?: string; avatar?: string; plan?: string; role?: string; isSuper?: boolean; cloudMode?: boolean; serverUpdateEnabled?: boolean; permissionVersion?: string; localMode?: boolean }
+export type ManualSiteBinding = { id: string; name: string; domains: string[]; path: string }
+export type Server = { id: string; name: string; host: string; port: number; username: string; fingerprint: string; backupDir: string; jarDir: string; jarDirs?: string[]; allowedSiteRoots?: string[]; manualSites?: ManualSiteBinding[]; jarConcurrency?: number; readOnly: boolean; production?: boolean; hasCredentials: boolean }
+export type Site = { containerId?: string; source?: string; configFile?: string; trustStatus?: string; id: string; name: string; note: string; domains: string[]; path: string; realPath: string; link: boolean; linkTarget: string; primary: string; shared: string[]; valid: boolean; problem: string }
 export type DirectoryMount = { source: string; target: string; readOnly: boolean; initialize: boolean }
 export type ContainerMount = { source: string; target: string; type: string; readOnly: boolean }
 export type Container = { mounts?: ContainerMount[]; id: string; name: string; image: string; state: string; health: string; composeFile: string; project: string; service: string; jarPath: string; dockerfile: string; deployMode?: string; imageJarPath?: string; deployable: boolean; reason: string; logDirs: string[] }

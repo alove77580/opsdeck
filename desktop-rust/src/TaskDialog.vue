@@ -13,7 +13,7 @@ import { springMedia } from './motion'
 const props = defineProps<{ task: Task; open: boolean; canWrite: boolean; busy: boolean; admin?: boolean; canSchedule?: boolean; canResolveDatabase?: boolean }>()
 const emit = defineEmits<{ scheduleChanged: []; close: []; closed: []; inspect: [task: Task]; rollback: [task: Task]; resolveRemote: [task: Task]; resolveDatabase: [task: Task]; ask: [task: Task]; restoreDatabase: [task: Task]; dropDatabaseBackups: [task: Task] }>()
 const panel = ref<HTMLElement | null>(null)
-const taskNow = useTaskClock()
+const taskNow = useTaskClock(() => props.open && ['running', 'queued'].includes(props.task.status))
 const transfer = computed(() => props.task.transfer)
 const transferPercent = computed(() => transfer.value?.total ? Math.min(100, transfer.value.sent / transfer.value.total * 100) : 0)
 const transferring = computed(() => props.task.status === 'running' && transfer.value && !transfer.value.complete)

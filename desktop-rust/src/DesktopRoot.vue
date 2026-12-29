@@ -508,7 +508,7 @@ function openSettings(page = 'general') {
   settingsFocusNonce.value += 1
   settings.value = true
 }
-function openUpdateNotes(payload?: {
+async function openUpdateNotes(payload?: {
   mode?: 'available' | 'history'
   version?: string
   publishedAt?: string
@@ -517,9 +517,13 @@ function openUpdateNotes(payload?: {
   releases?: any[]
   size?: number
   ready?: boolean
+  installMode?: string
 }) {
   if (settings.value) {
-    void saveSettings()
+    if (!await saveSettings()) {
+      if (failure.value) pushDesktopNotice(failure.value, true)
+      return
+    }
     settings.value = false
   }
   updateNotesModal.value = buildUpdateModalData({
@@ -532,6 +536,7 @@ function openUpdateNotes(payload?: {
     releases: payload?.releases,
     size: payload?.size,
     ready: payload?.ready,
+    installMode: payload?.installMode,
   })
 }
 async function saveSettings() {
@@ -618,10 +623,10 @@ async function silentDownloadUpdate(version: string, channel: string, revision: 
       })
     }
   } catch {
-    // 静默下载失败时不打扰用户，保留重试机会并允许手动点击更新
-    autoDownloadKey = ''
+    // 静默下载失败时不打扰用户，保留重试机会并允许手动点击更新；仅清理同代同通道状态
+    if (revision === updateRevision && preferences.updateChannel === channel) autoDownloadKey = ''
   } finally {
-    autoDownloadBusy = false
+    if (revision === updateRevision && preferences.updateChannel === channel) autoDownloadBusy = false
   }
 }
 watch(() => preferences.autoDownloadUpdates, enabled => {
