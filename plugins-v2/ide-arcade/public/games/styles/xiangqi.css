@@ -1,0 +1,713 @@
+/* 中国象棋专属样式 - 适配 vscode / idea / design / jsdesign 四大伪装主题 */
+.xq-root {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  flex-wrap: nowrap;
+  gap: 12px;
+  padding: 6px 8px;
+  width: 100%;
+  max-width: 820px;
+  box-sizing: border-box;
+  font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+.xq-board-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 492px;
+}
+
+.xq-canvas-frame {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--border, #3c3c3c);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  line-height: 0;
+  transition: box-shadow 0.25s ease, border-color 0.25s ease;
+}
+
+.xq-canvas-frame.is-check {
+  border-color: rgba(239, 68, 68, 0.85);
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.35), 0 10px 28px rgba(127, 29, 29, 0.45);
+}
+
+.xq-root .board-canvas.xq-canvas {
+  display: block;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  width: 100%;
+  height: auto;
+  max-width: 492px;
+  max-height: min(560px, calc(100vh - 205px));
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+/* 浮动提示横幅（将军 / 绝杀 / 困毙 / 三次重复） */
+.xq-banner {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%) scale(0.88);
+  padding: 8px 22px;
+  border-radius: 999px;
+  font-family: "STKaiti", "KaiTi", "FangSong", "Microsoft YaHei", serif;
+  font-size: 24px;
+  font-weight: 800;
+  letter-spacing: 3px;
+  pointer-events: none;
+  opacity: 0;
+  z-index: 5;
+  white-space: nowrap;
+  backdrop-filter: blur(6px);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48);
+  transition: opacity 0.2s ease, transform 0.25s cubic-bezier(0.2, 0.9, 0.3, 1.2);
+}
+
+.xq-banner.show {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1);
+}
+
+.xq-banner.tone-check {
+  background: rgba(153, 27, 27, 0.9);
+  border: 2px solid #fca5a5;
+  color: #fef2f2;
+}
+
+.xq-banner.tone-win {
+  background: rgba(146, 64, 14, 0.92);
+  border: 2px solid #fde68a;
+  color: #fffbeb;
+}
+
+.xq-banner.tone-draw {
+  background: rgba(30, 64, 175, 0.9);
+  border: 2px solid #bfdbfe;
+  color: #eff6ff;
+}
+
+.xq-banner.tone-warn {
+  background: rgba(120, 53, 15, 0.9);
+  border: 2px solid #fdba74;
+  color: #fff7ed;
+  font-size: 17px;
+  letter-spacing: 1px;
+}
+
+/* 回看历史遮罩条 */
+.xq-preview-bar {
+  position: absolute;
+  bottom: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(24, 24, 27, 0.88);
+  border: 1px solid rgba(251, 191, 36, 0.65);
+  color: #fde68a;
+  font-size: 11px;
+  z-index: 4;
+  white-space: nowrap;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+}
+
+.xq-preview-bar.hidden {
+  display: none;
+}
+
+.xq-preview-back {
+  border: 1px solid rgba(251, 191, 36, 0.7);
+  background: rgba(251, 191, 36, 0.18);
+  color: #fef3c7;
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.xq-preview-back:hover {
+  background: rgba(251, 191, 36, 0.34);
+}
+
+/* 右侧信息与控制面板 */
+.xq-root .side-info-box.xq-side-panel {
+  width: 262px;
+  min-width: 236px;
+  flex: 0 0 262px;
+  max-height: min(560px, calc(100vh - 205px));
+  min-height: 420px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: 8px;
+  background: var(--bg-sidebar, #252526);
+  border: 1px solid var(--border, #3c3c3c);
+  color: var(--text-main, #d4d4d4);
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.xq-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.xq-root .side-info-title {
+  font-family: "Cascadia Code", "JetBrains Mono", Consolas, "Microsoft YaHei", monospace;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--tok-type, #4ec9b0);
+  letter-spacing: 0.2px;
+}
+
+.xq-timer-pill {
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--border, #3c3c3c);
+  color: var(--text-main, #d4d4d4);
+}
+
+.xq-status-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.2);
+  border: 1px solid var(--border-subtle, #2d2d30);
+}
+
+.xq-turn-indicator {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.xq-turn-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.14);
+}
+
+.xq-turn-dot.side-R {
+  background: #e05246;
+}
+
+.xq-turn-dot.side-B {
+  background: #3b82f6;
+}
+
+.xq-turn-dot.side-DRAW {
+  background: #9ca3af;
+}
+
+.xq-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.15);
+  color: var(--text-muted, #858585);
+}
+
+.xq-badge.is-check {
+  background: rgba(220, 38, 38, 0.24);
+  color: #fca5a5;
+  border: 1px solid rgba(248, 113, 113, 0.45);
+}
+
+.xq-badge.is-thinking {
+  background: rgba(56, 189, 248, 0.18);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
+
+.xq-badge.is-win {
+  background: rgba(245, 158, 11, 0.24);
+  color: #fcd34d;
+  border: 1px solid rgba(251, 191, 36, 0.45);
+}
+
+/* 难度选择器 */
+.xq-diff-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.xq-section-label {
+  font-size: 10.5px;
+  color: var(--text-muted, #858585);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.xq-seg {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 3px;
+}
+
+.xq-seg-btn {
+  padding: 4px 2px;
+  border-radius: 4px;
+  border: 1px solid var(--border, #3c3c3c);
+  background: var(--bg-editor, #1e1e1e);
+  color: var(--text-muted, #a0a0a0);
+  font-size: 11px;
+  cursor: pointer;
+  font-family: inherit;
+  transition: all 0.15s ease;
+}
+
+.xq-seg-btn:hover {
+  color: var(--text-main, #e5e5e5);
+  border-color: var(--tok-blue, #569cd6);
+}
+
+.xq-seg-btn.active {
+  background: rgba(14, 99, 156, 0.35);
+  border-color: var(--tok-blue, #569cd6);
+  color: #ffffff;
+  font-weight: 700;
+}
+
+/* 工具按钮栏 */
+.xq-toolbar {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+
+.xq-tool-btn {
+  padding: 5px 4px;
+  border-radius: 4px;
+  border: 1px solid var(--border, #3c3c3c);
+  background: var(--bg-editor, #1e1e1e);
+  color: var(--text-main, #d4d4d4);
+  font-size: 11px;
+  cursor: pointer;
+  font-family: inherit;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.xq-tool-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: var(--tok-blue, #569cd6);
+}
+
+/* 吃子托盘 */
+.xq-captured-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.16);
+  border: 1px solid var(--border-subtle, #2d2d30);
+}
+
+.xq-cap-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 20px;
+}
+
+.xq-cap-label {
+  font-size: 10.5px;
+  color: var(--text-muted, #858585);
+  width: 34px;
+  flex-shrink: 0;
+}
+
+.xq-cap-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+}
+
+.xq-cap-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 700;
+  font-family: "KaiTi", "STKaiti", "Microsoft YaHei", serif;
+}
+
+.xq-cap-chip.side-R {
+  background: rgba(220, 38, 38, 0.18);
+  border: 1px solid rgba(248, 113, 113, 0.5);
+  color: #fca5a5;
+}
+
+.xq-cap-chip.side-B {
+  background: rgba(59, 130, 246, 0.16);
+  border: 1px solid rgba(125, 211, 252, 0.45);
+  color: #bae6fd;
+}
+
+.xq-cap-empty {
+  font-size: 10.5px;
+  color: var(--text-muted, #6f737a);
+}
+
+/* 棋谱列表 */
+.xq-history-wrap {
+  flex: 1 1 auto;
+  min-height: 120px;
+  display: flex;
+  flex-direction: column;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.18);
+  border: 1px solid var(--border-subtle, #2d2d30);
+  overflow: hidden;
+}
+
+.xq-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border-subtle, #2d2d30);
+  font-size: 10.5px;
+  color: var(--text-muted, #858585);
+  flex-shrink: 0;
+}
+
+.xq-history-start-btn {
+  border: none;
+  background: transparent;
+  color: var(--tok-blue, #569cd6);
+  font-size: 10.5px;
+  cursor: pointer;
+  padding: 0 2px;
+}
+
+.xq-history-start-btn:hover {
+  text-decoration: underline;
+}
+
+.xq-history-list {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.xq-history-empty {
+  padding: 18px 8px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--text-muted, #6f737a);
+}
+
+.xq-hist-row {
+  display: grid;
+  grid-template-columns: 28px 1fr 1fr;
+  align-items: center;
+  gap: 3px;
+  font-size: 11.5px;
+}
+
+.xq-hist-no {
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 10.5px;
+  color: var(--text-muted, #6f737a);
+  text-align: right;
+  padding-right: 4px;
+}
+
+.xq-hist-cell {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-main, #d4d4d4);
+  border-radius: 4px;
+  padding: 3px 6px;
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+  font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.xq-hist-cell:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.xq-hist-cell.side-R {
+  color: #f48771;
+}
+
+.xq-hist-cell.side-B {
+  color: #9cdcfe;
+}
+
+.xq-hist-cell.is-check::after {
+  content: "+";
+  margin-left: 2px;
+  color: #ef4444;
+  font-weight: 800;
+}
+
+.xq-hist-cell.active {
+  background: rgba(220, 220, 170, 0.22);
+  border-color: rgba(220, 220, 170, 0.7);
+  font-weight: 700;
+}
+
+.xq-hint-foot {
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--text-muted, #858585);
+}
+
+/* 沙盘面板 */
+.xq-sandbox-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  flex: 1 1 auto;
+}
+
+.xq-root .xq-sandbox-palette {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
+}
+
+.xq-root .xq-pal-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 5px 2px;
+  border-radius: 6px;
+  border: 1px solid var(--border, #3c3c3c);
+  background: var(--bg-editor, #1e1e1e);
+  color: var(--text-main, #d4d4d4);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.xq-pal-disc {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  font-family: "KaiTi", "STKaiti", "Microsoft YaHei", serif;
+  font-size: 13px;
+  font-weight: 800;
+  border: 1.5px solid currentColor;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25);
+}
+
+.xq-pal-btn.side-R .xq-pal-disc {
+  background: #f5e6c8;
+  color: #b91c1c;
+  border-color: #991b1b;
+}
+
+.xq-pal-btn.side-B .xq-pal-disc {
+  background: #f2e2c4;
+  color: #1e293b;
+  border-color: #334155;
+}
+
+.xq-pal-btn.active {
+  border-color: #f59e0b;
+  background: rgba(245, 158, 11, 0.2);
+  box-shadow: 0 0 0 1px #f59e0b;
+}
+
+.xq-root .xq-sb-actions {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 5px;
+}
+
+.xq-root .xq-sb-actions .ide-btn {
+  font-size: 11px;
+  padding: 5px 6px;
+  border-radius: 4px;
+}
+
+.xq-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 5px;
+}
+
+.xq-preset-grid .ide-btn:last-child:nth-child(odd) {
+  grid-column: span 2;
+}
+
+@media (max-width: 720px) {
+  .xq-root {
+    flex-wrap: wrap;
+  }
+  .xq-root .side-info-box.xq-side-panel {
+    flex: 1 1 100%;
+    width: 100%;
+    max-width: 492px;
+    min-height: 0;
+  }
+}
+
+/* ================= 浅色设计工具主题覆盖 (Figma / 即时设计) ================= */
+body[data-theme="design"] .xq-canvas-frame,
+body[data-theme="jsdesign"] .xq-canvas-frame {
+  border-color: #d4c4a8;
+  box-shadow: 0 10px 26px rgba(68, 46, 20, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.65);
+}
+
+body[data-theme="design"] .xq-root .side-info-box.xq-side-panel,
+body[data-theme="jsdesign"] .xq-root .side-info-box.xq-side-panel {
+  background: #ffffff;
+  border-color: #e5e7eb;
+  color: #1f2937;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
+}
+
+body[data-theme="design"] .xq-status-card,
+body[data-theme="jsdesign"] .xq-status-card,
+body[data-theme="design"] .xq-captured-box,
+body[data-theme="jsdesign"] .xq-captured-box,
+body[data-theme="design"] .xq-history-wrap,
+body[data-theme="jsdesign"] .xq-history-wrap {
+  background: #f8fafc;
+  border-color: #e5e7eb;
+}
+
+body[data-theme="design"] .xq-timer-pill,
+body[data-theme="jsdesign"] .xq-timer-pill,
+body[data-theme="design"] .xq-seg-btn,
+body[data-theme="jsdesign"] .xq-seg-btn,
+body[data-theme="design"] .xq-tool-btn,
+body[data-theme="jsdesign"] .xq-tool-btn,
+body[data-theme="design"] .xq-root .xq-pal-btn,
+body[data-theme="jsdesign"] .xq-root .xq-pal-btn {
+  background: #f9fafb;
+  border-color: #d1d5db;
+  color: #374151;
+}
+
+body[data-theme="design"] .xq-seg-btn.active,
+body[data-theme="jsdesign"] .xq-seg-btn.active {
+  background: #0d99ff;
+  border-color: #0d99ff;
+  color: #ffffff;
+}
+
+body[data-theme="design"] .xq-tool-btn:hover,
+body[data-theme="jsdesign"] .xq-tool-btn:hover {
+  background: #eff6ff;
+  border-color: #0d99ff;
+}
+
+body[data-theme="design"] .xq-hist-cell:hover,
+body[data-theme="jsdesign"] .xq-hist-cell:hover {
+  background: #e5e7eb;
+}
+
+body[data-theme="design"] .xq-hist-cell.side-R,
+body[data-theme="jsdesign"] .xq-hist-cell.side-R {
+  color: #b91c1c;
+}
+
+body[data-theme="design"] .xq-hist-cell.side-B,
+body[data-theme="jsdesign"] .xq-hist-cell.side-B {
+  color: #1e40af;
+}
+
+body[data-theme="design"] .xq-hist-cell.active,
+body[data-theme="jsdesign"] .xq-hist-cell.active {
+  background: #fef3c7;
+  border-color: #f59e0b;
+}
+
+body[data-theme="design"] .xq-cap-chip.side-R,
+body[data-theme="jsdesign"] .xq-cap-chip.side-R {
+  background: #fee2e2;
+  border-color: #fca5a5;
+  color: #b91c1c;
+}
+
+body[data-theme="design"] .xq-cap-chip.side-B,
+body[data-theme="jsdesign"] .xq-cap-chip.side-B {
+  background: #dbeafe;
+  border-color: #93c5fd;
+  color: #1e3a8a;
+}
+
+body[data-theme="design"] .xq-badge.is-check,
+body[data-theme="jsdesign"] .xq-badge.is-check {
+  background: #fee2e2;
+  color: #b91c1c;
+  border-color: #f87171;
+}
+
+body[data-theme="design"] .xq-badge.is-thinking,
+body[data-theme="jsdesign"] .xq-badge.is-thinking {
+  background: #e0f2fe;
+  color: #0369a1;
+  border-color: #7dd3fc;
+}
+
+body[data-theme="design"] .xq-badge.is-win,
+body[data-theme="jsdesign"] .xq-badge.is-win {
+  background: #fef3c7;
+  color: #92400e;
+  border-color: #fbbf24;
+}
+
+body[data-theme="design"] .xq-history-head,
+body[data-theme="jsdesign"] .xq-history-head {
+  border-bottom-color: #e5e7eb;
+}
+
+body[data-theme="design"] .xq-root .side-info-title,
+body[data-theme="jsdesign"] .xq-root .side-info-title {
+  color: #0d99ff;
+}

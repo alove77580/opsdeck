@@ -22,6 +22,11 @@ declare interface OpsdeckPluginLanApi {
   sendAction(value: { actionType: string; payload: unknown }): Promise<{ ok: boolean }>;
   endGame(value?: { reason?: string }): Promise<unknown>;
   resyncRound?(value: { roomId: string; roundId: number }): Promise<unknown>;
+  spectateRoom?(value: { peerId?: string; host?: string; port?: number; roomId?: string }): Promise<unknown>;
+  getPeerRoomInfo?(value: { host: string; port?: number }): Promise<unknown>;
+  listMatchRecords?(): Promise<unknown>;
+  resumeMatch?(value: { roomId: string }): Promise<unknown>;
+  deleteMatchRecord?(value: { roomId: string }): Promise<unknown>;
   setBackgroundEnabled(value: { enabled: boolean }): Promise<{ ok: true; enabled: boolean }>;
   dismissFirewallHint(): Promise<{ ok: true }>;
   getInvite(): Promise<unknown>;

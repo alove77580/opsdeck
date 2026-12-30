@@ -38,6 +38,52 @@ export interface RoomMember {
   ready?: boolean
 }
 
+export interface RoomSpectator {
+  peerId: string
+  nickname: string
+  deviceName: string
+  connected: boolean
+  joinedAt?: number
+}
+
+export interface ReconnectWaitState {
+  disconnectedPeerIds: string[]
+  disconnectedNames: string[]
+  expiresAt: number
+}
+
+export interface PeerRoomSummary {
+  roomId: string
+  roomCode: string
+  gameKey: string
+  gameTitle: string
+  phase: 'lobby' | 'playing'
+  playerCount: number
+  maxPlayers: number
+  spectatorCount: number
+  allowSpectate: boolean
+}
+
+export interface MatchRecordSummary {
+  roomId: string
+  roomCode: string
+  gameKey: string
+  gameTitle: string
+  myRole: 'host' | 'guest' | 'spectator'
+  mySeat: number
+  hostPeerId: string
+  roundId: number
+  phase: 'playing' | 'waiting_reconnect' | 'completed' | 'aborted' | string
+  statusReason?: string
+  startedAt: number
+  updatedAt: number
+  endedAt?: number
+  reconnectExpiresAt: number
+  recoverable: boolean
+  actionCount: number
+  playerNames: string[]
+}
+
 export interface OutgoingInvite {
   inviteId: string
   peerId: string
@@ -69,11 +115,14 @@ export interface RoomSnapshot {
   hostPeerId: string
   hostIp: string
   hostPort: number
-  myRole: 'host' | 'guest'
+  myRole: 'host' | 'guest' | 'spectator'
   mySeat: number
   phase: 'lobby' | 'playing'
   roundId?: number
   bossControl?: BossControlState | null
+  spectators?: RoomSpectator[]
+  pausedForReconnect?: ReconnectWaitState | null
+  allowSpectate?: boolean
   fillWithAi: boolean
   members: RoomMember[]
   invites: OutgoingInvite[]
@@ -124,6 +173,7 @@ export interface LanStateSnapshot {
   firewallHint: boolean
   muted: boolean
   backgroundEnabled: boolean
+  recoverableMatches?: MatchRecordSummary[]
 }
 
 export interface ReplyInviteResult {
@@ -519,6 +569,89 @@ export class OnlineLanClient {
       ok: boolean
       mode?: 'host_emit' | 'guest_reconnect' | 'aborted'
       reason?: string
+    }
+  }
+
+  get supportsSpectateAndRecords(): boolean {
+    const lan = window.opsdeckPlugin?.lan
+    return Boolean(
+      lan &&
+        typeof lan.spectateRoom === 'function' &&
+        typeof lan.listMatchRecords === 'function' &&
+        typeof lan.resumeMatch === 'function'
+    )
+  }
+
+  async getPeerRoomInfo(host: string, port?: number): Promise<{ ok: boolean; room?: PeerRoomSummary | null; error?: string }> {
+    const lan = this.requireLan()
+    if (typeof lan.getPeerRoomInfo !== 'function') {
+      return { ok: false, error: 'unsupported' }
+    }
+    try {
+      const res = (await lan.getPeerRoomInfo(typeof port === 'number' ? { host, port } : { host })) as {
+        room?: PeerRoomSummary | null
+      }
+      return { ok: true, room: res?.room ?? null }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  }
+
+  async spectateRoom(params: {
+    peerId?: string
+    host?: string
+    port?: number
+    roomId?: string
+  }): Promise<{ ok: boolean; room?: RoomSnapshot; error?: string }> {
+    const lan = this.requireLan()
+    if (typeof lan.spectateRoom !== 'function') {
+      return { ok: false, error: '需升级桌面端以支持局域网观战' }
+    }
+    try {
+      const res = (await lan.spectateRoom(params)) as { room?: RoomSnapshot }
+      if (!res?.room) return { ok: false, error: '未收到房间快照' }
+      return { ok: true, room: res.room }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  }
+
+  async listMatchRecords(): Promise<{ ok: boolean; records: MatchRecordSummary[]; error?: string }> {
+    const lan = this.requireLan()
+    if (typeof lan.listMatchRecords !== 'function') {
+      return { ok: false, records: [], error: 'unsupported' }
+    }
+    try {
+      const res = (await lan.listMatchRecords()) as { records?: MatchRecordSummary[] }
+      return { ok: true, records: Array.isArray(res?.records) ? res.records : [] }
+    } catch (err) {
+      return { ok: false, records: [], error: err instanceof Error ? err.message : String(err) }
+    }
+  }
+
+  async resumeMatch(roomId: string): Promise<{ ok: boolean; room?: RoomSnapshot; mode?: string; error?: string }> {
+    const lan = this.requireLan()
+    if (typeof lan.resumeMatch !== 'function') {
+      return { ok: false, error: '需升级桌面端以支持闪退重连恢复' }
+    }
+    try {
+      const res = (await lan.resumeMatch({ roomId })) as { room?: RoomSnapshot; mode?: string }
+      return { ok: true, room: res?.room, mode: res?.mode }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  }
+
+  async deleteMatchRecord(roomId: string): Promise<{ ok: boolean; records: MatchRecordSummary[]; error?: string }> {
+    const lan = this.requireLan()
+    if (typeof lan.deleteMatchRecord !== 'function') {
+      return { ok: false, records: [], error: 'unsupported' }
+    }
+    try {
+      const res = (await lan.deleteMatchRecord({ roomId })) as { records?: MatchRecordSummary[] }
+      return { ok: true, records: Array.isArray(res?.records) ? res.records : [] }
+    } catch (err) {
+      return { ok: false, records: [], error: err instanceof Error ? err.message : String(err) }
     }
   }
 

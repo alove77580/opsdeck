@@ -41,16 +41,20 @@ const MAX_WS_MESSAGE_BYTES: usize = 256 * 1024;
 const PEER_STALE_MS: u64 = 10_000;
 const ANNOUNCE_INTERVAL_SECS: u64 = 3;
 const INVITE_TIMEOUT_MS: u64 = 30_000;
-const DISCONNECT_GRACE_SECS: u64 = 25;
+const DISCONNECT_GRACE_SECS: u64 = 20 * 60;
+const MATCH_RECONNECT_TTL_MS: u64 = DISCONNECT_GRACE_SECS * 1000;
 const HIGH_FREQ_MIN_INTERVAL: Duration = Duration::from_millis(25);
 const WS_OUTBOX_CAPACITY: usize = 128;
 const HTTP_RATE_LIMIT_MAX_PER_SEC: u32 = 30;
 const HTTP_RATE_LIMIT_WINDOW: Duration = Duration::from_secs(1);
 const RECONNECT_BACKOFF_MS: &[u64] = &[500, 1000, 2000, 3000];
-const MAX_ACTION_LOG_LEN: usize = 1024;
-const MAX_ACTION_LOG_BYTES: usize = 1024 * 1024;
+const MAX_ACTION_LOG_LEN: usize = 20_000;
+const MAX_ACTION_LOG_BYTES: usize = 4 * 1024 * 1024;
+const MAX_SAVED_MATCHES: usize = 30;
+const DISK_FLUSH_THROTTLE_MS: u64 = 300;
 
 const PROFILE_FILE_NAME: &str = "lan-arcade-profile.json";
+const MATCHES_DIR_NAME: &str = "lan-arcade-matches";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -116,6 +120,27 @@ pub struct OutgoingInvite {
     pub expires_at: u64,
 }
 
+/// 观战成员信息（严格只读，不占对局座位）。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomSpectator {
+    pub peer_id: String,
+    pub nickname: String,
+    pub device_name: String,
+    pub connected: bool,
+    #[serde(default)]
+    pub joined_at: u64,
+}
+
+/// 玩家或房主闪退/断线后 20 分钟重连等待状态。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReconnectWaitState {
+    pub disconnected_peer_ids: Vec<String>,
+    pub disconnected_names: Vec<String>,
+    pub expires_at: u64,
+}
+
 /// 房主权威全员伪装控制状态；由房主 Rust 进程按局维护单调递增序号，避免 WebView 重载丢失或乱序回退。
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -146,6 +171,12 @@ pub struct RoomSnapshot {
     pub fill_with_ai: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boss_control: Option<BossControlState>,
+    #[serde(default)]
+    pub spectators: Vec<RoomSpectator>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_for_reconnect: Option<ReconnectWaitState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_spectate: Option<bool>,
     pub members: Vec<RoomMember>,
     pub invites: Vec<OutgoingInvite>,
 }
@@ -266,6 +297,26 @@ struct InviteCancelPayload {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct SpectateRequestPayload {
+    peer_id: String,
+    #[serde(default)]
+    nickname: String,
+    #[serde(default)]
+    device_name: String,
+    #[serde(default)]
+    room_id: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SpectateLeavePayload {
+    room_id: String,
+    peer_id: String,
+    token: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RoomWsQuery {
     room_id: String,
     token: String,
@@ -278,28 +329,108 @@ struct RoomWsQuery {
     round_id: u64,
     #[serde(default)]
     last_seq: u64,
+    #[serde(default)]
+    role: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct MemberAuth {
     token: String,
     bound_ip: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct LoggedGameAction {
     round_id: u64,
     seq: u64,
     msg_json: String,
+    #[serde(default)]
     byte_len: usize,
+}
+
+/// 磁盘持久化对局记录（用于闪退后 20 分钟重连恢复与历史战局记录查看）。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedMatchRecord {
+    room_id: String,
+    room_code: String,
+    room_token: String,
+    game_key: String,
+    game_title: String,
+    max_players: u8,
+    fill_with_ai: bool,
+    host_peer_id: String,
+    host_ip: String,
+    host_port: u16,
+    my_role: String,
+    my_seat: u8,
+    round_id: u64,
+    phase: String, // "playing" | "waiting_reconnect" | "completed" | "aborted"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    status_reason: Option<String>,
+    started_at: u64,
+    updated_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ended_at: Option<u64>,
+    reconnect_expires_at: u64,
+    members: Vec<RoomMember>,
+    #[serde(default)]
+    member_auth_backup: HashMap<String, MemberAuth>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    boss_control: Option<BossControlState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    init_data: Option<Value>,
+    #[serde(default)]
+    action_log: Vec<LoggedGameAction>,
+    #[serde(default)]
+    action_log_truncated: bool,
+    #[serde(default)]
+    next_action_seq: u64,
+    #[serde(default)]
+    last_received_seq: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MatchRecordSummary {
+    pub room_id: String,
+    pub room_code: String,
+    pub game_key: String,
+    pub game_title: String,
+    pub my_role: String,
+    pub my_seat: u8,
+    pub host_peer_id: String,
+    pub round_id: u64,
+    pub phase: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status_reason: Option<String>,
+    pub started_at: u64,
+    pub updated_at: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<u64>,
+    pub reconnect_expires_at: u64,
+    pub recoverable: bool,
+    pub action_count: usize,
+    pub player_names: Vec<String>,
 }
 
 struct RoomState {
     snapshot: RoomSnapshot,
-    // 房主维护每位在线成员的 WS 下行通道、即时断线信号与连接代际，用于拥堵强断与 25s 断线宽限精准判定。
+    // 房主维护每位在线成员的 WS 下行通道、即时断线信号与连接代际，用于拥堵强断与 20 分钟断线宽限精准判定。
     member_senders: HashMap<String, mpsc::Sender<String>>,
     member_disconnect: HashMap<String, oneshot::Sender<()>>,
     member_conn_gen: HashMap<String, u64>,
     // 房主为每位已获准入座的真人访客颁发独立 WS 凭证并绑定来源 IP，严禁远端冒用房主或其他成员。
     member_auth: HashMap<String, MemberAuth>,
+    // 观战者独立只读通道与来源 IP 绑定凭证，严禁观战者发言操控对局。
+    spectator_senders: HashMap<String, mpsc::Sender<String>>,
+    spectator_disconnect: HashMap<String, oneshot::Sender<()>>,
+    spectator_conn_gen: HashMap<String, u64>,
+    spectator_auth: HashMap<String, MemberAuth>,
+    // 记录每个离线真人玩家的 20 分钟重连截止时间戳（毫秒）。
+    member_disconnect_deadlines: HashMap<String, u64>,
     // 记录待决邀请对应的目标 IP 与端口，方便取消或解散房间时通知对方关窗。
     invite_targets: HashMap<String, (String, u16)>,
     // 当前局号、初始化数据与有界动作重放日志，用于断线跨局恢复或不可恢复时安全中止。
@@ -312,7 +443,9 @@ struct RoomState {
     action_log_bytes: usize,
     action_log_truncated: bool,
     force_full_resync: bool,
-    // 访客端 WS 客户端上行发送通道与后台任务句柄。
+    match_started_at: u64,
+    last_disk_flush_ms: u64,
+    // 访客端 / 观战端 WS 客户端上行发送通道与后台任务句柄。
     guest_tx: Option<mpsc::Sender<String>>,
     guest_task: Option<JoinHandle<()>>,
     next_conn_gen: u64,
@@ -327,6 +460,11 @@ impl RoomState {
             member_disconnect: HashMap::new(),
             member_conn_gen: HashMap::new(),
             member_auth: HashMap::new(),
+            spectator_senders: HashMap::new(),
+            spectator_disconnect: HashMap::new(),
+            spectator_conn_gen: HashMap::new(),
+            spectator_auth: HashMap::new(),
+            member_disconnect_deadlines: HashMap::new(),
             invite_targets: HashMap::new(),
             round_id,
             active_init_data: None,
@@ -337,6 +475,8 @@ impl RoomState {
             action_log_bytes: 0,
             action_log_truncated: false,
             force_full_resync: false,
+            match_started_at: 0,
+            last_disk_flush_ms: 0,
             guest_tx: None,
             guest_task: None,
             next_conn_gen: 1,
@@ -351,6 +491,11 @@ impl RoomState {
             member_disconnect: HashMap::new(),
             member_conn_gen: HashMap::new(),
             member_auth: HashMap::new(),
+            spectator_senders: HashMap::new(),
+            spectator_disconnect: HashMap::new(),
+            spectator_conn_gen: HashMap::new(),
+            spectator_auth: HashMap::new(),
+            member_disconnect_deadlines: HashMap::new(),
             invite_targets: HashMap::new(),
             round_id,
             active_init_data: None,
@@ -361,9 +506,106 @@ impl RoomState {
             action_log_bytes: 0,
             action_log_truncated: false,
             force_full_resync: false,
+            match_started_at: 0,
+            last_disk_flush_ms: 0,
             guest_tx: None,
             guest_task: None,
             next_conn_gen: 1,
+        }
+    }
+
+    fn new_spectator(snapshot: RoomSnapshot) -> Self {
+        Self::new_guest(snapshot)
+    }
+
+    fn recompute_reconnect_wait(&mut self) {
+        if self.snapshot.phase != "playing" || self.snapshot.game_key == "lounge" {
+            self.snapshot.paused_for_reconnect = None;
+            return;
+        }
+        let mut ids = Vec::new();
+        let mut names = Vec::new();
+        let mut earliest: u64 = 0;
+        for m in &self.snapshot.members {
+            if m.is_ai.unwrap_or(false) || m.connected {
+                continue;
+            }
+            ids.push(m.peer_id.clone());
+            names.push(m.nickname.clone());
+            if let Some(&dl) = self.member_disconnect_deadlines.get(&m.peer_id) {
+                if earliest == 0 || dl < earliest {
+                    earliest = dl;
+                }
+            }
+        }
+        if ids.is_empty() {
+            self.snapshot.paused_for_reconnect = None;
+        } else {
+            let expires_at = if earliest > 0 {
+                earliest
+            } else {
+                now_ms().saturating_add(MATCH_RECONNECT_TTL_MS)
+            };
+            self.snapshot.paused_for_reconnect = Some(ReconnectWaitState {
+                disconnected_peer_ids: ids,
+                disconnected_names: names,
+                expires_at,
+            });
+        }
+    }
+
+    fn to_persisted_record(
+        &self,
+        phase_override: Option<&str>,
+        status_reason: Option<String>,
+        expires_at: u64,
+        ended_at: Option<u64>,
+        now: u64,
+    ) -> PersistedMatchRecord {
+        let phase = phase_override.unwrap_or_else(|| {
+            if self.snapshot.paused_for_reconnect.is_some() {
+                "waiting_reconnect"
+            } else {
+                &self.snapshot.phase
+            }
+        });
+        let started_at = if self.match_started_at > 0 {
+            self.match_started_at
+        } else {
+            self.active_start_ts.unwrap_or(now)
+        };
+        PersistedMatchRecord {
+            room_id: self.snapshot.room_id.clone(),
+            room_code: self.snapshot.room_code.clone(),
+            room_token: self.snapshot.room_token.clone(),
+            game_key: self.snapshot.game_key.clone(),
+            game_title: self.snapshot.game_title.clone(),
+            max_players: self.snapshot.max_players,
+            fill_with_ai: self.snapshot.fill_with_ai,
+            host_peer_id: self.snapshot.host_peer_id.clone(),
+            host_ip: self.snapshot.host_ip.clone(),
+            host_port: self.snapshot.host_port,
+            my_role: self.snapshot.my_role.clone(),
+            my_seat: self.snapshot.my_seat,
+            round_id: self.round_id,
+            phase: phase.to_owned(),
+            status_reason,
+            started_at,
+            updated_at: now,
+            ended_at,
+            reconnect_expires_at: expires_at,
+            members: self.snapshot.members.clone(),
+            member_auth_backup: if self.snapshot.my_role == "host" {
+                self.member_auth.clone()
+            } else {
+                HashMap::new()
+            },
+            boss_control: self.snapshot.boss_control.clone(),
+            init_data: self.active_init_data.clone(),
+            action_log: self.action_log.iter().cloned().collect(),
+            action_log_truncated: self.action_log_truncated,
+            next_action_seq: self.next_action_seq,
+            last_received_seq: self.last_received_seq,
         }
     }
 
@@ -552,6 +794,12 @@ impl RoomState {
             }
             let _ = tx.try_send(msg.to_owned());
         }
+        for (pid, tx) in &self.spectator_senders {
+            if exclude_peer == Some(pid.as_str()) {
+                continue;
+            }
+            let _ = tx.try_send(msg.to_owned());
+        }
     }
 
     // 带拥堵反馈的广播：返回队列已满的成员 ID，供关键控制消息做异步可靠补发（作者：Lethe，2026-12-30）。
@@ -565,6 +813,12 @@ impl RoomState {
                 congested.push(pid.clone());
             }
         }
+        for (pid, tx) in &self.spectator_senders {
+            if exclude_peer == Some(pid.as_str()) {
+                continue;
+            }
+            let _ = tx.try_send(msg.to_owned());
+        }
         congested
     }
 
@@ -574,6 +828,14 @@ impl RoomState {
                 continue;
             }
             let viewer = viewer_room_snapshot(&self.snapshot, pid);
+            let msg = json!({ "type": "room_state", "room": viewer }).to_string();
+            let _ = tx.try_send(msg);
+        }
+        for (pid, tx) in &self.spectator_senders {
+            if exclude_peer == Some(pid.as_str()) {
+                continue;
+            }
+            let viewer = spectator_room_snapshot(&self.snapshot);
             let msg = json!({ "type": "room_state", "room": viewer }).to_string();
             let _ = tx.try_send(msg);
         }
@@ -595,6 +857,22 @@ impl RoomState {
             .to_string();
             let _ = tx.try_send(msg);
         }
+        for tx in self.spectator_senders.values() {
+            let viewer = spectator_room_snapshot(&self.snapshot);
+            let msg = json!({
+                "type": "game_start",
+                "roomId": viewer.room_id,
+                "roundId": self.round_id,
+                "spectator": true,
+                "gameKey": viewer.game_key,
+                "fillWithAi": viewer.fill_with_ai,
+                "initData": init_data,
+                "room": viewer,
+                "ts": ts,
+            })
+            .to_string();
+            let _ = tx.try_send(msg);
+        }
     }
 
     fn broadcast_game_end(&self, reason: &str, ts: u64) {
@@ -602,10 +880,25 @@ impl RoomState {
             let msg = self.build_game_end_for_peer(pid, reason, ts);
             let _ = tx.try_send(msg);
         }
+        for tx in self.spectator_senders.values() {
+            let viewer = spectator_room_snapshot(&self.snapshot);
+            let msg = json!({
+                "type": "game_end",
+                "roomId": viewer.room_id,
+                "roundId": self.round_id,
+                "reason": reason,
+                "room": viewer,
+                "ts": ts,
+            })
+            .to_string();
+            let _ = tx.try_send(msg);
+        }
     }
 
     fn send_to_peer(&self, peer_id: &str, msg: &str) {
         if let Some(tx) = self.member_senders.get(peer_id) {
+            let _ = tx.try_send(msg.to_owned());
+        } else if let Some(tx) = self.spectator_senders.get(peer_id) {
             let _ = tx.try_send(msg.to_owned());
         }
     }
@@ -718,6 +1011,7 @@ struct EngineState {
 struct Inner {
     app: Option<tauri::AppHandle>,
     profile_path: PathBuf,
+    matches_dir: PathBuf,
     http_client: reqwest::Client,
     events: broadcast::Sender<Value>,
     state: Mutex<EngineState>,
@@ -759,6 +1053,11 @@ impl LanArcade {
         profile_path: PathBuf,
         profile: PersistedProfile,
     ) -> LanArcade {
+        let matches_dir = profile_path
+            .parent()
+            .map(|p| p.join(MATCHES_DIR_NAME))
+            .unwrap_or_else(|| PathBuf::from(MATCHES_DIR_NAME));
+        let _ = fs::create_dir_all(&matches_dir);
         let (events, _) = broadcast::channel(256);
         let http_client = reqwest::Client::builder()
             .no_proxy()
@@ -789,6 +1088,7 @@ impl LanArcade {
         LanArcade(Arc::new(Inner {
             app,
             profile_path,
+            matches_dir,
             http_client,
             events,
             state: Mutex::new(state),
@@ -925,10 +1225,21 @@ impl LanArcade {
         }))
     }
 
-    /// 返回与 `lan.getState` 完全一致的状态快照。
+    /// 返回与 `lan.getState` 完全一致的状态快照（附带仍在 20 分钟重连期内的对局列表）。
     pub async fn snapshot(&self) -> Value {
-        let st = self.0.state.lock().await;
-        build_snapshot(&st)
+        let mut out = {
+            let st = self.0.state.lock().await;
+            build_snapshot(&st)
+        };
+        let recoverable: Vec<MatchRecordSummary> =
+            list_match_summaries(&self.0.matches_dir, now_ms())
+                .into_iter()
+                .filter(|r| r.recoverable)
+                .collect();
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("recoverableMatches".to_owned(), json!(recoverable));
+        }
+        out
     }
 
     /// 插件窗口销毁联动：避免关闭主窗后状态卡在 in_game，或在房主对局中关闭主窗时及时解散房间。
@@ -939,27 +1250,62 @@ impl LanArcade {
         tauri::async_runtime::spawn(async move {
             match window_id.as_str() {
                 "main" => {
-                    let (matches_plugin, need_leave, need_reset_idle) = {
-                        let st = engine.0.state.lock().await;
+                    let (matches_plugin, need_leave, need_reset_idle, persist_disconnect) = {
+                        let mut st = engine.0.state.lock().await;
                         let matches = st.plugin_id.is_empty() || st.plugin_id == plugin_id;
+                        let my_id = st.profile.peer_id.clone();
                         if !matches {
-                            (false, false, false)
-                        } else if let Some(room) = &st.room {
-                            let host_playing = room.snapshot.my_role == "host"
-                                && room.snapshot.phase == "playing";
-                            let guest_playing = room.snapshot.my_role == "guest"
-                                && room.snapshot.phase == "playing";
-                            let non_lobby_in_game =
-                                st.status == "in_game" && room.snapshot.phase != "lobby";
-                            (true, host_playing || guest_playing, non_lobby_in_game)
+                            (false, false, false, None)
+                        } else if let Some(room) = &mut st.room {
+                            let is_spectator = room.snapshot.my_role == "spectator";
+                            let is_playing = room.snapshot.phase == "playing"
+                                && room.snapshot.game_key != "lounge";
+                            if is_spectator {
+                                (true, true, st.status == "in_game", None)
+                            } else if is_playing {
+                                // 主窗口崩溃/关闭但对局尚未结束：保留房间与席位 20 分钟并立即落盘快照，绝不强行解散对局。
+                                let now = now_ms();
+                                let expires_at = now.saturating_add(MATCH_RECONNECT_TTL_MS);
+                                if room.snapshot.my_role == "host" {
+                                    if let Some(m) = room
+                                        .snapshot
+                                        .members
+                                        .iter_mut()
+                                        .find(|m| m.peer_id == my_id)
+                                    {
+                                        m.connected = false;
+                                    }
+                                    room.member_disconnect_deadlines.insert(my_id, expires_at);
+                                    room.recompute_reconnect_wait();
+                                    room.broadcast_room_state(None);
+                                }
+                                let rec = room.to_persisted_record(
+                                    Some("waiting_reconnect"),
+                                    Some("window_closed".to_owned()),
+                                    expires_at,
+                                    None,
+                                    now,
+                                );
+                                room.last_disk_flush_ms = now;
+                                let snap = room.snapshot.clone();
+                                (true, false, false, Some((rec, snap)))
+                            } else {
+                                (true, false, st.status == "in_game", None)
+                            }
                         } else {
-                            (true, false, st.status == "in_game")
+                            (true, false, st.status == "in_game", None)
                         }
                     };
                     if !matches_plugin {
                         return;
                     }
-                    if need_leave {
+                    if let Some((rec, snap)) = persist_disconnect {
+                        save_match_record_file(&engine.0.matches_dir, &rec);
+                        engine.emit("room_state", json!({ "room": snap }));
+                        let full = engine.snapshot().await;
+                        engine.emit("state", full);
+                        engine.notify_tray_changed();
+                    } else if need_leave {
                         let _ = engine.leave_room_internal().await;
                     } else if need_reset_idle {
                         let packet = {
@@ -1053,6 +1399,11 @@ impl LanArcade {
             "lan.sendAction" => self.cmd_send_action(value).await,
             "lan.endGame" => self.cmd_end_game(value).await,
             "lan.resyncRound" => self.cmd_resync_round(value).await,
+            "lan.spectateRoom" => self.cmd_spectate_room(value).await,
+            "lan.getPeerRoomInfo" => self.cmd_get_peer_room_info(value).await,
+            "lan.listMatchRecords" => self.cmd_list_match_records().await,
+            "lan.resumeMatch" => self.cmd_resume_match(value).await,
+            "lan.deleteMatchRecord" => self.cmd_delete_match_record(value).await,
             "lan.setBackgroundEnabled" => self.cmd_set_background_enabled(value).await,
             "lan.dismissFirewallHint" => self.cmd_dismiss_firewall_hint().await,
             _ => Err(format!("不支持的局域网方法：{method}")),
@@ -1237,6 +1588,8 @@ impl LanArcade {
             .route("/lan/invite", post(http_lan_invite))
             .route("/lan/invite-reply", post(http_lan_invite_reply))
             .route("/lan/invite-cancel", post(http_lan_invite_cancel))
+            .route("/lan/spectate", post(http_lan_spectate))
+            .route("/lan/spectate-leave", post(http_lan_spectate_leave))
             .route("/lan/room-ws", get(http_lan_room_ws))
             .layer(DefaultBodyLimit::max(MAX_HTTP_BODY_BYTES))
             .with_state(self.clone())
@@ -1574,6 +1927,9 @@ impl LanArcade {
                 round_id: 0,
                 fill_with_ai: false,
                 boss_control: None,
+                spectators: Vec::new(),
+                paused_for_reconnect: None,
+                allow_spectate: Some(game_key != "lounge"),
                 members: vec![host_member],
                 invites: Vec::new(),
             };
@@ -1589,9 +1945,12 @@ impl LanArcade {
     }
 
     async fn leave_room_internal(&self) -> Result<Value, String> {
-        let (cancel_targets, packet) = {
+        let (cancel_targets, spectate_leave, aborted_rec, packet) = {
             let mut st = self.0.state.lock().await;
             let mut targets = Vec::new();
+            let mut spectate_leave: Option<(String, u16, String, String, String)> = None;
+            let mut aborted_rec: Option<PersistedMatchRecord> = None;
+            let my_id = st.profile.peer_id.clone();
             if let Some(mut room) = st.room.take() {
                 if room.snapshot.my_role == "host" {
                     let close_msg = json!({
@@ -1601,6 +1960,16 @@ impl LanArcade {
                     })
                     .to_string();
                     room.broadcast_raw(&close_msg, None);
+                    if room.snapshot.phase == "playing" && room.snapshot.game_key != "lounge" {
+                        let now = now_ms();
+                        aborted_rec = Some(room.to_persisted_record(
+                            Some("aborted"),
+                            Some("host_left".to_owned()),
+                            0,
+                            Some(now),
+                            now,
+                        ));
+                    }
                     for inv in &room.snapshot.invites {
                         if matches!(inv.status.as_str(), "sending" | "pending") {
                             if let Some((ip, port)) = room.invite_targets.get(&inv.invite_id) {
@@ -1613,7 +1982,26 @@ impl LanArcade {
                             }
                         }
                     }
+                } else if room.snapshot.my_role == "spectator" {
+                    spectate_leave = Some((
+                        room.snapshot.host_ip.clone(),
+                        room.snapshot.host_port,
+                        room.snapshot.room_id.clone(),
+                        my_id,
+                        room.snapshot.room_token.clone(),
+                    ));
+                    room.abort_guest();
                 } else {
+                    if room.snapshot.phase == "playing" && room.snapshot.game_key != "lounge" {
+                        let now = now_ms();
+                        aborted_rec = Some(room.to_persisted_record(
+                            Some("aborted"),
+                            Some("guest_left".to_owned()),
+                            0,
+                            Some(now),
+                            now,
+                        ));
+                    }
                     room.abort_guest();
                 }
             }
@@ -1622,8 +2010,27 @@ impl LanArcade {
                 st.game_key.clear();
             }
             st.rate_limiter.clear();
-            (targets, build_self_packet(&st, "announce"))
+            (targets, spectate_leave, aborted_rec, build_self_packet(&st, "announce"))
         };
+
+        if let Some(rec) = aborted_rec {
+            save_match_record_file(&self.0.matches_dir, &rec);
+        }
+        if let Some((ip, port, room_id, peer_id, token)) = spectate_leave {
+            let client = self.0.http_client.clone();
+            tokio::spawn(async move {
+                let url = format_http_url(&ip, port, "/lan/spectate-leave");
+                let _ = client
+                    .post(url)
+                    .json(&json!({
+                        "roomId": room_id,
+                        "peerId": peer_id,
+                        "token": token
+                    }))
+                    .send()
+                    .await;
+            });
+        }
 
         for (ip, port, invite_id, room_id) in cancel_targets {
             let client = self.0.http_client.clone();
@@ -2103,6 +2510,9 @@ impl LanArcade {
                 round_id: 0,
                 fill_with_ai: false,
                 boss_control: None,
+                spectators: Vec::new(),
+                paused_for_reconnect: None,
+                allow_spectate: None,
                 members,
                 invites: Vec::new(),
             };
@@ -2132,8 +2542,8 @@ impl LanArcade {
     #[allow(clippy::too_many_arguments)]
     async fn start_guest_ws_client(
         &self,
-        host_ip: String,
-        host_port: u16,
+        _host_ip: String,
+        _host_port: u16,
         room_id: String,
         room_token: String,
         peer_id: String,
@@ -2151,30 +2561,55 @@ impl LanArcade {
 
             loop {
                 // 每次连接/重连前确认仍处于该房间，并携带当前局号与已收序号以支持跨局/漏步恢复。
+                // 若房主崩溃重启后更换了临时端口，自动从已发现节点刷新 host_ip/host_port。
                 let resume_opt = {
-                    let st = engine.0.state.lock().await;
+                    let mut st = engine.0.state.lock().await;
+                    let peer_host_opt = st.room.as_ref().and_then(|r| {
+                        let hp_id = r.snapshot.host_peer_id.clone();
+                        st.peers.get(&hp_id).map(|p| (p.ip.clone(), p.signal_port))
+                    });
                     st.room
-                        .as_ref()
+                        .as_mut()
                         .filter(|r| r.snapshot.room_id == expected_room_id)
                         .map(|r| {
-                            let req_round = if r.force_full_resync {
+                            if let Some((new_ip, new_port)) = peer_host_opt {
+                                if !new_ip.is_empty() && new_port > 0 {
+                                    r.snapshot.host_ip = new_ip;
+                                    r.snapshot.host_port = new_port;
+                                }
+                            }
+                            let is_spec = r.snapshot.my_role == "spectator";
+                            let req_round = if r.force_full_resync || is_spec {
                                 0
                             } else {
                                 r.snapshot.round_id
                             };
-                            let req_seq = if r.force_full_resync {
+                            let req_seq = if r.force_full_resync || is_spec {
                                 0
                             } else {
                                 r.last_received_seq
                             };
-                            (r.snapshot.my_seat, req_round, req_seq)
+                            (
+                                r.snapshot.my_seat,
+                                req_round,
+                                req_seq,
+                                r.snapshot.host_ip.clone(),
+                                r.snapshot.host_port,
+                                is_spec,
+                            )
                         })
                 };
-                let Some((my_seat, round_id, last_seq)) = resume_opt else {
+                let Some((my_seat, round_id, last_seq, active_host_ip, active_host_port, is_spec)) =
+                    resume_opt
+                else {
                     break;
                 };
 
-                let mut ws_url = match url::Url::parse(&format_ws_url(&host_ip, host_port, "/lan/room-ws")) {
+                let mut ws_url = match url::Url::parse(&format_ws_url(
+                    &active_host_ip,
+                    active_host_port,
+                    "/lan/room-ws",
+                )) {
                     Ok(u) => u,
                     Err(_) => break,
                 };
@@ -2187,6 +2622,9 @@ impl LanArcade {
                     .append_pair("device", &device_name)
                     .append_pair("roundId", &round_id.to_string())
                     .append_pair("lastSeq", &last_seq.to_string());
+                if is_spec {
+                    ws_url.query_pairs_mut().append_pair("role", "spectator");
+                }
                 let url_str = ws_url.to_string();
 
                 let connect_timeout = match grace_deadline {
@@ -2333,7 +2771,7 @@ impl LanArcade {
                     break;
                 };
 
-                // 非预期断线：推 peer_left(grace: true)，进入 25s 退避重连窗口。
+                // 非预期断线：推 peer_left(grace: true)，进入 20 分钟退避重连窗口。
                 grace_deadline = Some(Instant::now() + Duration::from_secs(DISCONNECT_GRACE_SECS));
                 attempt = 1;
                 engine.emit(
@@ -2343,6 +2781,7 @@ impl LanArcade {
                         "peerId": self_peer_id,
                         "seat": seat,
                         "grace": true,
+                        "expiresAt": now_ms().saturating_add(MATCH_RECONNECT_TTL_MS),
                     }),
                 );
                 tokio::time::sleep(Duration::from_millis(RECONNECT_BACKOFF_MS[0])).await;
@@ -2507,24 +2946,46 @@ impl LanArcade {
                             room.round_id = next_round_id;
                             room.force_full_resync = false;
                             room.active_init_data = Some(init_data.clone());
-                            room.active_start_ts = ts.as_u64();
+                            let start_ts_u64 = ts.as_u64().unwrap_or_else(now_ms);
+                            room.active_start_ts = Some(start_ts_u64);
+                            if room.match_started_at == 0 {
+                                room.match_started_at = start_ts_u64;
+                            }
                             room.snapshot = viewer.clone();
-                            Some(viewer)
+                            let persist_rec = if viewer.my_role != "spectator"
+                                && viewer.game_key != "lounge"
+                            {
+                                let now = now_ms();
+                                room.last_disk_flush_ms = now;
+                                Some(room.to_persisted_record(
+                                    Some("playing"),
+                                    None,
+                                    now.saturating_add(MATCH_RECONNECT_TTL_MS),
+                                    None,
+                                    now,
+                                ))
+                            } else {
+                                None
+                            };
+                            Some((viewer, persist_rec))
                         } else {
                             None
                         }
                     } else {
                         None
                     };
-                    if let Some(viewer) = next_room {
+                    if let Some((viewer, persist_rec)) = next_room {
                         st.status = "in_game".to_owned();
                         st.game_key = viewer.game_key.clone();
-                        Some((viewer, build_self_packet(&st, "announce")))
+                        Some((viewer, persist_rec, build_self_packet(&st, "announce")))
                     } else {
                         None
                     }
                 };
-                if let Some((viewer_room, packet)) = updated {
+                if let Some((viewer_room, persist_rec, packet)) = updated {
+                    if let Some(rec) = persist_rec {
+                        save_match_record_file(&self.0.matches_dir, &rec);
+                    }
                     self.send_udp_packet(&packet).await;
                     self.emit(
                         "game_start",
@@ -2532,6 +2993,7 @@ impl LanArcade {
                             "roomId": viewer_room.room_id,
                             "roundId": viewer_room.round_id,
                             "recovered": recovered,
+                            "spectator": viewer_room.my_role == "spectator",
                             "gameKey": viewer_room.game_key,
                             "fillWithAi": viewer_room.fill_with_ai,
                             "initData": init_data,
@@ -2544,7 +3006,7 @@ impl LanArcade {
                 }
             }
             "game_action" => {
-                let should_emit = {
+                let (should_emit, guest_persist_rec) = {
                     let mut st = self.0.state.lock().await;
                     if let Some(room) = &mut st.room {
                         if room.snapshot.room_id == expected_room_id {
@@ -2557,7 +3019,7 @@ impl LanArcade {
                                 .unwrap_or(false);
                             // 访客仅采信来自房主本人的全员伪装指令，并同步更新本地快照基线以应对重载。
                             if is_boss_stealth && !from_host {
-                                false
+                                (false, None)
                             } else {
                                 let msg_round =
                                     msg.get("roundId").and_then(Value::as_u64).unwrap_or(0);
@@ -2615,15 +3077,44 @@ impl LanArcade {
                                         }
                                     }
                                 }
-                                accepted
+                                let mut rec_opt = None;
+                                if accepted
+                                    && room.snapshot.phase == "playing"
+                                    && room.snapshot.game_key != "lounge"
+                                    && room.snapshot.my_role != "spectator"
+                                {
+                                    if msg_seq > 0 {
+                                        room.record_action(msg_round, msg_seq, msg.to_string());
+                                    }
+                                    let now = now_ms();
+                                    let at = msg.get("actionType").and_then(Value::as_str).unwrap_or("");
+                                    let high_freq = is_high_freq_action(at);
+                                    if !high_freq
+                                        || now.saturating_sub(room.last_disk_flush_ms)
+                                            >= DISK_FLUSH_THROTTLE_MS
+                                    {
+                                        room.last_disk_flush_ms = now;
+                                        rec_opt = Some(room.to_persisted_record(
+                                            None,
+                                            None,
+                                            now.saturating_add(MATCH_RECONNECT_TTL_MS),
+                                            None,
+                                            now,
+                                        ));
+                                    }
+                                }
+                                (accepted, rec_opt)
                             }
                         } else {
-                            false
+                            (false, None)
                         }
                     } else {
-                        true
+                        (true, None)
                     }
                 };
+                if let Some(rec) = guest_persist_rec {
+                    save_match_record_file(&self.0.matches_dir, &rec);
+                }
                 if should_emit {
                     self.emit("game_action", msg);
                 }
@@ -2660,18 +3151,38 @@ impl LanArcade {
                                 viewer.round_id = r;
                             }
                             viewer.phase = "lobby".to_owned();
+                            let completed_rec = if room.snapshot.phase == "playing"
+                                && room.snapshot.game_key != "lounge"
+                                && room.snapshot.my_role != "spectator"
+                            {
+                                let now = now_ms();
+                                Some(room.to_persisted_record(
+                                    Some("completed"),
+                                    Some(reason.clone()),
+                                    0,
+                                    Some(now),
+                                    now,
+                                ))
+                            } else {
+                                None
+                            };
                             room.round_id = viewer.round_id;
                             room.reset_round_buffer();
+                            room.member_disconnect_deadlines.clear();
                             viewer.boss_control = None;
+                            viewer.paused_for_reconnect = None;
                             room.snapshot = viewer.clone();
-                            Some(viewer)
+                            Some((viewer, completed_rec))
                         } else {
                             None
                         }
                     } else {
                         None
                     };
-                    if let Some(viewer) = next_room {
+                    if let Some((viewer, completed_rec)) = next_room {
+                        if let Some(rec) = completed_rec {
+                            save_match_record_file(&self.0.matches_dir, &rec);
+                        }
                         if st.status == "in_game" {
                             st.status = "idle".to_owned();
                         }
@@ -2737,7 +3248,7 @@ impl LanArcade {
 
     async fn cmd_start_game(&self, value: &Value) -> Result<Value, String> {
         let init_data = value.get("initData").cloned().unwrap_or(Value::Null);
-        let (room_snap, start_msg, packet) = {
+        let (room_snap, start_msg, persist_rec, packet) = {
             let mut st = self.0.state.lock().await;
             let room = st
                 .room
@@ -2794,10 +3305,25 @@ impl LanArcade {
             room.round_id = room.round_id.saturating_add(1);
             room.snapshot.round_id = room.round_id;
             room.snapshot.phase = "playing".to_owned();
+            room.member_disconnect_deadlines.clear();
+            room.snapshot.paused_for_reconnect = None;
             room.reset_round_buffer();
             let ts = now_ms();
             room.active_init_data = Some(init_data.clone());
             room.active_start_ts = Some(ts);
+            room.match_started_at = ts;
+            room.last_disk_flush_ms = ts;
+            let persist_rec = if room.snapshot.game_key != "lounge" {
+                Some(room.to_persisted_record(
+                    Some("playing"),
+                    None,
+                    ts.saturating_add(MATCH_RECONNECT_TTL_MS),
+                    None,
+                    ts,
+                ))
+            } else {
+                None
+            };
             let snap = room.snapshot.clone();
             let start_payload = json!({
                 "type": "game_start",
@@ -2814,8 +3340,11 @@ impl LanArcade {
 
             st.status = "in_game".to_owned();
             st.game_key = snap.game_key.clone();
-            (snap, start_payload, build_self_packet(&st, "announce"))
+            (snap, start_payload, persist_rec, build_self_packet(&st, "announce"))
         };
+        if let Some(rec) = persist_rec {
+            save_match_record_file(&self.0.matches_dir, &rec);
+        }
         self.send_udp_packet(&packet).await;
         self.emit("game_start", start_msg);
         self.emit("room_state", json!({ "room": room_snap }));
@@ -2832,7 +3361,7 @@ impl LanArcade {
         let payload = value.get("payload").cloned().unwrap_or(Value::Null);
         let target_key = extract_rate_limit_target_key(&payload);
 
-        let (guest_tx_opt, host_boss_result, host_room_snap, retry_targets, retry_ctx) = {
+        let (guest_tx_opt, host_boss_result, host_room_snap, retry_targets, retry_ctx, persist_rec) = {
             let mut st = self.0.state.lock().await;
             let my_id = st.profile.peer_id.clone();
             if !st.rate_limiter.allow(&my_id, action_type, target_key) {
@@ -2842,6 +3371,9 @@ impl LanArcade {
                 .room
                 .as_mut()
                 .ok_or_else(|| "当前不在联机房间内".to_owned())?;
+            if room.snapshot.my_role == "spectator" && action_type != "chat" {
+                return Err("观战视角为只读模式，不可发送对局操作".to_owned());
+            }
             if action_type == "boss_stealth" {
                 // 全员伪装只能由房主在普通联机对局中发起，并由 Rust 侧分配单调权威序号（作者：Lethe，2026-12-30）。
                 if room.snapshot.my_role != "host" {
@@ -2911,11 +3443,24 @@ impl LanArcade {
                     .collect();
                 let host_snap = room.snapshot.clone();
                 let ctx = (room.snapshot.room_id.clone(), room.round_id);
-                (None, Some(ctrl), Some(host_snap), targets, Some(ctx))
+                let rec = if room.snapshot.game_key != "lounge" {
+                    room.last_disk_flush_ms = ts;
+                    Some(room.to_persisted_record(
+                        None,
+                        None,
+                        ts.saturating_add(MATCH_RECONNECT_TTL_MS),
+                        None,
+                        ts,
+                    ))
+                } else {
+                    None
+                };
+                (None, Some(ctrl), Some(host_snap), targets, Some(ctx), rec)
             } else if room.snapshot.my_role == "host" {
                 let is_playing = room.snapshot.phase == "playing";
                 let round_id = room.round_id;
                 let seq = if is_playing { room.next_action_seq } else { 0 };
+                let ts = now_ms();
                 let msg = json!({
                     "type": "game_action",
                     "roomId": room.snapshot.room_id,
@@ -2925,18 +3470,34 @@ impl LanArcade {
                     "fromSeat": room.snapshot.my_seat,
                     "actionType": action_type,
                     "payload": payload,
-                    "ts": now_ms(),
+                    "ts": ts,
                 })
                 .to_string();
                 if msg.len() > MAX_WS_MESSAGE_BYTES {
                     return Err("联机动作数据包过大".to_owned());
                 }
+                let mut rec_opt = None;
                 if is_playing {
                     room.next_action_seq = room.next_action_seq.saturating_add(1);
                     room.record_action(round_id, seq, msg.clone());
+                    if room.snapshot.game_key != "lounge" {
+                        let high_freq = is_high_freq_action(action_type);
+                        if !high_freq
+                            || ts.saturating_sub(room.last_disk_flush_ms) >= DISK_FLUSH_THROTTLE_MS
+                        {
+                            room.last_disk_flush_ms = ts;
+                            rec_opt = Some(room.to_persisted_record(
+                                None,
+                                None,
+                                ts.saturating_add(MATCH_RECONNECT_TTL_MS),
+                                None,
+                                ts,
+                            ));
+                        }
+                    }
                 }
                 room.broadcast_raw(&msg, Some(&my_id));
-                (None, None, None, Vec::new(), None)
+                (None, None, None, Vec::new(), None, rec_opt)
             } else {
                 let msg = json!({
                     "type": "game_action",
@@ -2952,9 +3513,13 @@ impl LanArcade {
                     .guest_tx
                     .clone()
                     .ok_or_else(|| "尚未连接到房主房间通道".to_owned())?;
-                (Some((tx, msg)), None, None, Vec::new(), None)
+                (Some((tx, msg)), None, None, Vec::new(), None, None)
             }
         };
+
+        if let Some(rec) = persist_rec {
+            save_match_record_file(&self.0.matches_dir, &rec);
+        }
 
         // 队列拥堵时释放锁后先预留通道容量，再持锁复核并同步补发最新 room_state；超时或通道关闭则摘除通道强制重连同步。
         if let Some((expected_room_id, expected_round_id)) = retry_ctx {
@@ -3042,6 +3607,23 @@ impl LanArcade {
                 return Err("当前不处于可恢复的对局中".to_owned());
             }
             if room.snapshot.my_role == "host" {
+                // 若房主刚重开插件窗口恢复对局，顺便把房主自身标记回已连接并刷新等待态。
+                let mut host_reconnected = false;
+                if let Some(m) = room
+                    .snapshot
+                    .members
+                    .iter_mut()
+                    .find(|m| m.peer_id == my_id)
+                {
+                    if !m.connected {
+                        m.connected = true;
+                        host_reconnected = true;
+                    }
+                }
+                if room.member_disconnect_deadlines.remove(&my_id).is_some() || host_reconnected {
+                    room.recompute_reconnect_wait();
+                    room.broadcast_room_state(None);
+                }
                 if !room.action_log_truncated {
                     let start_val: Value =
                         serde_json::from_str(&room.build_game_start_for_peer(&my_id, true))
@@ -3143,7 +3725,7 @@ impl LanArcade {
             .and_then(Value::as_str)
             .unwrap_or("ended")
             .to_owned();
-        let (room_snap, end_msg, packet) = {
+        let (room_snap, end_msg, completed_rec, packet) = {
             let mut st = self.0.state.lock().await;
             let room = st
                 .room
@@ -3153,10 +3735,27 @@ impl LanArcade {
                 return Err("只有房主可以结束对局".to_owned());
             }
             room.snapshot.phase = "lobby".to_owned();
+            // 回到大厅前先将完整对局记录以 completed 态落盘，供后续回溯战局记录。
+            let ts = now_ms();
+            let completed_rec = if room.snapshot.phase == "lobby"
+                && room.snapshot.game_key != "lounge"
+                && room.active_init_data.is_some()
+            {
+                Some(room.to_persisted_record(
+                    Some("completed"),
+                    Some(reason.clone()),
+                    0,
+                    Some(ts),
+                    ts,
+                ))
+            } else {
+                None
+            };
             // 回到大厅后清理临时 AI 成员与本局动作缓冲，确保后续仍可正常邀请真人入座。
             room.snapshot.members.retain(|m| !m.is_ai.unwrap_or(false));
+            room.member_disconnect_deadlines.clear();
+            room.snapshot.paused_for_reconnect = None;
             room.reset_round_buffer();
-            let ts = now_ms();
             let snap = room.snapshot.clone();
             let end_payload = json!({
                 "type": "game_end",
@@ -3172,13 +3771,431 @@ impl LanArcade {
             if st.status == "in_game" {
                 st.status = "idle".to_owned();
             }
-            (snap, end_payload, build_self_packet(&st, "announce"))
+            (snap, end_payload, completed_rec, build_self_packet(&st, "announce"))
         };
+        if let Some(rec) = completed_rec {
+            save_match_record_file(&self.0.matches_dir, &rec);
+        }
         self.send_udp_packet(&packet).await;
         self.emit("game_end", end_msg);
         self.emit("room_state", json!({ "room": room_snap }));
         self.notify_tray_changed();
         Ok(json!({ "room": room_snap }))
+    }
+
+    /// 探测指定局域网节点当前是否正在主持可观战房间。
+    async fn cmd_get_peer_room_info(&self, value: &Value) -> Result<Value, String> {
+        let host = value
+            .get("host")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "缺少节点 IP".to_owned())?;
+        let port = value
+            .get("port")
+            .and_then(Value::as_u64)
+            .unwrap_or(SIGNAL_PORT as u64) as u16;
+        let ip = parse_ip_flexible(host).ok_or_else(|| "节点 IP 格式无效".to_owned())?;
+        if !is_lan_ip(ip) {
+            return Err("仅允许访问局域网节点".to_owned());
+        }
+        let url = format_http_url(&ip.to_string(), port, "/lan/info");
+        let resp = self
+            .0
+            .http_client
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| format!("无法连接目标节点：{e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("目标节点返回 HTTP {}", resp.status().as_u16()));
+        }
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|_| "目标节点返回格式无效".to_owned())?;
+        Ok(json!({ "info": body, "room": body.get("room").cloned().unwrap_or(Value::Null) }))
+    }
+
+    /// 以只读观战视角加入指定房主的局域网房间。
+    async fn cmd_spectate_room(&self, value: &Value) -> Result<Value, String> {
+        let peer_id_opt = value
+            .get("peerId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let (host_ip, host_port) = {
+            let st = self.0.state.lock().await;
+            if let Some(pid) = &peer_id_opt {
+                if let Some(p) = st.peers.get(pid) {
+                    (p.ip.clone(), p.signal_port)
+                } else {
+                    let h = value
+                        .get("host")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or_default()
+                        .to_owned();
+                    let port = value
+                        .get("port")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(SIGNAL_PORT as u64) as u16;
+                    (h, port)
+                }
+            } else {
+                let h = value
+                    .get("host")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or_default()
+                    .to_owned();
+                let port = value
+                    .get("port")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(SIGNAL_PORT as u64) as u16;
+                (h, port)
+            }
+        };
+        let ip = parse_ip_flexible(&host_ip).ok_or_else(|| "缺少有效的房主 IP".to_owned())?;
+        if !is_lan_ip(ip) {
+            return Err("仅允许观战局域网房间".to_owned());
+        }
+        let target_room_id = value
+            .get("roomId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+
+        let (my_id, my_nick, my_dev) = {
+            let st = self.0.state.lock().await;
+            (
+                st.profile.peer_id.clone(),
+                st.profile.nickname.clone(),
+                st.device_name.clone(),
+            )
+        };
+        let req_url = format_http_url(&ip.to_string(), host_port, "/lan/spectate");
+        let resp = self
+            .0
+            .http_client
+            .post(req_url)
+            .json(&json!({
+                "peerId": my_id,
+                "nickname": my_nick,
+                "deviceName": my_dev,
+                "roomId": target_room_id,
+            }))
+            .send()
+            .await
+            .map_err(|e| format!("连接房主观战接口失败：{e}"))?;
+        let status = resp.status();
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|_| "观战响应解析失败".to_owned())?;
+        if !status.is_success() || !body.get("ok").and_then(Value::as_bool).unwrap_or(false) {
+            let err = body
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("房主拒绝观战或房间不存在");
+            return Err(err.to_owned());
+        }
+        let room_token = body
+            .get("roomToken")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "缺少观战凭证".to_owned())?
+            .to_owned();
+        let mut snapshot: RoomSnapshot = body
+            .get("room")
+            .cloned()
+            .ok_or_else(|| "缺少房间快照".to_owned())
+            .and_then(|v| serde_json::from_value(v).map_err(|e| format!("房间快照解析失败：{e}")))?;
+        snapshot.my_role = "spectator".to_owned();
+        snapshot.my_seat = 255;
+        snapshot.room_token = room_token.clone();
+        snapshot.host_ip = ip.to_string();
+        snapshot.host_port = host_port;
+
+        // 若本地仍在其他房间，先安全离开。
+        let has_existing = { self.0.state.lock().await.room.is_some() };
+        if has_existing {
+            let _ = self.leave_room_internal().await;
+        }
+        let room_id = snapshot.room_id.clone();
+        let game_key = snapshot.game_key.clone();
+        {
+            let mut st = self.0.state.lock().await;
+            st.game_key = game_key;
+            st.room = Some(RoomState::new_spectator(snapshot.clone()));
+        }
+
+        self.start_guest_ws_client(
+            ip.to_string(),
+            host_port,
+            room_id,
+            room_token,
+            my_id,
+            my_nick,
+            my_dev,
+        )
+        .await;
+
+        self.emit("room_state", json!({ "room": snapshot }));
+        let full = self.snapshot().await;
+        self.emit("state", full);
+        self.notify_tray_changed();
+        Ok(json!({ "room": snapshot }))
+    }
+
+    async fn cmd_list_match_records(&self) -> Result<Value, String> {
+        let records = list_match_summaries(&self.0.matches_dir, now_ms());
+        Ok(json!({ "records": records }))
+    }
+
+    async fn cmd_delete_match_record(&self, value: &Value) -> Result<Value, String> {
+        let room_id = value
+            .get("roomId")
+            .and_then(Value::as_str)
+            .filter(|s| is_safe_room_id(s))
+            .ok_or_else(|| "无效的对局记录 ID".to_owned())?;
+        delete_match_record_file(&self.0.matches_dir, room_id);
+        let records = list_match_summaries(&self.0.matches_dir, now_ms());
+        let snap = self.snapshot().await;
+        self.emit("state", snap);
+        Ok(json!({ "ok": true, "records": records }))
+    }
+
+    /// 闪退后 20 分钟内恢复对局：
+    /// - 房主：按原 room_id/room_token/member_auth/action_log 原地重建房间并广播重连；
+    /// - 访客：按原 room_id/room_token/round_id/last_seq 重连（若房主已换端口则自动从 UDP 节点表刷新）。
+    async fn cmd_resume_match(&self, value: &Value) -> Result<Value, String> {
+        let room_id = value
+            .get("roomId")
+            .and_then(Value::as_str)
+            .filter(|s| is_safe_room_id(s))
+            .ok_or_else(|| "缺少有效的 roomId".to_owned())?;
+        let now = now_ms();
+        let rec = load_match_record(&self.0.matches_dir, room_id)
+            .ok_or_else(|| "未找到对应的对局记录".to_owned())?;
+        if matches!(rec.phase.as_str(), "completed" | "aborted") {
+            return Err("该对局已结束，无法恢复".to_owned());
+        }
+        if rec.reconnect_expires_at > 0 && now >= rec.reconnect_expires_at {
+            return Err("已超过 20 分钟重连期限，无法恢复".to_owned());
+        }
+
+        // 若当前已在同一房间，直接触发重同步即可。
+        let already_same = {
+            let st = self.0.state.lock().await;
+            st.room
+                .as_ref()
+                .is_some_and(|r| r.snapshot.room_id == rec.room_id)
+        };
+        if already_same {
+            return self
+                .cmd_resync_round(&json!({ "roomId": rec.room_id, "roundId": rec.round_id }))
+                .await;
+        }
+        let has_other_room = { self.0.state.lock().await.room.is_some() };
+        if has_other_room {
+            let _ = self.leave_room_internal().await;
+        }
+
+        let remaining_ms = rec.reconnect_expires_at.saturating_sub(now);
+        let remaining_secs = (remaining_ms / 1000).max(1);
+
+        if rec.my_role == "host" {
+            let (snap, start_val, replay_actions, timers, packet) = {
+                let mut st = self.0.state.lock().await;
+                let my_id = st.profile.peer_id.clone();
+                let host_ip = st
+                    .local_ips
+                    .first()
+                    .map(|ip| ip.to_string())
+                    .unwrap_or_else(|| rec.host_ip.clone());
+                let host_port = st.signal_port;
+                let mut members = rec.members.clone();
+                let mut disconnect_deadlines = HashMap::new();
+                let mut timers = Vec::new();
+                let mut next_gen: u64 = 1;
+                let mut member_conn_gen = HashMap::new();
+                for m in &mut members {
+                    if m.is_ai.unwrap_or(false) || m.peer_id == my_id {
+                        m.connected = true;
+                    } else {
+                        m.connected = false;
+                        let dl = if rec.reconnect_expires_at > now {
+                            rec.reconnect_expires_at
+                        } else {
+                            now.saturating_add(MATCH_RECONNECT_TTL_MS)
+                        };
+                        disconnect_deadlines.insert(m.peer_id.clone(), dl);
+                        member_conn_gen.insert(m.peer_id.clone(), next_gen);
+                        timers.push((m.peer_id.clone(), m.seat, next_gen));
+                        next_gen += 1;
+                    }
+                }
+                let snapshot = RoomSnapshot {
+                    room_id: rec.room_id.clone(),
+                    room_code: rec.room_code.clone(),
+                    room_token: rec.room_token.clone(),
+                    game_key: rec.game_key.clone(),
+                    game_title: rec.game_title.clone(),
+                    max_players: rec.max_players,
+                    host_peer_id: my_id.clone(),
+                    host_ip,
+                    host_port,
+                    my_role: "host".to_owned(),
+                    my_seat: 0,
+                    phase: "playing".to_owned(),
+                    round_id: rec.round_id,
+                    fill_with_ai: rec.fill_with_ai,
+                    boss_control: rec.boss_control.clone(),
+                    spectators: Vec::new(),
+                    paused_for_reconnect: None,
+                    allow_spectate: Some(rec.game_key != "lounge"),
+                    members,
+                    invites: Vec::new(),
+                };
+                let mut room = RoomState::new_host(snapshot);
+                room.member_auth = rec.member_auth_backup.clone();
+                room.member_conn_gen = member_conn_gen;
+                room.next_conn_gen = next_gen;
+                room.member_disconnect_deadlines = disconnect_deadlines;
+                room.round_id = rec.round_id;
+                room.active_init_data = rec.init_data.clone();
+                room.active_start_ts = Some(rec.started_at);
+                room.match_started_at = rec.started_at;
+                room.last_disk_flush_ms = now;
+                room.next_action_seq = rec.next_action_seq.max(1);
+                room.action_log_truncated = rec.action_log_truncated;
+                for entry in &rec.action_log {
+                    let blen = if entry.byte_len > 0 {
+                        entry.byte_len
+                    } else {
+                        entry.msg_json.len()
+                    };
+                    room.action_log_bytes = room.action_log_bytes.saturating_add(blen);
+                    room.action_log.push_back(LoggedGameAction {
+                        round_id: entry.round_id,
+                        seq: entry.seq,
+                        msg_json: entry.msg_json.clone(),
+                        byte_len: blen,
+                    });
+                }
+                room.recompute_reconnect_wait();
+                let start_val: Value =
+                    serde_json::from_str(&room.build_game_start_for_peer(&my_id, true))
+                        .unwrap_or(Value::Null);
+                let mut replay_actions = Vec::new();
+                if !room.action_log_truncated {
+                    for raw in room.collect_replay_after(0) {
+                        if let Ok(mut parsed) = serde_json::from_str::<Value>(&raw) {
+                            if let Some(obj) = parsed.as_object_mut() {
+                                obj.insert("replayed".to_owned(), json!(true));
+                            }
+                            replay_actions.push(parsed);
+                        }
+                    }
+                }
+                let snap = room.snapshot.clone();
+                st.game_key = snap.game_key.clone();
+                st.status = "in_game".to_owned();
+                st.room = Some(room);
+                (
+                    snap,
+                    start_val,
+                    replay_actions,
+                    timers,
+                    build_self_packet(&st, "announce"),
+                )
+            };
+
+            self.send_udp_packet(&packet).await;
+            self.emit("game_start", start_val);
+            for act in replay_actions {
+                self.emit("game_action", act);
+            }
+            self.emit("room_state", json!({ "room": snap }));
+            for (pid, seat, gen) in timers {
+                spawn_disconnect_grace_timer_with_secs(
+                    self.clone(),
+                    snap.room_id.clone(),
+                    pid,
+                    seat,
+                    gen,
+                    remaining_secs,
+                );
+            }
+            let full = self.snapshot().await;
+            self.emit("state", full);
+            self.notify_tray_changed();
+            Ok(json!({ "ok": true, "mode": "host_resumed", "room": snap }))
+        } else {
+            let (my_id, my_nick, my_dev, host_ip, host_port, snap) = {
+                let mut st = self.0.state.lock().await;
+                let my_id = st.profile.peer_id.clone();
+                let my_nick = st.profile.nickname.clone();
+                let my_dev = st.device_name.clone();
+                let (host_ip, host_port) = st
+                    .peers
+                    .get(&rec.host_peer_id)
+                    .map(|p| (p.ip.clone(), p.signal_port))
+                    .unwrap_or_else(|| (rec.host_ip.clone(), rec.host_port));
+                let snapshot = RoomSnapshot {
+                    room_id: rec.room_id.clone(),
+                    room_code: rec.room_code.clone(),
+                    room_token: rec.room_token.clone(),
+                    game_key: rec.game_key.clone(),
+                    game_title: rec.game_title.clone(),
+                    max_players: rec.max_players,
+                    host_peer_id: rec.host_peer_id.clone(),
+                    host_ip: host_ip.clone(),
+                    host_port,
+                    my_role: "guest".to_owned(),
+                    my_seat: rec.my_seat,
+                    phase: "playing".to_owned(),
+                    round_id: rec.round_id,
+                    fill_with_ai: rec.fill_with_ai,
+                    boss_control: rec.boss_control.clone(),
+                    spectators: Vec::new(),
+                    paused_for_reconnect: None,
+                    allow_spectate: Some(rec.game_key != "lounge"),
+                    members: rec.members.clone(),
+                    invites: Vec::new(),
+                };
+                let mut room = RoomState::new_guest(snapshot.clone());
+                room.round_id = rec.round_id;
+                room.active_init_data = rec.init_data.clone();
+                room.active_start_ts = Some(rec.started_at);
+                room.match_started_at = rec.started_at;
+                room.last_received_seq = 0;
+                // 强制全量重放，确保恢复后本地游戏画面与权威状态严格一致。
+                room.force_full_resync = true;
+                st.game_key = snapshot.game_key.clone();
+                st.status = "in_game".to_owned();
+                st.room = Some(room);
+                (my_id, my_nick, my_dev, host_ip, host_port, snapshot)
+            };
+
+            self.start_guest_ws_client(
+                host_ip,
+                host_port,
+                rec.room_id,
+                rec.room_token,
+                my_id,
+                my_nick,
+                my_dev,
+            )
+            .await;
+
+            self.emit("room_state", json!({ "room": snap }));
+            let full = self.snapshot().await;
+            self.emit("state", full);
+            self.notify_tray_changed();
+            Ok(json!({ "ok": true, "mode": "guest_resumed", "room": snap }))
+        }
     }
 
     async fn cmd_set_background_enabled(&self, value: &Value) -> Result<Value, String> {
@@ -3254,7 +4271,180 @@ async fn http_lan_info(
         last_seen_ms: now_ms(),
         manual: None,
     };
-    (StatusCode::OK, Json(json!(info)))
+    let mut out = json!(info);
+    if let Some(room) = &st.room {
+        if room.snapshot.my_role == "host"
+            && room.snapshot.game_key != "lounge"
+            && room.snapshot.allow_spectate.unwrap_or(true)
+        {
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert(
+                    "room".to_owned(),
+                    json!({
+                        "roomId": room.snapshot.room_id,
+                        "roomCode": room.snapshot.room_code,
+                        "gameKey": room.snapshot.game_key,
+                        "gameTitle": room.snapshot.game_title,
+                        "phase": room.snapshot.phase,
+                        "playerCount": room.real_member_count(),
+                        "maxPlayers": room.snapshot.max_players,
+                        "spectatorCount": room.snapshot.spectators.iter().filter(|s| s.connected).count(),
+                        "allowSpectate": true,
+                    }),
+                );
+            }
+        }
+    }
+    (StatusCode::OK, Json(out))
+}
+
+async fn http_lan_spectate(
+    State(engine): State<LanArcade>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Json(payload): Json<SpectateRequestPayload>,
+) -> impl IntoResponse {
+    if !is_lan_ip(addr.ip()) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "ok": false, "error": "仅允许局域网观战" })),
+        );
+    }
+    if !engine.check_http_rate_limit(addr.ip()).await {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "ok": false, "error": "请求过于频繁" })),
+        );
+    }
+    let peer_id = sanitize_short(&payload.peer_id, 64);
+    if peer_id.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "缺少观战者 peerId" })),
+        );
+    }
+    let (token, room_snap, viewer_snap) = {
+        let mut st = engine.0.state.lock().await;
+        let Some(room) = &mut st.room else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "error": "当前节点未开启房间" })),
+            );
+        };
+        if room.snapshot.my_role != "host" {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "ok": false, "error": "仅房主节点接受观战连接" })),
+            );
+        }
+        if !payload.room_id.is_empty() && room.snapshot.room_id != payload.room_id {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "error": "房间已变更" })),
+            );
+        }
+        if room.snapshot.game_key == "lounge" || !room.snapshot.allow_spectate.unwrap_or(true) {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "ok": false, "error": "该房间未开放观战" })),
+            );
+        }
+        if peer_id == room.snapshot.host_peer_id
+            || room.snapshot.members.iter().any(|m| m.peer_id == peer_id)
+        {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({ "ok": false, "error": "对局成员不可重复以观战身份加入" })),
+            );
+        }
+        let token = Uuid::new_v4().simple().to_string();
+        let bound_ip = addr.ip().to_canonical().to_string();
+        room.spectator_auth.insert(
+            peer_id.clone(),
+            MemberAuth {
+                token: token.clone(),
+                bound_ip,
+            },
+        );
+        let nick = sanitize_nickname(&payload.nickname);
+        let dev = sanitize_short(&payload.device_name, 48);
+        if let Some(existing) = room
+            .snapshot
+            .spectators
+            .iter_mut()
+            .find(|s| s.peer_id == peer_id)
+        {
+            existing.nickname = nick;
+            existing.device_name = dev;
+            existing.connected = true;
+        } else {
+            room.snapshot.spectators.push(RoomSpectator {
+                peer_id: peer_id.clone(),
+                nickname: nick,
+                device_name: dev,
+                connected: true,
+                joined_at: now_ms(),
+            });
+        }
+        let room_snap = room.snapshot.clone();
+        let viewer_snap = spectator_room_snapshot(&room.snapshot);
+        room.broadcast_room_state(Some(&peer_id));
+        (token, room_snap, viewer_snap)
+    };
+    engine.emit("room_state", json!({ "room": room_snap }));
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "roomId": viewer_snap.room_id,
+            "roomToken": token,
+            "room": viewer_snap,
+        })),
+    )
+}
+
+async fn http_lan_spectate_leave(
+    State(engine): State<LanArcade>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Json(payload): Json<SpectateLeavePayload>,
+) -> impl IntoResponse {
+    if !is_lan_ip(addr.ip()) {
+        return (StatusCode::FORBIDDEN, Json(json!({ "ok": false })));
+    }
+    let updated = {
+        let mut st = engine.0.state.lock().await;
+        let Some(room) = &mut st.room else {
+            return (StatusCode::OK, Json(json!({ "ok": true })));
+        };
+        if room.snapshot.room_id != payload.room_id {
+            return (StatusCode::OK, Json(json!({ "ok": true })));
+        }
+        let auth_ok = room
+            .spectator_auth
+            .get(&payload.peer_id)
+            .map(|a| {
+                !a.token.is_empty()
+                    && constant_time_eq(&a.token, &payload.token)
+                    && ips_match(&a.bound_ip, addr.ip())
+            })
+            .unwrap_or(false);
+        if !auth_ok {
+            return (StatusCode::FORBIDDEN, Json(json!({ "ok": false })));
+        }
+        room.spectator_auth.remove(&payload.peer_id);
+        room.spectator_senders.remove(&payload.peer_id);
+        room.spectator_conn_gen.remove(&payload.peer_id);
+        if let Some(dtx) = room.spectator_disconnect.remove(&payload.peer_id) {
+            let _ = dtx.send(());
+        }
+        room.snapshot.spectators.retain(|s| s.peer_id != payload.peer_id);
+        let snap = room.snapshot.clone();
+        room.broadcast_room_state(None);
+        Some(snap)
+    };
+    if let Some(snap) = updated {
+        engine.emit("room_state", json!({ "room": snap }));
+    }
+    (StatusCode::OK, Json(json!({ "ok": true })))
 }
 
 async fn http_lan_invite(
@@ -3714,6 +4904,7 @@ async fn http_lan_room_ws(
 
     let (tx, rx) = mpsc::channel::<String>(WS_OUTBOX_CAPACITY);
     let (disconnect_tx, disconnect_rx) = oneshot::channel::<()>();
+    let is_spectator_req = query.role == "spectator";
     let validation = {
         let mut st = engine.0.state.lock().await;
         let Some(room) = &mut st.room else {
@@ -3726,60 +4917,149 @@ async fn http_lan_room_ws(
         if query.peer_id.is_empty() || query.peer_id == room.snapshot.host_peer_id {
             return (StatusCode::FORBIDDEN, "禁止远端连接冒用房主身份").into_response();
         }
-        // 校验独立颁发的成员凭证与来源 IP 绑定。
-        let auth_ok = room
-            .member_auth
-            .get(&query.peer_id)
-            .map(|auth| {
-                !auth.token.is_empty()
-                    && constant_time_eq(&auth.token, &query.token)
-                    && ips_match(&auth.bound_ip, addr.ip())
-            })
-            .unwrap_or(false);
-        if !auth_ok {
-            return (StatusCode::FORBIDDEN, "成员凭证无效或来源不匹配").into_response();
-        }
-        let Some(member) = room
-            .snapshot
-            .members
-            .iter_mut()
-            .find(|m| m.peer_id == query.peer_id && !m.is_ai.unwrap_or(false) && m.role != "host")
-        else {
-            return (StatusCode::FORBIDDEN, "未获准加入该房间").into_response();
-        };
-        member.connected = true;
-        if !query.name.is_empty() {
-            member.nickname = sanitize_nickname(&query.name);
-        }
-        if !query.device.is_empty() {
-            member.device_name = sanitize_short(&query.device, 48);
-        }
-        let member_seat = member.seat;
-        let gen = room.next_conn_gen;
-        room.next_conn_gen += 1;
-        room.member_senders.insert(query.peer_id.clone(), tx);
-        room.member_disconnect
-            .insert(query.peer_id.clone(), disconnect_tx);
-        room.member_conn_gen.insert(query.peer_id.clone(), gen);
-
-        // 在同一临界区内原子生成恢复帧序列（或中止无法恢复的对局），保证严格有序无漏步。
-        let mut initial_messages: Vec<String> = Vec::new();
-        let mut aborted_pair: Option<(RoomSnapshot, Value)> = None;
-        if room.snapshot.phase == "lobby" {
-            if query.round_id > 0 {
-                initial_messages.push(room.build_game_end_for_peer(
-                    &query.peer_id,
-                    "ended_while_offline",
-                    now_ms(),
-                ));
+        if is_spectator_req {
+            let auth_ok = room
+                .spectator_auth
+                .get(&query.peer_id)
+                .map(|auth| {
+                    !auth.token.is_empty()
+                        && constant_time_eq(&auth.token, &query.token)
+                        && ips_match(&auth.bound_ip, addr.ip())
+                })
+                .unwrap_or(false);
+            if !auth_ok {
+                return (StatusCode::FORBIDDEN, "观战凭证无效或来源不匹配").into_response();
             }
-            let viewer = viewer_room_snapshot(&room.snapshot, &query.peer_id);
+            if let Some(s) = room
+                .snapshot
+                .spectators
+                .iter_mut()
+                .find(|s| s.peer_id == query.peer_id)
+            {
+                s.connected = true;
+                if !query.name.is_empty() {
+                    s.nickname = sanitize_nickname(&query.name);
+                }
+                if !query.device.is_empty() {
+                    s.device_name = sanitize_short(&query.device, 48);
+                }
+            } else {
+                room.snapshot.spectators.push(RoomSpectator {
+                    peer_id: query.peer_id.clone(),
+                    nickname: sanitize_nickname(&query.name),
+                    device_name: sanitize_short(&query.device, 48),
+                    connected: true,
+                    joined_at: now_ms(),
+                });
+            }
+            let gen = room.next_conn_gen;
+            room.next_conn_gen += 1;
+            room.spectator_senders.insert(query.peer_id.clone(), tx);
+            room.spectator_disconnect
+                .insert(query.peer_id.clone(), disconnect_tx);
+            room.spectator_conn_gen.insert(query.peer_id.clone(), gen);
+
+            let mut initial_messages: Vec<String> = Vec::new();
+            let viewer = spectator_room_snapshot(&room.snapshot);
+            if room.snapshot.phase == "playing" && !room.action_log_truncated {
+                let ts = room.active_start_ts.unwrap_or_else(now_ms);
+                let init_data = room.active_init_data.clone().unwrap_or(Value::Null);
+                initial_messages.push(
+                    json!({
+                        "type": "game_start",
+                        "roomId": viewer.room_id,
+                        "roundId": room.round_id,
+                        "recovered": true,
+                        "spectator": true,
+                        "gameKey": viewer.game_key,
+                        "fillWithAi": viewer.fill_with_ai,
+                        "initData": init_data,
+                        "room": viewer,
+                        "ts": ts,
+                    })
+                    .to_string(),
+                );
+                initial_messages.extend(room.collect_replay_after_replayed(0));
+            }
             initial_messages.push(json!({ "type": "room_state", "room": viewer }).to_string());
             room.broadcast_room_state(Some(&query.peer_id));
-        } else if query.round_id != room.round_id {
-            if !room.action_log_truncated {
-                initial_messages.push(room.build_game_start_for_peer(&query.peer_id, true));
-                initial_messages.extend(room.collect_replay_after_replayed(0));
+            let snap = room.snapshot.clone();
+            Ok::<_, ()>((true, gen, snap, 255u8, initial_messages, None))
+        } else {
+            // 校验独立颁发的成员凭证与来源 IP 绑定。
+            let auth_ok = room
+                .member_auth
+                .get(&query.peer_id)
+                .map(|auth| {
+                    !auth.token.is_empty()
+                        && constant_time_eq(&auth.token, &query.token)
+                        && ips_match(&auth.bound_ip, addr.ip())
+                })
+                .unwrap_or(false);
+            if !auth_ok {
+                return (StatusCode::FORBIDDEN, "成员凭证无效或来源不匹配").into_response();
+            }
+            let Some(member) = room
+                .snapshot
+                .members
+                .iter_mut()
+                .find(|m| m.peer_id == query.peer_id && !m.is_ai.unwrap_or(false) && m.role != "host")
+            else {
+                return (StatusCode::FORBIDDEN, "未获准加入该房间").into_response();
+            };
+            member.connected = true;
+            if !query.name.is_empty() {
+                member.nickname = sanitize_nickname(&query.name);
+            }
+            if !query.device.is_empty() {
+                member.device_name = sanitize_short(&query.device, 48);
+            }
+            let member_seat = member.seat;
+            room.member_disconnect_deadlines.remove(&query.peer_id);
+            room.recompute_reconnect_wait();
+            let gen = room.next_conn_gen;
+            room.next_conn_gen += 1;
+            room.member_senders.insert(query.peer_id.clone(), tx);
+            room.member_disconnect
+                .insert(query.peer_id.clone(), disconnect_tx);
+            room.member_conn_gen.insert(query.peer_id.clone(), gen);
+
+            // 在同一临界区内原子生成恢复帧序列（或中止无法恢复的对局），保证严格有序无漏步。
+            let mut initial_messages: Vec<String> = Vec::new();
+            let mut aborted_pair: Option<(RoomSnapshot, Value)> = None;
+            if room.snapshot.phase == "lobby" {
+                if query.round_id > 0 {
+                    initial_messages.push(room.build_game_end_for_peer(
+                        &query.peer_id,
+                        "ended_while_offline",
+                        now_ms(),
+                    ));
+                }
+                let viewer = viewer_room_snapshot(&room.snapshot, &query.peer_id);
+                initial_messages.push(json!({ "type": "room_state", "room": viewer }).to_string());
+                room.broadcast_room_state(Some(&query.peer_id));
+            } else if query.round_id != room.round_id {
+                if !room.action_log_truncated {
+                    initial_messages.push(room.build_game_start_for_peer(&query.peer_id, true));
+                    initial_messages.extend(room.collect_replay_after_replayed(0));
+                    let viewer = viewer_room_snapshot(&room.snapshot, &query.peer_id);
+                    initial_messages.push(json!({ "type": "room_state", "room": viewer }).to_string());
+                    room.broadcast_room_state(Some(&query.peer_id));
+                } else {
+                    let ts = now_ms();
+                    let (aborted_snap, end_payload) =
+                        room.abort_unrecoverable_round("resync_failed", ts, Some(&query.peer_id));
+                    initial_messages.push(room.build_game_end_for_peer(
+                        &query.peer_id,
+                        "resync_failed",
+                        ts,
+                    ));
+                    let viewer = viewer_room_snapshot(&room.snapshot, &query.peer_id);
+                    initial_messages.push(json!({ "type": "room_state", "room": viewer }).to_string());
+                    aborted_pair = Some((aborted_snap, end_payload));
+                }
+            } else if room.can_replay_from(query.last_seq) {
+                initial_messages.extend(room.collect_replay_after(query.last_seq));
                 let viewer = viewer_room_snapshot(&room.snapshot, &query.peer_id);
                 initial_messages.push(json!({ "type": "room_state", "room": viewer }).to_string());
                 room.broadcast_room_state(Some(&query.peer_id));
@@ -3796,35 +5076,18 @@ async fn http_lan_room_ws(
                 initial_messages.push(json!({ "type": "room_state", "room": viewer }).to_string());
                 aborted_pair = Some((aborted_snap, end_payload));
             }
-        } else if room.can_replay_from(query.last_seq) {
-            initial_messages.extend(room.collect_replay_after(query.last_seq));
-            let viewer = viewer_room_snapshot(&room.snapshot, &query.peer_id);
-            initial_messages.push(json!({ "type": "room_state", "room": viewer }).to_string());
-            room.broadcast_room_state(Some(&query.peer_id));
-        } else {
-            let ts = now_ms();
-            let (aborted_snap, end_payload) =
-                room.abort_unrecoverable_round("resync_failed", ts, Some(&query.peer_id));
-            initial_messages.push(room.build_game_end_for_peer(
-                &query.peer_id,
-                "resync_failed",
-                ts,
-            ));
-            let viewer = viewer_room_snapshot(&room.snapshot, &query.peer_id);
-            initial_messages.push(json!({ "type": "room_state", "room": viewer }).to_string());
-            aborted_pair = Some((aborted_snap, end_payload));
-        }
 
-        let snap = room.snapshot.clone();
-        let aborted_event = aborted_pair.map(|(aborted_snap, end_payload)| {
-            if st.status == "in_game" {
-                st.status = "idle".to_owned();
-            }
-            (aborted_snap, end_payload, build_self_packet(&st, "announce"))
-        });
-        Ok::<_, ()>((gen, snap, member_seat, initial_messages, aborted_event))
+            let snap = room.snapshot.clone();
+            let aborted_event = aborted_pair.map(|(aborted_snap, end_payload)| {
+                if st.status == "in_game" {
+                    st.status = "idle".to_owned();
+                }
+                (aborted_snap, end_payload, build_self_packet(&st, "announce"))
+            });
+            Ok::<_, ()>((false, gen, snap, member_seat, initial_messages, aborted_event))
+        }
     };
-    let Ok((conn_gen, room_snap, member_seat, initial_messages, aborted_event)) = validation else {
+    let Ok((is_spec, conn_gen, room_snap, member_seat, initial_messages, aborted_event)) = validation else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "内部状态错误").into_response();
     };
     if let Some((aborted_snap, end_payload, packet)) = aborted_event {
@@ -3840,18 +5103,33 @@ async fn http_lan_room_ws(
     let peer_id = query.peer_id;
     ws.max_message_size(MAX_WS_MESSAGE_BYTES)
         .max_frame_size(MAX_WS_MESSAGE_BYTES)
-        .on_upgrade(move |socket| {
-            handle_host_ws_socket(
-                engine,
-                socket,
-                rx,
-                disconnect_rx,
-                room_id,
-                peer_id,
-                member_seat,
-                conn_gen,
-                initial_messages,
-            )
+        .on_upgrade(move |socket| async move {
+            if is_spec {
+                handle_host_spectator_ws_socket(
+                    engine,
+                    socket,
+                    rx,
+                    disconnect_rx,
+                    room_id,
+                    peer_id,
+                    conn_gen,
+                    initial_messages,
+                )
+                .await;
+            } else {
+                handle_host_ws_socket(
+                    engine,
+                    socket,
+                    rx,
+                    disconnect_rx,
+                    room_id,
+                    peer_id,
+                    member_seat,
+                    conn_gen,
+                    initial_messages,
+                )
+                .await;
+            }
         })
         .into_response()
 }
@@ -3925,8 +5203,13 @@ async fn retry_boss_control_state_or_evict(
                         .iter_mut()
                         .find(|m| m.peer_id == pid)
                     {
+                        let now = now_ms();
+                        let expires_at = now.saturating_add(MATCH_RECONNECT_TTL_MS);
                         m.connected = false;
                         let seat = m.seat;
+                        room.member_disconnect_deadlines
+                            .insert(pid.clone(), expires_at);
+                        room.recompute_reconnect_wait();
                         let snap = room.snapshot.clone();
                         let left_msg = json!({
                             "type": "peer_left",
@@ -3934,6 +5217,7 @@ async fn retry_boss_control_state_or_evict(
                             "peerId": pid,
                             "seat": seat,
                             "grace": true,
+                            "expiresAt": expires_at,
                         });
                         room.broadcast_raw(&left_msg.to_string(), Some(&pid));
                         room.broadcast_room_state(Some(&pid));
@@ -3968,8 +5252,26 @@ fn spawn_disconnect_grace_timer(
     seat: u8,
     conn_gen: u64,
 ) {
+    spawn_disconnect_grace_timer_with_secs(
+        engine,
+        room_id,
+        peer_id,
+        seat,
+        conn_gen,
+        DISCONNECT_GRACE_SECS,
+    );
+}
+
+fn spawn_disconnect_grace_timer_with_secs(
+    engine: LanArcade,
+    room_id: String,
+    peer_id: String,
+    seat: u8,
+    conn_gen: u64,
+    grace_secs: u64,
+) {
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(DISCONNECT_GRACE_SECS)).await;
+        tokio::time::sleep(Duration::from_secs(grace_secs.max(1))).await;
         let evicted = {
             let mut st = engine.0.state.lock().await;
             if let Some(room) = &mut st.room {
@@ -3986,6 +5288,8 @@ fn spawn_disconnect_grace_timer(
                         room.member_conn_gen.remove(&peer_id);
                         room.member_auth.remove(&peer_id);
                         room.member_disconnect.remove(&peer_id);
+                        room.member_disconnect_deadlines.remove(&peer_id);
+                        room.recompute_reconnect_wait();
                         let snap = room.snapshot.clone();
                         let left_msg = json!({
                             "type": "peer_left",
@@ -4012,6 +5316,109 @@ fn spawn_disconnect_grace_timer(
             engine.emit("room_state", json!({ "room": snap }));
         }
     });
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_host_spectator_ws_socket(
+    engine: LanArcade,
+    socket: WebSocket,
+    mut rx: mpsc::Receiver<String>,
+    mut disconnect_rx: oneshot::Receiver<()>,
+    room_id: String,
+    peer_id: String,
+    conn_gen: u64,
+    initial_messages: Vec<String>,
+) {
+    let (mut writer, mut reader) = socket.split();
+    let mut initial_failed = false;
+    for text in initial_messages {
+        tokio::select! {
+            _ = &mut disconnect_rx => {
+                initial_failed = true;
+                break;
+            }
+            res = writer.send(Message::Text(text.into())) => {
+                if res.is_err() {
+                    initial_failed = true;
+                    break;
+                }
+            }
+        }
+    }
+    if !initial_failed {
+        loop {
+            tokio::select! {
+                _ = &mut disconnect_rx => break,
+                outgoing = rx.recv() => {
+                    match outgoing {
+                        Some(text) => {
+                            tokio::select! {
+                                _ = &mut disconnect_rx => break,
+                                res = writer.send(Message::Text(text.into())) => {
+                                    if res.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        None => break,
+                    }
+                }
+                incoming = reader.next() => {
+                    match incoming {
+                        Some(Ok(Message::Text(text))) => {
+                            let raw = text.as_str();
+                            if raw.len() > MAX_WS_MESSAGE_BYTES {
+                                continue;
+                            }
+                            let Ok(msg) = serde_json::from_str::<Value>(raw) else {
+                                continue;
+                            };
+                            // 观战连接严格只读：仅允许 ping 与净化后的聊天消息。
+                            handle_host_incoming_ws_msg(&engine, &room_id, &peer_id, 255, msg, true).await;
+                        }
+                        Some(Ok(Message::Ping(bytes))) => {
+                            tokio::select! {
+                                _ = &mut disconnect_rx => break,
+                                res = writer.send(Message::Pong(bytes)) => {
+                                    if res.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    let updated = {
+        let mut st = engine.0.state.lock().await;
+        if let Some(room) = &mut st.room {
+            if room.snapshot.room_id == room_id
+                && room.spectator_conn_gen.get(&peer_id).copied() == Some(conn_gen)
+            {
+                room.spectator_senders.remove(&peer_id);
+                room.spectator_disconnect.remove(&peer_id);
+                room.spectator_conn_gen.remove(&peer_id);
+                room.spectator_auth.remove(&peer_id);
+                room.snapshot.spectators.retain(|s| s.peer_id != peer_id);
+                let snap = room.snapshot.clone();
+                room.broadcast_room_state(None);
+                Some(snap)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    if let Some(snap) = updated {
+        engine.emit("room_state", json!({ "room": snap }));
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4071,7 +5478,7 @@ async fn handle_host_ws_socket(
                             let Ok(msg) = serde_json::from_str::<Value>(raw) else {
                                 continue;
                             };
-                            handle_host_incoming_ws_msg(&engine, &room_id, &peer_id, seat, msg).await;
+                            handle_host_incoming_ws_msg(&engine, &room_id, &peer_id, seat, msg, false).await;
                         }
                         Some(Ok(Message::Ping(bytes))) => {
                             tokio::select! {
@@ -4091,13 +5498,15 @@ async fn handle_host_ws_socket(
         }
     }
 
-    // 断线宽限 25s：立即标记 connected=false 并通知 grace:true，25s 后仍未重连则回收座位。
+    // 断线宽限 20 分钟：立即标记 connected=false、记录截止时间并落盘快照，届满仍未重连则回收座位。
     let grace_info = {
         let mut st = engine.0.state.lock().await;
         if let Some(room) = &mut st.room {
             if room.snapshot.room_id == room_id
                 && room.member_conn_gen.get(&peer_id).copied() == Some(conn_gen)
             {
+                let now = now_ms();
+                let expires_at = now.saturating_add(MATCH_RECONNECT_TTL_MS);
                 room.member_senders.remove(&peer_id);
                 room.member_disconnect.remove(&peer_id);
                 if let Some(m) = room
@@ -4108,6 +5517,23 @@ async fn handle_host_ws_socket(
                 {
                     m.connected = false;
                 }
+                room.member_disconnect_deadlines
+                    .insert(peer_id.clone(), expires_at);
+                room.recompute_reconnect_wait();
+                let persist_rec = if room.snapshot.phase == "playing"
+                    && room.snapshot.game_key != "lounge"
+                {
+                    room.last_disk_flush_ms = now;
+                    Some(room.to_persisted_record(
+                        Some("waiting_reconnect"),
+                        Some("peer_disconnected".to_owned()),
+                        expires_at,
+                        None,
+                        now,
+                    ))
+                } else {
+                    None
+                };
                 let snap = room.snapshot.clone();
                 let left_msg = json!({
                     "type": "peer_left",
@@ -4115,10 +5541,11 @@ async fn handle_host_ws_socket(
                     "peerId": peer_id,
                     "seat": seat,
                     "grace": true,
+                    "expiresAt": expires_at,
                 });
                 room.broadcast_raw(&left_msg.to_string(), Some(&peer_id));
                 room.broadcast_room_state(Some(&peer_id));
-                Some((left_msg, snap))
+                Some((left_msg, snap, persist_rec))
             } else {
                 None
             }
@@ -4127,7 +5554,10 @@ async fn handle_host_ws_socket(
         }
     };
 
-    if let Some((left_msg, snap)) = grace_info {
+    if let Some((left_msg, snap, persist_rec)) = grace_info {
+        if let Some(rec) = persist_rec {
+            save_match_record_file(&engine.0.matches_dir, &rec);
+        }
         engine.emit("peer_left", left_msg);
         engine.emit("room_state", json!({ "room": snap }));
         spawn_disconnect_grace_timer(engine, room_id, peer_id, seat, conn_gen);
@@ -4140,6 +5570,7 @@ async fn handle_host_incoming_ws_msg(
     peer_id: &str,
     seat: u8,
     msg: Value,
+    is_spectator: bool,
 ) {
     let msg_type = msg.get("type").and_then(Value::as_str).unwrap_or("");
     match msg_type {
@@ -4153,6 +5584,9 @@ async fn handle_host_incoming_ws_msg(
             }
         }
         "ready" => {
+            if is_spectator {
+                return;
+            }
             let ready = msg.get("ready").and_then(Value::as_bool).unwrap_or(true);
             let snap = {
                 let mut st = engine.0.state.lock().await;
@@ -4177,6 +5611,9 @@ async fn handle_host_incoming_ws_msg(
             engine.emit("room_state", json!({ "room": snap }));
         }
         "game_action" => {
+            if is_spectator {
+                return;
+            }
             let action_type = msg
                 .get("actionType")
                 .and_then(Value::as_str)
@@ -4191,7 +5628,7 @@ async fn handle_host_incoming_ws_msg(
             }
             let payload = msg.get("payload").cloned().unwrap_or(Value::Null);
             let target_key = extract_rate_limit_target_key(&payload);
-            let forwarded = {
+            let (forwarded, persist_rec) = {
                 let mut st = engine.0.state.lock().await;
                 if !st.rate_limiter.allow(peer_id, &action_type, target_key) {
                     return;
@@ -4205,6 +5642,7 @@ async fn handle_host_incoming_ws_msg(
                 let is_playing = room.snapshot.phase == "playing";
                 let round_id = room.round_id;
                 let seq = if is_playing { room.next_action_seq } else { 0 };
+                let ts = now_ms();
                 let fwd = json!({
                     "type": "game_action",
                     "roomId": room_id,
@@ -4214,19 +5652,38 @@ async fn handle_host_incoming_ws_msg(
                     "fromSeat": seat,
                     "actionType": action_type,
                     "payload": payload,
-                    "ts": now_ms(),
+                    "ts": ts,
                 });
                 let fwd_str = fwd.to_string();
                 if fwd_str.len() > MAX_WS_MESSAGE_BYTES {
                     return;
                 }
+                let mut rec_opt = None;
                 if is_playing {
                     room.next_action_seq = room.next_action_seq.saturating_add(1);
                     room.record_action(round_id, seq, fwd_str.clone());
+                    if room.snapshot.game_key != "lounge" {
+                        let high_freq = is_high_freq_action(&action_type);
+                        if !high_freq
+                            || ts.saturating_sub(room.last_disk_flush_ms) >= DISK_FLUSH_THROTTLE_MS
+                        {
+                            room.last_disk_flush_ms = ts;
+                            rec_opt = Some(room.to_persisted_record(
+                                None,
+                                None,
+                                ts.saturating_add(MATCH_RECONNECT_TTL_MS),
+                                None,
+                                ts,
+                            ));
+                        }
+                    }
                 }
                 room.broadcast_raw(&fwd_str, Some(peer_id));
-                fwd
+                (fwd, rec_opt)
             };
+            if let Some(rec) = persist_rec {
+                save_match_record_file(&engine.0.matches_dir, &rec);
+            }
             engine.emit("game_action", forwarded);
         }
         "chat" => {
@@ -4275,16 +5732,28 @@ fn build_invite_status_payload(inv: &OutgoingInvite) -> Value {
     })
 }
 
+fn spectator_room_snapshot(room: &RoomSnapshot) -> RoomSnapshot {
+    let mut out = room.clone();
+    out.my_role = "spectator".to_owned();
+    out.my_seat = 255;
+    out.room_token.clear();
+    out.invites.clear();
+    out
+}
+
 fn viewer_room_snapshot(room: &RoomSnapshot, viewer_peer_id: &str) -> RoomSnapshot {
     let mut out = room.clone();
     if out.host_peer_id == viewer_peer_id {
         out.my_role = "host".to_owned();
         out.my_seat = 0;
-    } else {
+    } else if let Some(m) = out.members.iter().find(|m| m.peer_id == viewer_peer_id) {
         out.my_role = "guest".to_owned();
-        if let Some(m) = out.members.iter().find(|m| m.peer_id == viewer_peer_id) {
-            out.my_seat = m.seat;
-        }
+        out.my_seat = m.seat;
+        out.room_token.clear();
+        out.invites.clear();
+    } else {
+        out.my_role = "spectator".to_owned();
+        out.my_seat = 255;
         out.room_token.clear();
         out.invites.clear();
     }
@@ -4315,14 +5784,17 @@ fn normalize_room_for_peer(
     if rs.host_peer_id == my_id {
         rs.my_role = "host".to_owned();
         rs.my_seat = 0;
+    } else if let Some(m) = rs.members.iter().find(|m| m.peer_id == my_id) {
+        rs.my_role = "guest".to_owned();
+        rs.my_seat = m.seat;
+        rs.invites.clear();
+    } else if fallback_seat == 255 || rs.my_role == "spectator" {
+        rs.my_role = "spectator".to_owned();
+        rs.my_seat = 255;
+        rs.invites.clear();
     } else {
         rs.my_role = "guest".to_owned();
-        rs.my_seat = rs
-            .members
-            .iter()
-            .find(|m| m.peer_id == my_id)
-            .map(|m| m.seat)
-            .unwrap_or(fallback_seat);
+        rs.my_seat = fallback_seat;
         rs.invites.clear();
     }
     if rs.room_token.is_empty() && !fallback_token.is_empty() {
@@ -4410,6 +5882,141 @@ fn build_snapshot(st: &EngineState) -> Value {
         "invite": st.current_invite,
         "pendingJoin": st.pending_join,
     })
+}
+
+fn is_high_freq_action(action_type: &str) -> bool {
+    matches!(
+        action_type,
+        "state" | "tick" | "input" | "cursor" | "move_pos" | "frame" | "stroke_move"
+    )
+}
+
+fn is_safe_room_id(room_id: &str) -> bool {
+    !room_id.is_empty()
+        && room_id.len() <= 96
+        && room_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn match_record_path(matches_dir: &PathBuf, room_id: &str) -> Option<PathBuf> {
+    if !is_safe_room_id(room_id) {
+        return None;
+    }
+    Some(matches_dir.join(format!("{room_id}.json")))
+}
+
+fn save_match_record_file(matches_dir: &PathBuf, record: &PersistedMatchRecord) {
+    let Some(path) = match_record_path(matches_dir, &record.room_id) else {
+        return;
+    };
+    let _ = fs::create_dir_all(matches_dir);
+    let tmp = path.with_extension("json.tmp");
+    if let Ok(bytes) = serde_json::to_vec(record) {
+        if fs::write(&tmp, bytes).is_ok() {
+            let _ = fs::rename(&tmp, &path);
+        } else {
+            let _ = fs::remove_file(&tmp);
+        }
+    }
+    prune_match_records(matches_dir, MAX_SAVED_MATCHES);
+}
+
+fn load_match_record(matches_dir: &PathBuf, room_id: &str) -> Option<PersistedMatchRecord> {
+    let path = match_record_path(matches_dir, room_id)?;
+    let bytes = fs::read(path).ok()?;
+    serde_json::from_slice::<PersistedMatchRecord>(&bytes).ok()
+}
+
+fn delete_match_record_file(matches_dir: &PathBuf, room_id: &str) {
+    if let Some(path) = match_record_path(matches_dir, room_id) {
+        let _ = fs::remove_file(path);
+    }
+}
+
+fn prune_match_records(matches_dir: &PathBuf, max_keep: usize) {
+    let Ok(entries) = fs::read_dir(matches_dir) else {
+        return;
+    };
+    let now = now_ms();
+    let mut items: Vec<(bool, u64, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        if let Ok(bytes) = fs::read(&path) {
+            if let Ok(rec) = serde_json::from_slice::<PersistedMatchRecord>(&bytes) {
+                let recoverable = matches!(rec.phase.as_str(), "playing" | "waiting_reconnect")
+                    && rec.reconnect_expires_at > now;
+                items.push((recoverable, rec.updated_at, path));
+            }
+        }
+    }
+    if items.len() <= max_keep {
+        return;
+    }
+    // 优先保留仍在 20 分钟重连期内的记录，按 updated_at 倒序裁剪旧的已结束记录。
+    items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    for (_, _, stale_path) in items.into_iter().skip(max_keep) {
+        let _ = fs::remove_file(stale_path);
+    }
+}
+
+fn list_match_summaries(matches_dir: &PathBuf, now: u64) -> Vec<MatchRecordSummary> {
+    let Ok(entries) = fs::read_dir(matches_dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+        let Ok(rec) = serde_json::from_slice::<PersistedMatchRecord>(&bytes) else {
+            continue;
+        };
+        let recoverable = matches!(rec.phase.as_str(), "playing" | "waiting_reconnect")
+            && rec.reconnect_expires_at > now;
+        let player_names = rec
+            .members
+            .iter()
+            .filter(|m| !m.is_ai.unwrap_or(false))
+            .map(|m| m.nickname.clone())
+            .collect();
+        out.push(MatchRecordSummary {
+            room_id: rec.room_id,
+            room_code: rec.room_code,
+            game_key: rec.game_key,
+            game_title: rec.game_title,
+            my_role: rec.my_role,
+            my_seat: rec.my_seat,
+            host_peer_id: rec.host_peer_id,
+            round_id: rec.round_id,
+            phase: if !recoverable && matches!(rec.phase.as_str(), "playing" | "waiting_reconnect") {
+                "expired".to_owned()
+            } else {
+                rec.phase
+            },
+            status_reason: rec.status_reason,
+            started_at: rec.started_at,
+            updated_at: rec.updated_at,
+            ended_at: rec.ended_at,
+            reconnect_expires_at: rec.reconnect_expires_at,
+            recoverable,
+            action_count: rec.action_log.len(),
+            player_names,
+        });
+    }
+    out.sort_by(|a, b| {
+        b.recoverable
+            .cmp(&a.recoverable)
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+    });
+    out
 }
 
 fn build_self_packet(st: &EngineState, kind: &str) -> DiscoveryPacket {
@@ -5462,6 +7069,9 @@ mod tests {
             round_id: 0,
             fill_with_ai: false,
             boss_control: None,
+            spectators: Vec::new(),
+            paused_for_reconnect: None,
+            allow_spectate: Some(true),
             members: vec![
                 RoomMember {
                     peer_id: "host-a".to_owned(),
@@ -6028,6 +7638,7 @@ mod tests {
                 "actionType": "boss_stealth",
                 "payload": { "paused": true }
             }),
+            false,
         )
         .await;
         {
@@ -6497,5 +8108,283 @@ mod tests {
 
         let _ = fs::remove_dir_all(dir_h);
         let _ = fs::remove_dir_all(dir_g);
+    }
+
+    #[tokio::test]
+    async fn test_spectate_readonly_replay_and_leave() {
+        let dir_h = temp_dir("spec-host");
+        let dir_s = temp_dir("spec-viewer");
+        let host = LanArcade::new_for_test(dir_h.clone(), "房主");
+        let viewer = LanArcade::new_for_test(dir_s.clone(), "观众甲");
+
+        let host_port = bind_http_only(&host).await;
+        let created = host
+            .handle_host_call(
+                "lan.createRoom",
+                &json!({ "gameKey": "xiangqi", "gameTitle": "中国象棋", "maxPlayers": 2 }),
+                false,
+            )
+            .await
+            .unwrap();
+        let room_id = created["room"]["roomId"].as_str().unwrap().to_owned();
+        host.handle_host_call("lan.fillWithAi", &json!({ "fill": true }), false)
+            .await
+            .unwrap();
+        host.handle_host_call("lan.startGame", &json!({ "initData": { "seed": 42 } }), false)
+            .await
+            .unwrap();
+        host.handle_host_call(
+            "lan.sendAction",
+            &json!({ "actionType": "move", "payload": { "fr": 7, "fc": 7, "tr": 7, "tc": 4 } }),
+            false,
+        )
+        .await
+        .unwrap();
+
+        // /lan/info 应返回可观战房间摘要
+        let info = viewer
+            .handle_host_call(
+                "lan.getPeerRoomInfo",
+                &json!({ "host": "127.0.0.1", "port": host_port }),
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(info["room"]["roomId"], room_id);
+        assert_eq!(info["room"]["allowSpectate"], true);
+
+        // 观战加入应获得只读角色 myRole=spectator / mySeat=255
+        let mut viewer_events = viewer.subscribe();
+        let spec_res = viewer
+            .handle_host_call(
+                "lan.spectateRoom",
+                &json!({ "host": "127.0.0.1", "port": host_port, "roomId": room_id }),
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(spec_res["room"]["myRole"], "spectator");
+        assert_eq!(spec_res["room"]["mySeat"], 255);
+
+        // 等待观战 WS 收到重放开局与历史动作
+        let mut saw_start = false;
+        let mut saw_move = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while tokio::time::Instant::now() < deadline && (!saw_start || !saw_move) {
+            if let Ok(Ok(ev)) =
+                tokio::time::timeout(Duration::from_millis(300), viewer_events.recv()).await
+            {
+                if ev["event"] == "game_start" && ev["data"]["spectator"] == true {
+                    saw_start = true;
+                }
+                if ev["event"] == "game_action"
+                    && ev["data"]["actionType"] == "move"
+                    && ev["data"]["replayed"] == true
+                {
+                    saw_move = true;
+                }
+            }
+        }
+        assert!(saw_start, "spectator must receive recovered game_start");
+        assert!(saw_move, "spectator must receive replayed game_action");
+
+        // 观战本地调用 sendAction（非 chat）必须被拒绝
+        let err = viewer
+            .handle_host_call(
+                "lan.sendAction",
+                &json!({ "actionType": "move", "payload": { "fr": 0, "fc": 0, "tr": 0, "tc": 1 } }),
+                false,
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("只读"), "unexpected err: {err}");
+
+        // 纵深防御：即使绕过客户端直接调 WS 处理函数，观战动作仍被丢弃，不影响房主动作序号
+        let seq_before = host.0.state.lock().await.room.as_ref().unwrap().next_action_seq;
+        let viewer_id = viewer.0.state.lock().await.profile.peer_id.clone();
+        handle_host_incoming_ws_msg(
+            &host,
+            &room_id,
+            &viewer_id,
+            255,
+            json!({ "type": "game_action", "actionType": "move", "payload": { "cheat": true } }),
+            true,
+        )
+        .await;
+        let seq_after = host.0.state.lock().await.room.as_ref().unwrap().next_action_seq;
+        assert_eq!(seq_before, seq_after, "spectator WS action must be dropped");
+
+        // 退出观战后房主 spectators 列表清空
+        viewer.handle_host_call("lan.leaveRoom", &json!({}), false).await.unwrap();
+        let wait_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while tokio::time::Instant::now() < wait_deadline {
+            let cnt = host
+                .0
+                .state
+                .lock()
+                .await
+                .room
+                .as_ref()
+                .unwrap()
+                .snapshot
+                .spectators
+                .len();
+            if cnt == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        assert_eq!(
+            host.0.state.lock().await.room.as_ref().unwrap().snapshot.spectators.len(),
+            0
+        );
+
+        let _ = fs::remove_dir_all(dir_h);
+        let _ = fs::remove_dir_all(dir_s);
+    }
+
+    #[tokio::test]
+    async fn test_match_persistence_and_20min_host_crash_recovery() {
+        let dir_h = temp_dir("recover-host");
+        let host = LanArcade::new_for_test(dir_h.clone(), "房主R");
+        let host_id = host.0.state.lock().await.profile.peer_id.clone();
+
+        let created = host
+            .handle_host_call(
+                "lan.createRoom",
+                &json!({ "gameKey": "gomoku", "gameTitle": "五子棋", "maxPlayers": 2 }),
+                false,
+            )
+            .await
+            .unwrap();
+        let room_id = created["room"]["roomId"].as_str().unwrap().to_owned();
+        let room_token = created["room"]["roomToken"].as_str().unwrap().to_owned();
+
+        // 模拟一位已授权访客入座
+        {
+            let mut st = host.0.state.lock().await;
+            let room = st.room.as_mut().unwrap();
+            room.snapshot.members.push(RoomMember {
+                peer_id: "guest-x".to_owned(),
+                nickname: "访客X".to_owned(),
+                device_name: "PC-X".to_owned(),
+                seat: 1,
+                role: "guest".to_owned(),
+                connected: true,
+                is_ai: None,
+                ready: Some(true),
+            });
+            room.member_auth.insert(
+                "guest-x".to_owned(),
+                MemberAuth {
+                    token: "guest-tok-999".to_owned(),
+                    bound_ip: "127.0.0.1".to_owned(),
+                },
+            );
+        }
+
+        host.handle_host_call("lan.startGame", &json!({ "initData": { "boardSize": 15 } }), false)
+            .await
+            .unwrap();
+        host.handle_host_call(
+            "lan.sendAction",
+            &json!({ "actionType": "move", "payload": { "r": 7, "c": 7 } }),
+            false,
+        )
+        .await
+        .unwrap();
+
+        // 确认磁盘上已写入 20 分钟有效期的对局记录
+        let list_res = host.handle_host_call("lan.listMatchRecords", &json!({}), false).await.unwrap();
+        let records = list_res["records"].as_array().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["recoverable"], true);
+        assert_eq!(records[0]["actionCount"], 1);
+        assert!(
+            records[0]["reconnectExpiresAt"].as_u64().unwrap() > now_ms() + 19 * 60 * 1000,
+            "reconnect TTL should be ~20 minutes"
+        );
+
+        // 模拟整个桌面端闪退后重启：用相同 data_dir 与 peer_id 创建新实例
+        let mut restarted_profile = load_or_create_profile(&dir_h.join(PROFILE_FILE_NAME));
+        restarted_profile.peer_id = host_id.clone();
+        let restarted = LanArcade::build_internal(None, dir_h.join(PROFILE_FILE_NAME), restarted_profile);
+
+        let snap = restarted.snapshot().await;
+        let rec_list = snap["recoverableMatches"].as_array().unwrap();
+        assert_eq!(rec_list.len(), 1);
+        assert_eq!(rec_list[0]["roomId"], room_id);
+
+        let mut events = restarted.subscribe();
+        let resumed = restarted
+            .handle_host_call("lan.resumeMatch", &json!({ "roomId": room_id }), false)
+            .await
+            .unwrap();
+        assert_eq!(resumed["ok"], true);
+        assert_eq!(resumed["mode"], "host_resumed");
+        assert_eq!(resumed["room"]["roomToken"], room_token);
+        assert!(resumed["room"]["pausedForReconnect"].is_object());
+
+        // 校验访客凭证已完整恢复，且恢复时回放了历史动作
+        {
+            let st = restarted.0.state.lock().await;
+            let room = st.room.as_ref().unwrap();
+            assert_eq!(
+                room.member_auth.get("guest-x").map(|a| a.token.as_str()),
+                Some("guest-tok-999")
+            );
+            assert_eq!(room.action_log.len(), 1);
+        }
+        let ev1 = events.try_recv().unwrap();
+        let ev2 = events.try_recv().unwrap();
+        assert_eq!(ev1["event"], "game_start");
+        assert_eq!(ev1["data"]["recovered"], true);
+        assert_eq!(ev2["event"], "game_action");
+        assert_eq!(ev2["data"]["replayed"], true);
+
+        // 结束对局后状态变为 completed，不可再恢复，但历史记录仍保留；删除后清空
+        restarted
+            .handle_host_call("lan.endGame", &json!({ "reason": "finished" }), false)
+            .await
+            .unwrap();
+        let after_end = restarted.handle_host_call("lan.listMatchRecords", &json!({}), false).await.unwrap();
+        assert_eq!(after_end["records"][0]["phase"], "completed");
+        assert_eq!(after_end["records"][0]["recoverable"], false);
+        assert!(
+            restarted
+                .handle_host_call("lan.resumeMatch", &json!({ "roomId": room_id }), false)
+                .await
+                .is_err()
+        );
+        restarted
+            .handle_host_call("lan.deleteMatchRecord", &json!({ "roomId": room_id }), false)
+            .await
+            .unwrap();
+        let after_del = restarted.handle_host_call("lan.listMatchRecords", &json!({}), false).await.unwrap();
+        assert!(after_del["records"].as_array().unwrap().is_empty());
+
+        let _ = fs::remove_dir_all(dir_h);
+    }
+
+    async fn bind_http_only(engine: &LanArcade) -> u16 {
+        let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        {
+            let mut st = engine.0.state.lock().await;
+            st.signal_port = port;
+            st.local_ips = vec![Ipv4Addr::new(127, 0, 0, 1)];
+            st.running = true;
+        }
+        let router = engine.build_router();
+        tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+        port
     }
 }

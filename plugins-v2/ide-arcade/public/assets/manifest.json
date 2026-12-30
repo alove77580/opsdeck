@@ -1,0 +1,1016 @@
+{
+  "version": 1,
+  "generatedFrom": "verified open-source GitHub repositories",
+  "categories": {
+    "cards": {
+      "count": 56,
+      "totalBytes": 595853,
+      "sourceId": "letele-playing-cards + austingabriel-pd-playing-cards (jokers)",
+      "license": "CC0-1.0",
+      "aspectRatio": "5:7",
+      "files": {
+        "cards/spade_3.svg": {
+          "bytes": 1527,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/spade_4.svg": {
+          "bytes": 1540,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/spade_5.svg": {
+          "bytes": 1682,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/spade_6.svg": {
+          "bytes": 1745,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/spade_7.svg": {
+          "bytes": 1750,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/spade_8.svg": {
+          "bytes": 1822,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/spade_9.svg": {
+          "bytes": 1965,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/spade_10.svg": {
+          "bytes": 2002,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/spade_11.svg": {
+          "bytes": 43355,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/spade_12.svg": {
+          "bytes": 38816,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/spade_13.svg": {
+          "bytes": 63309,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/spade_14.svg": {
+          "bytes": 1654,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/spade_15.svg": {
+          "bytes": 1429,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/heart_3.svg": {
+          "bytes": 1480,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/heart_4.svg": {
+          "bytes": 1493,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/heart_5.svg": {
+          "bytes": 1635,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/heart_6.svg": {
+          "bytes": 1698,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/heart_7.svg": {
+          "bytes": 1703,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/heart_8.svg": {
+          "bytes": 1775,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/heart_9.svg": {
+          "bytes": 1918,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/heart_10.svg": {
+          "bytes": 1955,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/heart_11.svg": {
+          "bytes": 38703,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/heart_12.svg": {
+          "bytes": 47740,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/heart_13.svg": {
+          "bytes": 51014,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/heart_14.svg": {
+          "bytes": 1272,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/heart_15.svg": {
+          "bytes": 1382,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/club_3.svg": {
+          "bytes": 1537,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/club_4.svg": {
+          "bytes": 1550,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/club_5.svg": {
+          "bytes": 1692,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/club_6.svg": {
+          "bytes": 1755,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/club_7.svg": {
+          "bytes": 1761,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/club_8.svg": {
+          "bytes": 1834,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/club_9.svg": {
+          "bytes": 1983,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/club_10.svg": {
+          "bytes": 2028,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/club_11.svg": {
+          "bytes": 37378,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/club_12.svg": {
+          "bytes": 42328,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/club_13.svg": {
+          "bytes": 37795,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/club_14.svg": {
+          "bytes": 1329,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/club_15.svg": {
+          "bytes": 1439,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/diamond_3.svg": {
+          "bytes": 1410,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/diamond_4.svg": {
+          "bytes": 1423,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/diamond_5.svg": {
+          "bytes": 1565,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/diamond_6.svg": {
+          "bytes": 1628,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/diamond_7.svg": {
+          "bytes": 1633,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/diamond_8.svg": {
+          "bytes": 1705,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/diamond_9.svg": {
+          "bytes": 1848,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/diamond_10.svg": {
+          "bytes": 1885,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/diamond_11.svg": {
+          "bytes": 32476,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/diamond_12.svg": {
+          "bytes": 43274,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/diamond_13.svg": {
+          "bytes": 34053,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/diamond_14.svg": {
+          "bytes": 1202,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/diamond_15.svg": {
+          "bytes": 1312,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/joker_black.svg": {
+          "bytes": 9307,
+          "viewBox": "0 0 1500 2100",
+          "license": "CC0-1.0",
+          "sourceId": "austingabriel-pd-playing-cards"
+        },
+        "cards/joker_red.svg": {
+          "bytes": 9375,
+          "viewBox": "0 0 1500 2100",
+          "license": "CC0-1.0",
+          "sourceId": "austingabriel-pd-playing-cards"
+        },
+        "cards/back_dark.svg": {
+          "bytes": 493,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        },
+        "cards/back_classic.svg": {
+          "bytes": 491,
+          "viewBox": "-120 -168 240 336",
+          "license": "CC0-1.0",
+          "sourceId": "letele-playing-cards"
+        }
+      }
+    },
+    "mahjong_light": {
+      "count": 36,
+      "totalBytes": 470634,
+      "sourceId": "fluffystuff-riichi-mahjong-tiles",
+      "license": "CC0-1.0",
+      "aspectRatio": "3:4",
+      "requiresFrontLayer": true,
+      "files": {
+        "mahjong/light/0.svg": {
+          "bytes": 8668,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/light/1.svg": {
+          "bytes": 9040,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/light/2.svg": {
+          "bytes": 9512,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/light/3.svg": {
+          "bytes": 9922,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/light/4.svg": {
+          "bytes": 11153,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/light/5.svg": {
+          "bytes": 10073,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/light/6.svg": {
+          "bytes": 9140,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/light/7.svg": {
+          "bytes": 9082,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/light/8.svg": {
+          "bytes": 9654,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/light/9.svg": {
+          "bytes": 9990,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/light/10.svg": {
+          "bytes": 7665,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/light/11.svg": {
+          "bytes": 9332,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/light/12.svg": {
+          "bytes": 11379,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/light/13.svg": {
+          "bytes": 13425,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/light/14.svg": {
+          "bytes": 14993,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/light/15.svg": {
+          "bytes": 18967,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/light/16.svg": {
+          "bytes": 19032,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/light/17.svg": {
+          "bytes": 21082,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/light/18.svg": {
+          "bytes": 42842,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/light/19.svg": {
+          "bytes": 9956,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/light/20.svg": {
+          "bytes": 13591,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/light/21.svg": {
+          "bytes": 17458,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/light/22.svg": {
+          "bytes": 20312,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/light/23.svg": {
+          "bytes": 23773,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/light/24.svg": {
+          "bytes": 22107,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/light/25.svg": {
+          "bytes": 23941,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/light/26.svg": {
+          "bytes": 27556,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/light/27.svg": {
+          "bytes": 6705,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/light/28.svg": {
+          "bytes": 7500,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/light/29.svg": {
+          "bytes": 6129,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/light/30.svg": {
+          "bytes": 5762,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/light/31.svg": {
+          "bytes": 5210,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/light/32.svg": {
+          "bytes": 10308,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/light/33.svg": {
+          "bytes": 3118,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/light/front.svg": {
+          "bytes": 6767,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/light/back.svg": {
+          "bytes": 5490,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        }
+      }
+    },
+    "mahjong_dark": {
+      "count": 36,
+      "totalBytes": 470156,
+      "sourceId": "fluffystuff-riichi-mahjong-tiles",
+      "license": "CC0-1.0",
+      "aspectRatio": "3:4",
+      "requiresFrontLayer": true,
+      "files": {
+        "mahjong/dark/0.svg": {
+          "bytes": 8650,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/dark/1.svg": {
+          "bytes": 9022,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/dark/2.svg": {
+          "bytes": 9494,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/dark/3.svg": {
+          "bytes": 9904,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/dark/4.svg": {
+          "bytes": 11153,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/dark/5.svg": {
+          "bytes": 10055,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/dark/6.svg": {
+          "bytes": 9140,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/dark/7.svg": {
+          "bytes": 9064,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/dark/8.svg": {
+          "bytes": 9636,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/dark/9.svg": {
+          "bytes": 10294,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/dark/10.svg": {
+          "bytes": 7597,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/dark/11.svg": {
+          "bytes": 9267,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/dark/12.svg": {
+          "bytes": 11310,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/dark/13.svg": {
+          "bytes": 13361,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/dark/14.svg": {
+          "bytes": 14984,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/dark/15.svg": {
+          "bytes": 16965,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/dark/16.svg": {
+          "bytes": 19041,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/dark/17.svg": {
+          "bytes": 21013,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/dark/18.svg": {
+          "bytes": 42830,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/dark/19.svg": {
+          "bytes": 9938,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/dark/20.svg": {
+          "bytes": 13591,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/dark/21.svg": {
+          "bytes": 17553,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/dark/22.svg": {
+          "bytes": 20338,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/dark/23.svg": {
+          "bytes": 23894,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/dark/24.svg": {
+          "bytes": 22107,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/dark/25.svg": {
+          "bytes": 23941,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/dark/26.svg": {
+          "bytes": 27748,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/dark/27.svg": {
+          "bytes": 6705,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/dark/28.svg": {
+          "bytes": 7500,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/dark/29.svg": {
+          "bytes": 6129,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/dark/30.svg": {
+          "bytes": 5762,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/dark/31.svg": {
+          "bytes": 5210,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/dark/32.svg": {
+          "bytes": 10308,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/dark/33.svg": {
+          "bytes": 3118,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/dark/front.svg": {
+          "bytes": 6767,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        },
+        "mahjong/dark/back.svg": {
+          "bytes": 6767,
+          "viewBox": "0 0 300 400",
+          "license": "CC0-1.0"
+        }
+      }
+    },
+    "gomoku": {
+      "count": 3,
+      "totalBytes": 147350,
+      "sourceId": "atarnowsky-go-assets",
+      "license": "CC-BY-SA-4.0",
+      "files": {
+        "gomoku/stone_black.png": {
+          "bytes": 21042,
+          "width": 128,
+          "height": 128,
+          "mode": "RGBA",
+          "license": "CC-BY-SA-4.0"
+        },
+        "gomoku/stone_white.png": {
+          "bytes": 22886,
+          "width": 128,
+          "height": 128,
+          "mode": "RGBA",
+          "license": "CC-BY-SA-4.0"
+        },
+        "gomoku/board_wood_light.jpg": {
+          "bytes": 103422,
+          "width": 768,
+          "height": 768,
+          "mode": "RGB",
+          "license": "CC-BY-SA-4.0"
+        }
+      }
+    },
+    "xiangqi_flat": {
+      "count": 14,
+      "totalBytes": 27248,
+      "sourceId": "hartwork-xiangqi-setup-ccbridge",
+      "license": "CC0-1.0",
+      "script": "Simplified Chinese",
+      "files": {
+        "xiangqi/flat/r_k.svg": {
+          "bytes": 2716,
+          "viewBox": "0 0 56.568542 56.568542",
+          "license": "CC0-1.0"
+        },
+        "xiangqi/flat/r_a.svg": {
+          "bytes": 1229,
+          "viewBox": "0 0 56.568542 56.568542",
+          "license": "CC0-1.0"
+        },
+        "xiangqi/flat/r_e.svg": {
+          "bytes": 1599,
+          "viewBox": "0 0 56.568542 56.568542",
+          "license": "CC0-1.0"
+        },
+        "xiangqi/flat/r_h.svg": {
+          "bytes": 1712,
+          "viewBox": "0 0 56.568542 56.568542",
+          "license": "CC0-1.0"
+        },
+        "xiangqi/flat/r_r.svg": {
+          "bytes": 1598,
+          "viewBox": "0 0 56.568542 56.568542",
+          "license": "CC0-1.0"
+        },
+        "xiangqi/flat/r_c.svg": {
+          "bytes": 2276,
+          "viewBox": "0 0 56.568542 56.568542",
+          "license": "CC0-1.0"
+        },
+        "xiangqi/flat/r_p.svg": {
+          "bytes": 1573,
+          "viewBox": "0 0 56.568542 56.568542",
+          "license": "CC0-1.0"
+        },
+        "xiangqi/flat/b_k.svg": {
+          "bytes": 3482,
+          "viewBox": "0 0 56.568542 56.568542",
+          "license": "CC0-1.0"
+        },
+        "xiangqi/flat/b_a.svg": {
+          "bytes": 1228,
+          "viewBox": "0 0 56.568542 56.568542",
+          "license": "CC0-1.0"
+        },
+        "xiangqi/flat/b_e.svg": {
+          "bytes": 2531,
+          "viewBox": "0 0 56.568542 56.568542",
+          "license": "CC0-1.0"
+        },
+        "xiangqi/flat/b_h.svg": {
+          "bytes": 1630,
+          "viewBox": "0 0 56.568542 56.568542",
+          "license": "CC0-1.0"
+        },
+        "xiangqi/flat/b_r.svg": {
+          "bytes": 1598,
+          "viewBox": "0 0 56.568542 56.568542",
+          "license": "CC0-1.0"
+        },
+        "xiangqi/flat/b_c.svg": {
+          "bytes": 2275,
+          "viewBox": "0 0 56.568542 56.568542",
+          "license": "CC0-1.0"
+        },
+        "xiangqi/flat/b_p.svg": {
+          "bytes": 1801,
+          "viewBox": "0 0 56.568542 56.568542",
+          "license": "CC0-1.0"
+        }
+      }
+    },
+    "xiangqi_wood": {
+      "count": 14,
+      "totalBytes": 754932,
+      "sourceId": "kadagaden-chess-pieces",
+      "license": "CC-BY-4.0",
+      "script": "Traditional Chinese",
+      "files": {
+        "xiangqi/wood/r_k.svg": {
+          "bytes": 52543,
+          "viewBox": "0 0 159.20599 160.52609",
+          "license": "CC-BY-4.0"
+        },
+        "xiangqi/wood/r_a.svg": {
+          "bytes": 50646,
+          "viewBox": "0 0 159.20599 160.52609",
+          "license": "CC-BY-4.0"
+        },
+        "xiangqi/wood/r_e.svg": {
+          "bytes": 52400,
+          "viewBox": "0 0 159.20599 160.52609",
+          "license": "CC-BY-4.0"
+        },
+        "xiangqi/wood/r_h.svg": {
+          "bytes": 52835,
+          "viewBox": "0 0 159.20599 160.52609",
+          "license": "CC-BY-4.0"
+        },
+        "xiangqi/wood/r_r.svg": {
+          "bytes": 52743,
+          "viewBox": "0 0 159.20599 160.52609",
+          "license": "CC-BY-4.0"
+        },
+        "xiangqi/wood/r_c.svg": {
+          "bytes": 53319,
+          "viewBox": "0 0 159.20599 160.52609",
+          "license": "CC-BY-4.0"
+        },
+        "xiangqi/wood/r_p.svg": {
+          "bytes": 50066,
+          "viewBox": "0 0 159.20599 160.52609",
+          "license": "CC-BY-4.0"
+        },
+        "xiangqi/wood/b_k.svg": {
+          "bytes": 56637,
+          "viewBox": "0 0 159.20599 160.52609",
+          "license": "CC-BY-4.0"
+        },
+        "xiangqi/wood/b_a.svg": {
+          "bytes": 53486,
+          "viewBox": "0 0 159.20599 160.52609",
+          "license": "CC-BY-4.0"
+        },
+        "xiangqi/wood/b_e.svg": {
+          "bytes": 56358,
+          "viewBox": "0 0 159.20599 160.52609",
+          "license": "CC-BY-4.0"
+        },
+        "xiangqi/wood/b_h.svg": {
+          "bytes": 56497,
+          "viewBox": "0 0 159.20599 160.52609",
+          "license": "CC-BY-4.0"
+        },
+        "xiangqi/wood/b_r.svg": {
+          "bytes": 56403,
+          "viewBox": "0 0 159.20599 160.52609",
+          "license": "CC-BY-4.0"
+        },
+        "xiangqi/wood/b_c.svg": {
+          "bytes": 56214,
+          "viewBox": "0 0 159.20599 160.52609",
+          "license": "CC-BY-4.0"
+        },
+        "xiangqi/wood/b_p.svg": {
+          "bytes": 54785,
+          "viewBox": "0 0 159.20599 160.52609",
+          "license": "CC-BY-4.0"
+        }
+      }
+    },
+    "sfx": {
+      "count": 2,
+      "totalBytes": 12941,
+      "sourceId": "meldrumjon-xiangqi-sfx",
+      "license": "CC0-1.0",
+      "files": {
+        "sfx/chess_move.mp3": {
+          "bytes": 6314,
+          "durationSec": 0.447,
+          "format": "mp3 (mono 44.1kHz 96kbps)",
+          "license": "CC0-1.0"
+        },
+        "sfx/chess_capture.mp3": {
+          "bytes": 6627,
+          "durationSec": 0.489,
+          "format": "mp3 (mono 44.1kHz 96kbps)",
+          "license": "CC0-1.0"
+        }
+      }
+    }
+  },
+  "sources": [
+    {
+      "id": "letele-playing-cards",
+      "repo": "https://github.com/letele/playing-cards",
+      "artworkOrigin": "Adrian Kennard (RevK) SVG playing cards (https://www.me.uk/cards/)",
+      "license": "CC0-1.0",
+      "licenseFile": "LICENSE (CC0 1.0 Universal)",
+      "attributionRequired": false,
+      "usage": "cards/{spade,heart,club,diamond}_{3..15}.svg (52 cards), cards/back_dark.svg, cards/back_classic.svg"
+    },
+    {
+      "id": "austingabriel-pd-playing-cards",
+      "repo": "https://github.com/AustinGabriel/Public-Domain-and-CC0-Playing-Cards",
+      "license": "CC0-1.0",
+      "licenseFile": "LICENSE (CC0 1.0 Universal)",
+      "attributionRequired": false,
+      "usage": "cards/joker_black.svg, cards/joker_red.svg"
+    },
+    {
+      "id": "fluffystuff-riichi-mahjong-tiles",
+      "repo": "https://github.com/FluffyStuff/riichi-mahjong-tiles",
+      "license": "CC0-1.0",
+      "licenseFile": "LICENSE.md (Public Domain / CC0 1.0)",
+      "attributionRequired": false,
+      "usage": "mahjong/light/*.svg & mahjong/dark/*.svg (36 tiles each: 0..33 + front.svg + back.svg)"
+    },
+    {
+      "id": "atarnowsky-go-assets",
+      "repo": "https://github.com/atarnowsky/go-assets",
+      "author": "Andreas Tarnowsky",
+      "license": "CC-BY-SA-4.0",
+      "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "attributionRequired": true,
+      "usage": "gomoku/board_wood_light.jpg (768x768 from wood_1024.jpg), gomoku/stone_black.png, gomoku/stone_white.png"
+    },
+    {
+      "id": "hartwork-xiangqi-setup-ccbridge",
+      "repo": "https://github.com/hartwork/xiangqi-setup",
+      "theme": "xiangqi_setup/themes/pieces/ccbridge_3_0_beta4_default_preview_remake",
+      "author": "Sebastian Pipping (derived from Noto Sans T Chinese Medium outlines)",
+      "license": "CC0-1.0",
+      "licenseFile": "xiangqi_setup/themes/pieces/ccbridge_3_0_beta4_default_preview_remake/LICENSE.json",
+      "attributionRequired": false,
+      "note": "Only CC0-1.0 SVG piece theme copied; no AGPL-3.0+ Python code copied.",
+      "usage": "xiangqi/flat/*.svg (14 pieces, Simplified Chinese)"
+    },
+    {
+      "id": "kadagaden-chess-pieces",
+      "repo": "https://github.com/Kadagaden/chess-pieces",
+      "theme": "xiangqi_gmchess_style_wood",
+      "author": "Kadagaden (vector remake of gmchess piece set)",
+      "license": "CC-BY-4.0",
+      "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+      "attributionRequired": true,
+      "usage": "xiangqi/wood/*.svg (14 pieces, Traditional Chinese)"
+    },
+    {
+      "id": "meldrumjon-xiangqi-sfx",
+      "repo": "https://github.com/MeldrumJon/Xiangqi",
+      "audioOrigin": "KaterinaGalasova's board game sounds (https://freesound.org/people/KaterinaGalasova/sounds/461931/)",
+      "license": "CC0-1.0",
+      "licenseNote": "README declares images and sounds are CC0 1.0 (stored under res/ in repository). No GPL-2.0 source code copied.",
+      "attributionRequired": false,
+      "usage": "sfx/chess_move.mp3, sfx/chess_capture.mp3"
+    }
+  ],
+  "notes": [
+    "All SVGs are optimized losslessly (XML boilerplate, comments, editor metadata, and unused namespaces removed; zero path coordinate mutation).",
+    "Playing cards: Used letele/playing-cards (CC0-1.0) for the 52 standard cards + 2 card backs (back_dark.svg, back_classic.svg), keeping total asset bundle under 2.5 MB (hayeah/playing-cards-assets raw SVGs are 8.2 MB; AustinGabriel full raw SVGs are 6.1 MB). Removed the QR code path and www.me.uk/cards/ text watermark from spade_14.svg. Used cleaner CC0-1.0 crown jokers from AustinGabriel/Public-Domain-and-CC0-Playing-Cards for joker_black.svg and joker_red.svg.",
+    "Mahjong tiles: FluffyStuff/riichi-mahjong-tiles 0.svg..33.svg are transparent face overlays (33.svg = Haku/白板 is blank). Render front.svg underneath every tile face, and use back.svg for concealed tiles.",
+    "Gomoku stones & wood board: Used 128x128 slate/shell stones (style_a) from atarnowsky/go-assets (CC-BY-SA-4.0) instead of 68x68/67x67 SabakiHQ/theme-photorealistic PNGs for sharper HiDPI rendering. board_wood_light.jpg is resized from wood_1024.jpg to 768x768 (JPEG q=82, progressive) for compact offline size.",
+    "Xiangqi flat theme: CC0-1.0 ccbridge_3_0_beta4_default_preview_remake (Simplified Chinese; red advisor uses 士 rather than 仕). Added missing viewBox=\"0 0 56.568542 56.568542\" for clean responsive scaling.",
+    "Xiangqi wood theme: CC-BY-4.0 Kadagaden/chess-pieces xiangqi_gmchess_style_wood (Traditional Chinese carved wood style: 帥/仕/相/馬/車/炮/兵, 將/士/象/馬/車/砲/卒).",
+    "Xiangqi SFX: Converted res/move.wav and res/capture.wav (CC0-1.0) to mono 44.1 kHz 96 kbps MP3 for cross-browser / WKWebView compatibility and minimal size.",
+    "Missing/omitted optional items: None for core sets."
+  ],
+  "totalFiles": 161,
+  "totalBytes": 2479114
+}

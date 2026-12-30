@@ -1,0 +1,101 @@
+# 第三方开源素材与署名说明（THIRD-PARTY-ASSETS）
+
+本插件 `ide-arcade` 的 `public/assets/` 目录仅包含经过逐项许可证核验的开源视觉与音效素材（离线就绪，共 161 个素材文件 + `manifest.json`，总计约 **2.48 MB / 2.40 MiB**）。所有 SVG 仅执行无损 XML 清理（移除声明、注释、编辑器元数据与未使用的命名空间），**未改动任何路径坐标**。
+
+---
+
+## 需强制署名的素材（CC BY / CC BY-SA）
+
+### 1. 五子棋 / 围棋木纹棋盘与写实棋子（CC BY-SA 4.0）
+- **来源仓库**：https://github.com/atarnowsky/go-assets
+- **作者**：Andreas Tarnowsky（Copyright © 2016）
+- **许可证**：[Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)](https://creativecommons.org/licenses/by-sa/4.0/)（已核验仓库根目录 `LICENSE` 与 `README.md`）
+- **使用文件**：
+  - `public/assets/gomoku/stone_black.png`（原 `images/stones/style_a/128x128/black_00.png`，128×128 RGBA）
+  - `public/assets/gomoku/stone_white.png`（原 `images/stones/style_a/128x128/white_00.png`，128×128 RGBA）
+  - `public/assets/gomoku/board_wood_light.jpg`（由原 `images/board/wood_1024.jpg` 缩放为 768×768 JPEG q=82 渐进式以控制离线体积）
+- **署名声明**：
+  > 本项目五子棋/围棋部分图像素材来自 [go-assets](https://github.com/atarnowsky/go-assets)（作者 Andreas Tarnowsky），依据 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) 许可使用。本目录中对 `board_wood_light.jpg` 进行了尺寸缩放与压缩，如对素材本身进行再分发与改编，需遵循相同许可方式（ShareAlike）。
+- **选型说明**：相较 `SabakiHQ/theme-photorealistic` 的 68×68 / 67×67 像素棋子，`go-assets` 的 128×128 `style_a` 蛤壳白子与云子黑子在高分屏下更清晰细腻，因此未拷贝 `SabakiHQ/theme-photorealistic`。
+
+### 2. 中国象棋木质立体棋子（CC BY 4.0）
+- **来源仓库**：https://github.com/Kadagaden/chess-pieces
+- **子目录**：`xiangqi_gmchess_style_wood`（gmchess 棋子风格的矢量 SVG 重制版，繁体字：帥/仕/相/馬/車/炮/兵、將/士/象/馬/車/砲/卒）
+- **作者**：Kadagaden
+- **许可证**：[Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/)（已核验仓库根目录 `LICENSE.txt` 与 `README.md`）
+- **使用文件**：
+  - `public/assets/xiangqi/wood/r_k.svg`、`r_a.svg`、`r_e.svg`、`r_h.svg`、`r_r.svg`、`r_c.svg`、`r_p.svg`
+  - `public/assets/xiangqi/wood/b_k.svg`、`b_a.svg`、`b_e.svg`、`b_h.svg`、`b_r.svg`、`b_c.svg`、`b_p.svg`
+  - （文件名映射：`red/black_bishop` → `e`，`knight` → `h`，`rook` → `r`）
+- **署名声明**：
+  > 本项目中国象棋木质棋子 SVG 来自 [Kadagaden/chess-pieces](https://github.com/Kadagaden/chess-pieces)（`xiangqi_gmchess_style_wood`），依据 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 许可使用。
+
+---
+
+## 公有领域 / CC0 1.0 素材（无需强制署名，在此保留完整来源记录）
+
+### 3. 扑克牌（52 张标准牌 + 2 张牌背，CC0 1.0）
+- **来源仓库**：https://github.com/letele/playing-cards
+- **原始图形来源**：Adrian Kennard (RevK) SVG playing cards（https://www.me.uk/cards/）
+- **许可证**：[CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/)（已核验仓库根目录 `LICENSE`）
+- **使用文件**：
+  - `public/assets/cards/{spade,heart,club,diamond}_{3..15}.svg`（共 52 张；11=J、12=Q、13=K、14=A、15=2）
+  - `public/assets/cards/back_dark.svg`（原 `assets/B-1.svg`）
+  - `public/assets/cards/back_classic.svg`（原 `assets/B-2.svg`）
+- **改动与选型说明**：
+  - 移除 `spade_14.svg`（黑桃 A）内嵌的二维码路径与 `www.me.uk/cards/` 文本水印；将 `preserveAspectRatio="none"` 统一调整为 `xMidYMid meet` 以防止拉伸变形。
+  - 未使用 `hayeah/playing-cards-assets`（MIT，但 54 张原始 SVG 达 8.2 MB）与 `AustinGabriel/Public-Domain-and-CC0-Playing-Cards` 整套 SVG（6.1 MB），以便在保持纯矢量高清画质的同时将总离线体积控制在 2.5 MB 以内。
+
+### 4. 扑克牌大小王（2 张，CC0 1.0）
+- **来源仓库**：https://github.com/AustinGabriel/Public-Domain-and-CC0-Playing-Cards
+- **许可证**：[CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/)（已核验仓库根目录 `LICENSE` 与 `README.md`）
+- **使用文件**：
+  - `public/assets/cards/joker_black.svg`（原 `svg cards/card fronts/jokers/black joker.svg`）
+  - `public/assets/cards/joker_red.svg`（原 `svg cards/card fronts/jokers/red joker.svg`）
+- **改动说明**：为卡片白色底板补加细深色描边（`stroke:#222;stroke-width:4`），并将 `preserveAspectRatio` 调整为 `xMidYMid meet`。
+
+### 5. 麻将牌面（浅色与暗黑两套，各 36 张，CC0 1.0）
+- **来源仓库**：https://github.com/FluffyStuff/riichi-mahjong-tiles
+- **许可证**：[CC0 1.0 Universal / Public Domain](https://creativecommons.org/publicdomain/zero/1.0/)（已核验仓库根目录 `LICENSE.md` 与 `README.md`）
+- **使用文件**：
+  - `public/assets/mahjong/light/`（源自 `Regular/`）与 `public/assets/mahjong/dark/`（源自 `Black/`）
+  - `0.svg`–`8.svg`：一万–九万（Man1–Man9）
+  - `9.svg`–`17.svg`：一筒–九筒（Pin1–Pin9）
+  - `18.svg`–`26.svg`：一条–九条（Sou1–Sou9）
+  - `27.svg`：东（Ton）、`28.svg`：南（Nan）、`29.svg`：西（Shaa）、`30.svg`：北（Pei）
+  - `31.svg`：红中（Chun）、`32.svg`：发财（Hatsu）、`33.svg`：白板（Haku，本身为透明空白叠加层）
+  - `front.svg`（牌面底板）、`back.svg`（牌背）
+- **渲染提示**：`0.svg`–`33.svg` 为透明牌面图案层，渲染时须先绘制同主题的 `front.svg` 作为底板再叠加牌面图案（白板即空图案叠加 `front.svg`）。
+
+### 6. 中国象棋扁平矢量棋子（简体字，CC0 1.0）
+- **来源仓库**：https://github.com/hartwork/xiangqi-setup
+- **子目录**：`xiangqi_setup/themes/pieces/ccbridge_3_0_beta4_default_preview_remake`
+- **作者**：Sebastian Pipping（字形轮廓源自 Noto Sans T Chinese Medium）
+- **许可证**：[CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/)（已核验该主题独立 `LICENSE.json`；**未拷贝**仓库中任何 AGPL-3.0+ Python 代码，亦**未使用**标记为 `non-commercial` 的 `latex_xqlarge_*` 主题）
+- **使用文件**：
+  - `public/assets/xiangqi/flat/{r,b}_{k,a,e,h,r,c,p}.svg`（共 14 枚，简体字；红方仕显示为“士”）
+- **改动说明**：原 SVG 缺少 `viewBox`，已依据其 `width="56.568542"` 与 `height="56.568542"` 补全 `viewBox="0 0 56.568542 56.568542"` 以确保等比缩放。
+
+### 7. 中国象棋落子与吃子音效（CC0 1.0）
+- **来源仓库**：https://github.com/MeldrumJon/Xiangqi
+- **原始音效来源**：KaterinaGalasova's board game sounds（https://freesound.org/people/KaterinaGalasova/sounds/461931/）
+- **许可证**：[CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/)（仓库 `README.md` 声明图像与音效资源采用 CC0 1.0，实际存放于仓库 `res/` 目录；**未拷贝**任何 GPL-2.0 源代码）
+- **使用文件**：
+  - `public/assets/sfx/chess_move.mp3`（由 `res/move.wav` 转码，单声道 44.1 kHz 96 kbps MP3）
+  - `public/assets/sfx/chess_capture.mp3`（由 `res/capture.wav` 转码，单声道 44.1 kHz 96 kbps MP3）
+
+---
+
+## 目录体积统计
+
+| 目录 | 文件数 | 大小 | 许可证 |
+| --- | ---: | ---: | --- |
+| `public/assets/cards/` | 56 | 581.9 KB | CC0-1.0 |
+| `public/assets/mahjong/light/` | 36 | 459.6 KB | CC0-1.0 |
+| `public/assets/mahjong/dark/` | 36 | 459.1 KB | CC0-1.0 |
+| `public/assets/gomoku/` | 3 | 143.9 KB | CC-BY-SA-4.0 |
+| `public/assets/xiangqi/flat/` | 14 | 26.6 KB | CC0-1.0 |
+| `public/assets/xiangqi/wood/` | 14 | 737.2 KB | CC-BY-4.0 |
+| `public/assets/sfx/` | 2 | 12.6 KB | CC0-1.0 |
+| `public/assets/manifest.json` | 1 | 31.2 KB | — |
+| **合计** | **162** | **2.40 MiB (2.51 MB)** | — |

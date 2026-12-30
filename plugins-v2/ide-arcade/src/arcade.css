@@ -497,6 +497,8 @@ body.solo-only-game #mode-sidebar-section {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  flex-shrink: 0;
 }
 
 .status-banner {
@@ -506,6 +508,10 @@ body.solo-only-game #mode-sidebar-section {
   background: #252526;
   border: 1px solid #3c3c3c;
   border-radius: 3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 340px;
 }
 
 .ide-btn {
@@ -517,6 +523,8 @@ body.solo-only-game #mode-sidebar-section {
   font-family: "Cascadia Code", Consolas, "Microsoft YaHei", monospace;
   font-size: 12px;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .ide-btn:hover { background: #3a3d41; }
 .ide-btn-primary { background: #0e639c; border-color: #1177bb; color: #fff; }
@@ -3888,4 +3896,230 @@ body[data-theme="idea"] .seg-btn.active {
 body[data-theme="idea"] .lobby-stage-card {
   background: #2b2d30;
   border-color: #393b40;
+}
+
+/* ================= 观战 / 20 分钟重连 / 对局记录样式 ================= */
+.room-role-tag.spectator,
+.seat-tag.tag-spec {
+  background: rgba(14, 165, 233, 0.16);
+  color: #38bdf8;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
+
+.ide-btn-spectate {
+  background: rgba(14, 165, 233, 0.14);
+  color: #38bdf8;
+  border-color: rgba(56, 189, 248, 0.45);
+}
+.ide-btn-spectate:hover:not(:disabled) {
+  background: rgba(14, 165, 233, 0.24);
+}
+
+.reconnect-wait-inline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  margin: 6px 0;
+  border-radius: 6px;
+  font-size: 11.5px;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.38);
+  color: #fbbf24;
+}
+
+.recoverable-match-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  margin-bottom: 10px;
+  border-radius: 6px;
+  background: rgba(245, 158, 11, 0.11);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+
+.recoverable-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 5px;
+  background: rgba(15, 23, 42, 0.24);
+}
+
+.recoverable-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11.5px;
+}
+
+.recoverable-meta strong span {
+  opacity: 0.75;
+  font-weight: 500;
+}
+
+.recoverable-meta small {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.recoverable-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.records-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: none;
+  border: none;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.records-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.record-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.18);
+}
+
+.record-meta {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.record-meta small {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.record-title-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+}
+
+.record-code {
+  opacity: 0.65;
+  font-family: monospace;
+  font-size: 10.5px;
+}
+
+.record-pill {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 999px;
+}
+.record-pill.tone-ok {
+  background: rgba(34, 197, 94, 0.16);
+  color: #4ade80;
+}
+.record-pill.tone-warn {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fbbf24;
+}
+.record-pill.tone-muted {
+  background: rgba(148, 163, 184, 0.16);
+  color: #94a3b8;
+}
+
+.record-actions {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.stage-status-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  border-bottom: 1px solid var(--border);
+  z-index: 6;
+}
+.stage-status-strip.is-spectator {
+  background: rgba(14, 165, 233, 0.14);
+  color: #38bdf8;
+  border-bottom-color: rgba(56, 189, 248, 0.35);
+}
+.stage-status-strip.is-reconnect {
+  background: rgba(245, 158, 11, 0.14);
+  color: #fbbf24;
+  border-bottom-color: rgba(245, 158, 11, 0.38);
+}
+
+body[data-theme="design"] .room-role-tag.spectator,
+body[data-theme="jsdesign"] .room-role-tag.spectator,
+body[data-theme="design"] .seat-tag.tag-spec,
+body[data-theme="jsdesign"] .seat-tag.tag-spec,
+body[data-theme="design"] .ide-btn-spectate,
+body[data-theme="jsdesign"] .ide-btn-spectate,
+body[data-theme="design"] .stage-status-strip.is-spectator,
+body[data-theme="jsdesign"] .stage-status-strip.is-spectator {
+  color: #0369a1;
+  background: rgba(14, 165, 233, 0.12);
+}
+
+body[data-theme="design"] .reconnect-wait-inline,
+body[data-theme="jsdesign"] .reconnect-wait-inline,
+body[data-theme="design"] .stage-status-strip.is-reconnect,
+body[data-theme="jsdesign"] .stage-status-strip.is-reconnect,
+body[data-theme="design"] .record-pill.tone-warn,
+body[data-theme="jsdesign"] .record-pill.tone-warn {
+  color: #b45309;
+  background: #fffbeb;
+}
+
+body[data-theme="design"] .recoverable-match-box,
+body[data-theme="jsdesign"] .recoverable-match-box {
+  background: #fffbeb;
+  border-color: rgba(217, 119, 6, 0.35);
+}
+
+body[data-theme="design"] .recoverable-item,
+body[data-theme="jsdesign"] .recoverable-item,
+body[data-theme="design"] .record-row,
+body[data-theme="jsdesign"] .record-row {
+  background: #f8fafc;
+}
+
+body[data-theme="design"] .record-pill.tone-ok,
+body[data-theme="jsdesign"] .record-pill.tone-ok {
+  color: #15803d;
+}
+
+body[data-theme="design"] .record-pill.tone-muted,
+body[data-theme="jsdesign"] .record-pill.tone-muted {
+  color: #475569;
 }

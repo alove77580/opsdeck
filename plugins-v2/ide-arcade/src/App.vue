@@ -67,6 +67,7 @@ import {
   OnlineLanClient,
   parseHostPort,
   type InviteStatus,
+  type MatchRecordSummary,
   type OutgoingInvite,
   type PeerInfo,
   type PendingJoin,
@@ -247,8 +248,15 @@ const probeAddress = ref<string>('')
 const probing = ref<boolean>(false)
 const refreshingPeers = ref<boolean>(false)
 const roomBusy = ref<boolean>(false)
+const spectateBusy = ref<boolean>(false)
+const resumeBusyRoomId = ref<string | null>(null)
+const recoverableMatches = ref<MatchRecordSummary[]>([])
+const matchRecords = ref<MatchRecordSummary[]>([])
+const recordsOpen = ref<boolean>(false)
+const nowTickMs = ref<number>(Date.now())
 const confirmLeaveRoom = ref<boolean>(false)
 const pendingSwitchGameKey = ref<string | null>(null)
+let reconnectCountdownTimer: number | null = null
 
 const playedAcceptedInviteIds = new Set<string>()
 const unsubscribers: Array<() => void> = []
@@ -315,7 +323,7 @@ let leaveConfirmTimer: number | null = null
 let prevSideBeforeStealth: SideTab = 'explorer'
 let consumingPendingJoin = false
 let pendingJoinHandledCount = 0
-type OnlineMeta = { roomId: string; gameKey: string; role: 'host' | 'guest'; seat: number; roundId: number }
+type OnlineMeta = { roomId: string; gameKey: string; role: 'host' | 'guest' | 'spectator'; seat: number; roundId: number }
 
 let mountedOnlineMeta: OnlineMeta | null = null
 let mountingOnlineMeta: OnlineMeta | null = null
@@ -365,6 +373,7 @@ function shouldApplyIncomingRoomSnapshot(
 
 function normalizeRoomPerspective(raw: RoomSnapshot | null): RoomSnapshot | null {
   if (!raw) return null
+  if (raw.myRole === 'spectator') return raw
   const myId = selfPeerId.value
   if (!myId || !Array.isArray(raw.members)) return raw
   const me = raw.members.find((m) => m && !m.isAi && m.peerId === myId)
@@ -388,6 +397,16 @@ const isSoloOnly = computed(() => Boolean(currentMeta.value.soloOnly))
 const currentOnlineSupported = computed(() => isOnlineSupported(currentGameKey.value))
 const isDesignTheme = computed(() => currentTheme.value === 'design' || currentTheme.value === 'jsdesign')
 const isHost = computed(() => room.value?.myRole === 'host')
+const isSpectator = computed(() => room.value?.myRole === 'spectator')
+const canSpectateAndRecords = computed(() => lanSupported.value && onlineClient.supportsSpectateAndRecords)
+const roomSpectators = computed(() => room.value?.spectators ?? [])
+const reconnectWait = computed(() => room.value?.pausedForReconnect ?? null)
+const reconnectWaitCountdown = computed(() => formatCountdownMmSs(reconnectWait.value?.expiresAt ?? 0, nowTickMs.value))
+const activeRecoverableMatches = computed(() =>
+  recoverableMatches.value.filter(
+    (r) => r.recoverable && (r.reconnectExpiresAt === 0 || r.reconnectExpiresAt > nowTickMs.value)
+  )
+)
 const isLoungeRoom = computed(() => Boolean(room.value && room.value.gameKey === LOUNGE_GAME_KEY))
 const isPlayingRoomRound = computed(() => Boolean(room.value && room.value.phase === 'playing' && !isLoungeRoom.value))
 const effectivePaused = computed(() =>
@@ -493,6 +512,7 @@ const selfDisplayTone = computed(() => {
 })
 const selfDisplayLabel = computed(() => {
   if (stealthMode.value) return '伪装中'
+  if (isSpectator.value) return '观战中'
   if (room.value?.phase === 'playing') return '游戏中'
   if (room.value && room.value.gameKey === LOUNGE_GAME_KEY) return '研讨室中'
   if (room.value) return '房间等待'
@@ -517,6 +537,7 @@ const roomFull = computed(() => Boolean(room.value && room.value.members.length 
 
 const modeBadgeText = computed(() => {
   if (isLoungeRoom.value && room.value) return `MODE: ROOM · ${room.value.roomCode}`
+  if (isSpectator.value && room.value) return `MODE: SPEC · ${room.value.roomCode}`
   if (currentMode.value === 'online') {
     if (room.value) return `MODE: LAN · ${room.value.roomCode}`
     return 'MODE: LAN'
@@ -1965,7 +1986,55 @@ function triggerExtraButton(): void {
   extraBtnHandler?.()
 }
 
+function formatCountdownMmSs(expiresAt: number, nowMs: number): string {
+  if (!expiresAt || expiresAt <= nowMs) return '00:00'
+  const totalSec = Math.max(0, Math.ceil((expiresAt - nowMs) / 1000))
+  const min = Math.floor(totalSec / 60)
+  const sec = totalSec % 60
+  return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}`
+}
+
+function matchPhaseLabel(rec: MatchRecordSummary): string {
+  if (rec.phase === 'completed') return '已结束'
+  if (rec.phase === 'aborted') return '已放弃'
+  if (rec.reconnectExpiresAt > 0 && rec.reconnectExpiresAt <= nowTickMs.value) return '已过期'
+  if (rec.phase === 'waiting_reconnect') return '待重连'
+  if (rec.phase === 'playing') return '进行中'
+  return rec.phase
+}
+
+function matchPhaseTone(rec: MatchRecordSummary): string {
+  if (rec.phase === 'completed') return 'ok'
+  if (rec.phase === 'aborted' || (rec.reconnectExpiresAt > 0 && rec.reconnectExpiresAt <= nowTickMs.value)) return 'muted'
+  return 'warn'
+}
+
+function stopReconnectTicker(): void {
+  if (reconnectCountdownTimer !== null) {
+    window.clearInterval(reconnectCountdownTimer)
+    reconnectCountdownTimer = null
+  }
+}
+
+function ensureReconnectTicker(): void {
+  const need = Boolean(reconnectWait.value) || activeRecoverableMatches.value.length > 0
+  if (need) {
+    nowTickMs.value = Date.now()
+    if (reconnectCountdownTimer === null) {
+      reconnectCountdownTimer = window.setInterval(() => {
+        nowTickMs.value = Date.now()
+        if (!reconnectWait.value && activeRecoverableMatches.value.length === 0) {
+          stopReconnectTicker()
+        }
+      }, 1000)
+    }
+  } else {
+    stopReconnectTicker()
+  }
+}
+
 function reportResult(outcome: MatchOutcome, score = 0): void {
+  if (isSpectator.value) return
   const meta = currentMeta.value
   statsStore.value = recordLocalMatch(meta.key, meta.short, outcome, score)
   const label = outcome === 'win' ? '胜利' : outcome === 'loss' ? '失利' : '平局'
@@ -2084,13 +2153,15 @@ async function mountGame(
       return m.nickname
     }
 
+    const isSpecMount = Boolean(isOnlineMatch && onlineRoom && onlineRoom.myRole === 'spectator')
     const ctx = {
       container: stage,
       mode: currentMode.value,
       role: isOnlineMatch && onlineRoom ? onlineRoom.myRole : 'host',
       myRole: isOnlineMatch && onlineRoom ? onlineRoom.myRole : 'host',
       myName: nickname.value,
-      seat: isOnlineMatch && onlineRoom ? onlineRoom.mySeat : 0,
+      seat: isSpecMount ? 0 : isOnlineMatch && onlineRoom ? onlineRoom.mySeat : 0,
+      isSpectator: () => Boolean(isSpectator.value || isSpecMount),
       hostName: isOnlineMatch
         ? (realMemberName(0) || members.find((m) => m.role === 'host')?.nickname || nickname.value)
         : nickname.value,
@@ -2120,6 +2191,7 @@ async function mountGame(
       },
       sendAction: async (payload: unknown, actionType?: string) => {
         if (!isOnlineMatch || !onlineClient.supported || !onlineRoom) return false
+        if ((isSpectator.value || isSpecMount) && actionType !== CHAT_ACTION_TYPE) return false
         if (seq !== mountSeq) return false
         if (!room.value || room.value.roomId !== onlineRoom.roomId) return false
         if ((room.value.roundId ?? 0) !== targetRoundId) return false
@@ -2133,7 +2205,9 @@ async function mountGame(
         }
       },
       reportResult,
-      isStealth: () => stealthMode.value
+      isStealth: () => stealthMode.value,
+      isMuted: () => muted.value,
+      getTheme: () => currentTheme.value
     }
 
     activeInstance = factory(ctx) as LegacyGameInstance
@@ -2253,7 +2327,7 @@ function selectMode(mode: 'ai' | 'local' | 'online'): void {
 }
 
 function handleUndo(): void {
-  if (currentMode.value === 'online' || effectivePaused.value) return
+  if (currentMode.value === 'online' || effectivePaused.value || isSpectator.value) return
   try {
     activeInstance?.undo?.()
   } catch { /* ignore */ }
@@ -2274,7 +2348,7 @@ async function buildStartInitData(gameKey: string): Promise<unknown> {
 
 async function handleRestart(): Promise<void> {
   unlockAudio()
-  if (isLoungeRoom.value || effectivePaused.value) return
+  if (isLoungeRoom.value || effectivePaused.value || isSpectator.value) return
   if (currentMode.value === 'online' && room.value) {
     if (!isHost.value) {
       showToast('联机模式仅房主可重开本局', 'info')
@@ -2542,6 +2616,99 @@ async function doLeaveRoom(silent: boolean): Promise<void> {
 function getActiveInviteForPeer(peerId: string): OutgoingInvite | undefined {
   if (!room.value) return undefined
   return room.value.invites.find((inv) => inv.peerId === peerId)
+}
+
+function canSpectatePeer(peer: PeerInfo): boolean {
+  if (room.value || !canSpectateAndRecords.value) return false
+  if (peer.status !== 'in_game') return false
+  const decoded = decodePresenceGameKey(peer.gameKey)
+  return Boolean(decoded.gameKey && decoded.gameKey !== LOUNGE_GAME_KEY)
+}
+
+async function refreshMatchRecords(): Promise<void> {
+  if (!onlineClient.supported || !onlineClient.supportsSpectateAndRecords) return
+  const res = await onlineClient.listMatchRecords()
+  if (res.ok) {
+    matchRecords.value = res.records
+    recoverableMatches.value = res.records.filter((r) => r.recoverable)
+    ensureReconnectTicker()
+  }
+}
+
+async function handleSpectatePeer(peer: PeerInfo): Promise<void> {
+  unlockAudio()
+  if (!canSpectateAndRecords.value || spectateBusy.value || room.value) return
+  spectateBusy.value = true
+  try {
+    const res = await onlineClient.spectateRoom({
+      peerId: peer.peerId,
+      host: peer.ip,
+      port: peer.signalPort,
+      roomId: peer.roomId || undefined
+    })
+    if (!res.ok || !res.room) {
+      showToast(res.error || '无法观战该房间', 'warn')
+      return
+    }
+    joinEpoch++
+    resetOnlineRoundTracking()
+    room.value = normalizeRoomPerspective(res.room)
+    currentGameKey.value = res.room.gameKey
+    currentMode.value = 'online'
+    activeSide.value = 'online'
+    soloGameActive.value = false
+    statusBanner.value = `观战房间 #${res.room.roomCode} · 正在同步牌局…`
+    syncProfileStatus()
+    ensureReconnectTicker()
+    showToast(`已进入 ${peer.nickname} 的房间观战（只读）`, 'ok')
+    addLog(`lan.spectate -> ${res.room.roomCode} (${peer.nickname})`, 'ok')
+  } finally {
+    spectateBusy.value = false
+  }
+}
+
+async function handleResumeMatch(rec: MatchRecordSummary): Promise<void> {
+  unlockAudio()
+  if (!canSpectateAndRecords.value || resumeBusyRoomId.value) return
+  resumeBusyRoomId.value = rec.roomId
+  try {
+    const res = await onlineClient.resumeMatch(rec.roomId)
+    if (!res.ok) {
+      showToast(res.error || '恢复对局失败', 'warn')
+      void refreshMatchRecords()
+      return
+    }
+    if (res.room) {
+      joinEpoch++
+      resetOnlineRoundTracking()
+      room.value = normalizeRoomPerspective(res.room)
+      currentGameKey.value = res.room.gameKey
+      currentMode.value = 'online'
+      activeSide.value = 'online'
+      soloGameActive.value = false
+      statusBanner.value = `已恢复房间 #${res.room.roomCode} · 等待对手重连/同步`
+      syncProfileStatus()
+      ensureReconnectTicker()
+    }
+    showToast(rec.myRole === 'host' ? `已恢复房间 #${rec.roomCode}，等待访客重连` : `正在重连房间 #${rec.roomCode}…`, 'ok')
+    addLog(`lan.resume -> ${rec.roomCode} (${rec.myRole})`, 'ok')
+    void refreshMatchRecords()
+  } finally {
+    resumeBusyRoomId.value = null
+  }
+}
+
+async function handleDeleteMatchRecord(roomId: string): Promise<void> {
+  if (!canSpectateAndRecords.value) return
+  const res = await onlineClient.deleteMatchRecord(roomId)
+  if (res.ok) {
+    matchRecords.value = res.records
+    recoverableMatches.value = res.records.filter((r) => r.recoverable)
+    ensureReconnectTicker()
+    showToast('已删除该条对局记录', 'info')
+  } else {
+    showToast(res.error || '删除记录失败', 'warn')
+  }
 }
 
 function getInviteDisabledReason(peer: PeerInfo, presence?: ResolvedPeerPresence): string | null {
@@ -2900,6 +3067,10 @@ function registerLanEvents(): void {
         })
         if (applied) syncProfileStatus()
       }
+      if (Array.isArray(st.recoverableMatches)) {
+        recoverableMatches.value = st.recoverableMatches
+        ensureReconnectTicker()
+      }
       if (typeof st.firewallHint === 'boolean') firewallHint.value = st.firewallHint
       if (typeof st.muted === 'boolean') {
         muted.value = st.muted
@@ -2997,6 +3168,7 @@ function registerLanEvents(): void {
     onlineClient.on('room_state', (data) => {
       const nextRoom = normalizeRoomPerspective(unwrapRoomPayload(data))
       applyAuthoritativeRoomSnapshot(nextRoom, { source: 'room_state', trusted: false })
+      ensureReconnectTicker()
       if (!inRecoveredReplay) {
         syncProfileStatus()
       }
@@ -3038,8 +3210,8 @@ function registerLanEvents(): void {
         recoveredSentinelArrived = false
         recoveredReplayRoomId = normalizedRoom.roomId
         recoveredReplayRoundId = nextRoundId
-        // 访客端 lan_arcade.rs 处理 game_start 时会先本地补发一次 room_state，随后在动作补发完毕再转发宿主尾部哨兵 room_state。
-        recoveredRoomStatesLeft = normalizedRoom.myRole === 'guest' ? 2 : 1
+        // 访客端与观战端 lan_arcade.rs 处理 game_start 时会先本地补发一次 room_state，随后在动作补发完毕再转发宿主尾部哨兵 room_state。
+        recoveredRoomStatesLeft = normalizedRoom.myRole === 'host' ? 1 : 2
         suppressReplayChatUntilMs = Date.now() + RECOVERED_SUPPRESS_FALLBACK_MS
         recoveredPendingToastText = `已恢复对局：${normalizedRoom.gameTitle}`
         if (recoveredFinishTimer !== null) window.clearTimeout(recoveredFinishTimer)
@@ -3155,6 +3327,8 @@ function registerLanEvents(): void {
         room.value = { ...room.value, phase: 'lobby' }
       }
       statusBanner.value = room.value ? `房间 ${room.value.roomCode} · 本局已结束` : '本局已结束'
+      ensureReconnectTicker()
+      void refreshMatchRecords()
       syncProfileStatus()
       const toastText = data?.reason === 'host_ended'
         ? '房主已结束本局'
@@ -3198,6 +3372,8 @@ function registerLanEvents(): void {
       const fallbackMode: GameMode = isSoloOnly.value ? 'solo' : 'ai'
       currentMode.value = fallbackMode
       statusBanner.value = `房间已关闭${reason}`
+      ensureReconnectTicker()
+      void refreshMatchRecords()
       syncProfileStatus()
       showToast(`房间已关闭${reason}`, 'warn')
       addLog(`lan.room.closed -> ${data?.reason || 'closed'}`, 'warn')
@@ -3234,6 +3410,11 @@ async function bootLan(): Promise<void> {
       source: 'boot',
       trusted: true
     })
+    if (Array.isArray(st.recoverableMatches)) {
+      recoverableMatches.value = st.recoverableMatches
+      ensureReconnectTicker()
+    }
+    void refreshMatchRecords()
     firewallHint.value = Boolean(st.firewallHint)
     backgroundEnabled.value = st.backgroundEnabled !== false
     if (typeof st.muted === 'boolean') {
@@ -3355,6 +3536,7 @@ onBeforeUnmount(() => {
   clearIdleAwayTimer()
   clearAiReplyTimer()
   stopCooldownTicker()
+  stopReconnectTicker()
   clearDanmaku()
   if (leaveConfirmTimer !== null) {
     window.clearTimeout(leaveConfirmTimer)
@@ -3851,12 +4033,19 @@ onBeforeUnmount(() => {
                         <small>复制</small>
                       </button>
                       <span class="room-cap-pill">{{ room.members.length }} / {{ room.maxPlayers }}</span>
-                      <span class="room-role-tag" :class="{ host: isHost }">{{ isHost ? '房主' : '访客' }}</span>
+                      <span class="room-role-tag" :class="{ host: isHost, spectator: isSpectator }">
+                        {{ isSpectator ? '观战' : isHost ? '房主' : '访客' }}
+                      </span>
                     </div>
 
                     <div class="room-game-meta">
                       <strong>{{ room.gameTitle }}</strong>
-                      <small>{{ room.phase === 'playing' ? '对局中' : '等待中' }} · {{ getOnlineGroupLabel(room.gameKey) }}</small>
+                      <small>{{ isSpectator ? '只读观战中' : room.phase === 'playing' ? '对局中' : '等待中' }} · {{ getOnlineGroupLabel(room.gameKey) }}</small>
+                    </div>
+
+                    <div v-if="reconnectWait" class="reconnect-wait-inline">
+                      <span>{{ reconnectWait.disconnectedNames.join('、') || '玩家' }} 断线等待重连</span>
+                      <strong>{{ reconnectWaitCountdown }}</strong>
                     </div>
 
                     <!-- 席位列表 -->
@@ -3876,6 +4065,24 @@ onBeforeUnmount(() => {
                         </span>
                       </div>
                     </div>
+
+                    <!-- 观战席位 -->
+                    <template v-if="roomSpectators.length > 0">
+                      <div class="sub-sec-title">观战席 ({{ roomSpectators.length }})</div>
+                      <div class="seat-list">
+                        <div v-for="sp in roomSpectators" :key="sp.peerId" class="seat-row spectator-row">
+                          <span class="seat-idx">观</span>
+                          <span class="seat-name">
+                            {{ sp.nickname }}
+                            <em v-if="sp.peerId === selfPeerId">(我)</em>
+                          </span>
+                          <span class="seat-tag tag-spec">观战</span>
+                          <span class="seat-conn" :class="sp.connected ? 'ok' : 'reconn'">
+                            {{ sp.connected ? '在线' : '重连中' }}
+                          </span>
+                        </div>
+                      </div>
+                    </template>
 
                     <!-- 已发送邀请实时回执 -->
                     <template v-if="room.invites.length > 0">
@@ -3942,13 +4149,43 @@ onBeforeUnmount(() => {
                         :class="{ 'btn-danger-confirm': confirmLeaveRoom }"
                         @click="requestLeaveRoom"
                       >
-                        {{ confirmLeaveRoom ? (isHost ? '再点一次确认解散' : '再点一次确认离开') : (isHost ? (isLoungeRoom ? '解散研讨室' : '解散房间') : (isLoungeRoom ? '离开研讨室' : '离开房间')) }}
+                        {{ confirmLeaveRoom ? (isSpectator ? '再点一次退出观战' : isHost ? '再点一次确认解散' : '再点一次确认离开') : (isSpectator ? '退出观战' : isHost ? (isLoungeRoom ? '解散研讨室' : '解散房间') : (isLoungeRoom ? '离开研讨室' : '离开房间')) }}
                       </button>
                     </div>
                   </div>
 
                   <!-- 未建房入口 -->
                   <div v-else class="online-card">
+                    <!-- 20分钟闪退待重连对局恢复卡 -->
+                    <div v-if="activeRecoverableMatches.length > 0" class="recoverable-match-box">
+                      <div class="sub-sec-title">可恢复对局（20分钟内）</div>
+                      <div v-for="rec in activeRecoverableMatches" :key="rec.roomId" class="recoverable-item">
+                        <div class="recoverable-meta">
+                          <strong>{{ rec.gameTitle }} <span>#{{ rec.roomCode }}</span></strong>
+                          <small>
+                            {{ rec.myRole === 'host' ? '房主' : '访客' }} · {{ rec.actionCount }} 步 · 剩 {{ formatCountdownMmSs(rec.reconnectExpiresAt, nowTickMs) }}
+                          </small>
+                        </div>
+                        <div class="recoverable-actions">
+                          <button
+                            type="button"
+                            class="ide-btn ide-btn-primary mini-btn"
+                            :disabled="Boolean(resumeBusyRoomId)"
+                            @click="handleResumeMatch(rec)"
+                          >
+                            {{ resumeBusyRoomId === rec.roomId ? '恢复中…' : (rec.myRole === 'host' ? '恢复对局' : '重连对局') }}
+                          </button>
+                          <button
+                            type="button"
+                            class="ide-btn mini-btn"
+                            @click="handleDeleteMatchRecord(rec.roomId)"
+                          >
+                            放弃
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
                     <div class="lounge-quick-card">
                       <strong>{{ LOUNGE_GAME_TITLE }}（6 人大厅）</strong>
                       <small>无需开局即可群聊与互丢挑衅语录，lobby 阶段不占对局日志。</small>
@@ -4020,6 +4257,17 @@ onBeforeUnmount(() => {
                           </div>
                         </div>
                         <button
+                          v-if="canSpectatePeer(entry.peer)"
+                          type="button"
+                          class="ide-btn lobby-join-btn ide-btn-spectate"
+                          :disabled="spectateBusy"
+                          :title="`观战 ${entry.peer.nickname} 的对局（只读）`"
+                          @click="handleSpectatePeer(entry.peer)"
+                        >
+                          {{ spectateBusy ? '进入中' : '观战' }}
+                        </button>
+                        <button
+                          v-else
                           type="button"
                           class="ide-btn lobby-join-btn"
                           :class="{ 'ide-btn-primary': !getInviteDisabledReason(entry.peer, entry.presence) }"
@@ -4048,6 +4296,62 @@ onBeforeUnmount(() => {
                         {{ probing ? '探测中' : '探测' }}
                       </button>
                     </form>
+                  </div>
+
+                  <!-- 联机对局记录（持久化 / 20分钟闪退恢复） -->
+                  <div v-if="canSpectateAndRecords" class="online-card records-card">
+                    <div class="lobby-header">
+                      <button
+                        type="button"
+                        class="records-toggle-btn"
+                        @click="recordsOpen = !recordsOpen; if (recordsOpen) refreshMatchRecords()"
+                      >
+                        {{ recordsOpen ? '▾' : '▸' }} 对局记录
+                        <span class="lobby-count">{{ matchRecords.length }}</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="ide-btn mini-btn"
+                        @click="refreshMatchRecords"
+                      >
+                        刷新
+                      </button>
+                    </div>
+                    <div v-if="recordsOpen" class="records-list">
+                      <div v-if="matchRecords.length === 0" class="lobby-empty">
+                        暂无已保存的联机对局记录。
+                      </div>
+                      <div v-for="rec in matchRecords" :key="rec.roomId" class="record-row">
+                        <div class="record-meta">
+                          <div class="record-title-line">
+                            <strong>{{ rec.gameTitle }}</strong>
+                            <span class="record-code">#{{ rec.roomCode }}</span>
+                            <span class="record-pill" :class="`tone-${matchPhaseTone(rec)}`">{{ matchPhaseLabel(rec) }}</span>
+                          </div>
+                          <small>
+                            {{ formatTime(rec.updatedAt) }} · {{ rec.actionCount }} 步 · {{ rec.playerNames.join(' / ') || '未知' }}
+                          </small>
+                        </div>
+                        <div class="record-actions">
+                          <button
+                            v-if="!room && rec.recoverable && (rec.reconnectExpiresAt === 0 || rec.reconnectExpiresAt > nowTickMs)"
+                            type="button"
+                            class="ide-btn ide-btn-primary mini-btn"
+                            :disabled="Boolean(resumeBusyRoomId)"
+                            @click="handleResumeMatch(rec)"
+                          >
+                            恢复
+                          </button>
+                          <button
+                            type="button"
+                            class="ide-btn mini-btn"
+                            @click="handleDeleteMatchRecord(rec.roomId)"
+                          >
+                            删除
+                          </button>
+                        </div>
+                      </div>
+                    </div>
                   </div>
                 </template>
               </div>
@@ -4199,7 +4503,7 @@ onBeforeUnmount(() => {
                     {{ extraBtnLabel }}
                   </button>
                   <button
-                    v-if="!isLoungeRoom"
+                    v-if="!isLoungeRoom && !isSpectator"
                     type="button"
                     class="ide-btn"
                     :disabled="isRoomPlaying"
@@ -4209,7 +4513,7 @@ onBeforeUnmount(() => {
                     ↩ 悔棋
                   </button>
                   <button
-                    v-if="!isLoungeRoom"
+                    v-if="!isLoungeRoom && !isSpectator"
                     type="button"
                     class="ide-btn ide-btn-primary"
                     :disabled="currentMode === 'online' && Boolean(room) && !isHost"
@@ -4217,6 +4521,14 @@ onBeforeUnmount(() => {
                     @click="handleRestart"
                   >
                     ↺ 重开本局
+                  </button>
+                  <button
+                    v-if="isSpectator && room"
+                    type="button"
+                    class="ide-btn"
+                    @click="requestLeaveRoom"
+                  >
+                    退出观战
                   </button>
                 </div>
               </div>
@@ -4231,6 +4543,21 @@ onBeforeUnmount(() => {
               </div>
 
               <div class="stage-overlay-host">
+                <div v-if="isSpectator && room" class="stage-status-strip is-spectator">
+                  <span>观战中 · 只读视角（{{ room.gameTitle }} · #{{ room.roomCode }}）</span>
+                  <button type="button" class="ide-btn mini-btn" @click="requestLeaveRoom">退出观战</button>
+                </div>
+                <div v-if="reconnectWait && room && !isRoomLobbyView" class="stage-status-strip is-reconnect">
+                  <span>{{ reconnectWait.disconnectedNames.join('、') || '玩家' }} 断线等待重连 · 剩余 <strong>{{ reconnectWaitCountdown }}</strong></span>
+                  <button
+                    v-if="isHost && !isLoungeRoom"
+                    type="button"
+                    class="ide-btn mini-btn"
+                    @click="handleEndGame"
+                  >
+                    结束本局
+                  </button>
+                </div>
                 <!-- 联机房间大厅 / 开发研讨室（6 人吹水大厅） -->
                 <div v-if="isRoomLobbyView && room" class="lobby-stage-panel">
                   <div v-if="isLoungeRoom" class="lobby-stage-card is-lounge-card">

@@ -4,6 +4,7 @@ export type MatchOutcome = "win" | "loss" | "draw";
 export interface GameManifestItem {
   key: string;
   script: string;
+  style?: string;
   factoryName: string;
   initGenerator?: string;
   title: string;
@@ -17,6 +18,7 @@ export const GAMES_MANIFEST: readonly GameManifestItem[] = [
   {
     key: "gomoku",
     script: "gomoku.js",
+    style: "gomoku.css",
     factoryName: "createGomoku",
     title: "五子棋 (15×15)",
     short: "五子棋",
@@ -26,6 +28,7 @@ export const GAMES_MANIFEST: readonly GameManifestItem[] = [
   {
     key: "xiangqi",
     script: "xiangqi.js",
+    style: "xiangqi.css",
     factoryName: "createXiangqi",
     title: "中国象棋",
     short: "中国象棋",
@@ -63,6 +66,7 @@ export const GAMES_MANIFEST: readonly GameManifestItem[] = [
   {
     key: "doudizhu",
     script: "doudizhu.js",
+    style: "doudizhu.css",
     factoryName: "createDoudizhu",
     initGenerator: "generateDoudizhuDeal",
     title: "斗地主",
@@ -73,6 +77,7 @@ export const GAMES_MANIFEST: readonly GameManifestItem[] = [
   {
     key: "mahjong",
     script: "mahjong.js",
+    style: "mahjong.css",
     factoryName: "createMahjong",
     initGenerator: "generateMahjongDeal",
     title: "麻将",
