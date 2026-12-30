@@ -420,6 +420,7 @@ window.Games.createXiangqi = function (ctx) {
   let winner = null; // null | "R" | "B" | "DRAW"
   let endReason = "";
   let reported = false;
+  let freeUndosUsed = 0;
   let flipped = ctx.mode === "online" && mySide === "B";
   let currentTheme = (typeof ctx.getTheme === "function" && ctx.getTheme()) ||
     (typeof document !== "undefined" && document.body?.dataset?.theme) || "vscode";
@@ -483,6 +484,7 @@ window.Games.createXiangqi = function (ctx) {
     initialSnapshot = makeSnapshot(board, turn, lastMove, [], []);
     history = [];
     viewIndex = null;
+    freeUndosUsed = 0;
   }
 
   resetPositionTracking();
@@ -2062,7 +2064,13 @@ window.Games.createXiangqi = function (ctx) {
         ctx.log("联机对战模式下暂不支持本地悔棋。", "warn");
         return;
       }
-      if (sandboxMode || history.length === 0) return;
+      if (isSpectator || sandboxMode || history.length === 0) return;
+      if (freeUndosUsed < 1) {
+        freeUndosUsed++;
+      } else if (ctx.economy && typeof ctx.economy.consumeUndoTicket === "function") {
+        const allowed = Boolean(ctx.economy.consumeUndoTicket("xiangqi"));
+        if (!allowed) return;
+      }
       terminateWorker();
       const steps = ctx.mode === "ai" && history.length >= 2 && turn === "R" ? 2 : 1;
       for (let i = 0; i < steps; i++) {

@@ -27,6 +27,27 @@ declare interface OpsdeckPluginLanApi {
   listMatchRecords?(): Promise<unknown>;
   resumeMatch?(value: { roomId: string }): Promise<unknown>;
   deleteMatchRecord?(value: { roomId: string }): Promise<unknown>;
+  getEconomyLedger?(): Promise<unknown>;
+  syncEconomyBalance?(value: { balance: number }): Promise<unknown>;
+  requestLoan?(value: {
+    lenderPeerId: string;
+    lenderHost?: string;
+    lenderPort?: number;
+    amount: number;
+    note?: string;
+  }): Promise<unknown>;
+  decideLoan?(value: {
+    loanId: string;
+    decision: 'approve' | 'reject';
+    amount?: number;
+    repayMode?: 'days' | 'rounds';
+    repayDays?: number;
+    repayRounds?: number;
+    interestRate?: 0 | 5 | 10;
+  }): Promise<unknown>;
+  repayLoan?(value: { loanId: string; amount: number }): Promise<unknown>;
+  forgiveLoan?(value: { loanId: string }): Promise<unknown>;
+  extendLoan?(value: { loanId: string; extraDays?: number; extraRounds?: number }): Promise<unknown>;
   setBackgroundEnabled(value: { enabled: boolean }): Promise<{ ok: true; enabled: boolean }>;
   dismissFirewallHint(): Promise<{ ok: true }>;
   getInvite(): Promise<unknown>;

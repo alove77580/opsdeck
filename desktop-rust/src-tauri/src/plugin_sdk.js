@@ -44,6 +44,13 @@
       setBackgroundEnabled: value => call('lan.setBackgroundEnabled', value || {}),
       dismissFirewallHint: () => call('lan.dismissFirewallHint', {}),
       getInvite: () => call('lan.getInvite', {}),
+      getEconomyLedger: () => call('lan.getEconomyLedger', {}),
+      syncEconomyBalance: value => call('lan.syncEconomyBalance', value || {}),
+      requestLoan: value => call('lan.requestLoan', value || {}),
+      decideLoan: value => call('lan.decideLoan', value || {}),
+      repayLoan: value => call('lan.repayLoan', value || {}),
+      forgiveLoan: value => call('lan.forgiveLoan', value || {}),
+      extendLoan: value => call('lan.extendLoan', value || {}),
       eventsUrl: () => `${location.origin.replace(/^http/, 'ws')}/lan-ws?token=${encodeURIComponent(token)}`
     })
   }) });

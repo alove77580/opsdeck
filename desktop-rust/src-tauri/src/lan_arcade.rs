@@ -12,13 +12,15 @@ use axum::{
     Json, Router,
 };
 use futures_util::{SinkExt, StreamExt};
+use ring::digest::{digest, SHA256};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    fmt::Write as _,
     fs,
     net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket as StdUdpSocket},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -55,6 +57,142 @@ const DISK_FLUSH_THROTTLE_MS: u64 = 300;
 
 const PROFILE_FILE_NAME: &str = "lan-arcade-profile.json";
 const MATCHES_DIR_NAME: &str = "lan-arcade-matches";
+const LEDGER_FILE_NAME: &str = "lan-arcade-ledger.json";
+const BLOCKLIST_FILE_NAME: &str = "lan-arcade-blocklist.json";
+const NICK_HASH_SALT: &str = "opsdeck_arcade_nick_v1:";
+const DEBT_LIMIT: i64 = -2000;
+const MAX_LOAN_AMOUNT: i64 = 2000;
+const MAX_BALANCE: i64 = 1_000_000_000;
+const MAX_LOANS: usize = 60;
+const MS_PER_DAY: u64 = 86_400_000;
+
+const BLOCKED_NICK_HASHES: &[&str] = &[
+    "8345c4d71c2e1f2d780463e8d1360365660d47fe56049748883d70bdf151a27b",
+    "adad0a9d7a09b606492c820a1b4664dad9aef988109f82d90f4bb9081a5a5052",
+    "7bf17f1d78c35e14485d617dc61215f7979f619b56ca920d63beec4fc3659782",
+    "1cbd7729c63f824e2f74311916a24b535ca37db271ef182c31eb84ef9c95ed29",
+    "40469719e8b001fc3b2f1ed60c14305ab540e3f43288df0ac59b662c546f9c3f",
+    "ac6d8f619536d74bb3e47f214c12b05a9ce7eba0e729dba78a3e0310c64e8dfe",
+    "54e1ececeb6dd192f6b505f0d2d0d9fd84575c0a6437d69349a5aa9a31b2215a",
+    "7731906ae716b85f08f51911d3dabdcdb393dbf6a8264d7bba50682a24e6adf8",
+    "c5d501a6ed48645f13c3fb5edd74b42b76b88e579680bc3a31ae40e84a403b30",
+    "9d2187d39fe497c8bdc5d00df2a719a053dc9ceb96eca00f13b326e7dd4a1b10",
+    "78dc1e1f96016d740c62b2d40438182f5bd2f4efeb0f3811b1480d4b95df76cc",
+    "5106c4cd2e50c2f75a1d6f72aaa67e600f1f937c1ed69a804d7b18546331de0d",
+    "4f18ed7a5ccd188f13157b47b9b622a89dcecdf0e94f749f707a85ad519d7dfa",
+    "3608f17786fec24503cfa3300b8f2e2213eb9cb75443911ccee9c1cd3566ef5b",
+    "8772f0db34411e9f47cf2207a20dfcb0a2f275675df7c1171ebfb38dcd50d05a",
+    "e48c04c903308dfadccfda4a8f5c649a69de270b75f01ab5b16db1cfe0e733e3",
+    "e878ffac6f293be066f59da765465ae46ac72d95dc222e84c346239aa9ac7b38",
+    "d25444c2ef352505bbaac7685ab263bfd086c3dbdf7e87a6895bad0b1c460ec7",
+    "d7e90f4ca82e80bd65d9912283ded36a70ec6308d9048427b58e6b9eaec77cd1",
+];
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoanRecord {
+    pub loan_id: String,
+    pub borrower_peer_id: String,
+    pub borrower_name: String,
+    pub lender_peer_id: String,
+    pub lender_name: String,
+    pub principal: i64,
+    pub interest_rate: u8,
+    pub total_due: i64,
+    pub remaining: i64,
+    pub repay_mode: String,
+    #[serde(default)]
+    pub repay_days: Option<u32>,
+    #[serde(default)]
+    pub repay_rounds: Option<u32>,
+    #[serde(default)]
+    pub rounds_elapsed: u32,
+    pub created_at: u64,
+    #[serde(default)]
+    pub repay_due_at: Option<u64>,
+    pub status: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub pending_sync: bool,
+    pub updated_at: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EconomyLedgerFile {
+    balance: i64,
+    #[serde(default)]
+    loans: Vec<LoanRecord>,
+    #[serde(default)]
+    checksum: String,
+    #[serde(default)]
+    updated_at: u64,
+}
+
+impl Default for EconomyLedgerFile {
+    fn default() -> Self {
+        Self {
+            balance: 0,
+            loans: Vec::new(),
+            checksum: String::new(),
+            updated_at: 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LoanRequestPayload {
+    loan_id: String,
+    borrower_peer_id: String,
+    #[serde(default)]
+    borrower_name: String,
+    amount: i64,
+    #[serde(default)]
+    note: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LoanDecisionPayload {
+    loan_id: String,
+    #[serde(default)]
+    lender_peer_id: Option<String>,
+    decision: String,
+    #[serde(default)]
+    amount: Option<i64>,
+    #[serde(default)]
+    repay_mode: Option<String>,
+    #[serde(default)]
+    repay_days: Option<u32>,
+    #[serde(default)]
+    repay_rounds: Option<u32>,
+    #[serde(default)]
+    interest_rate: Option<u8>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LoanRepayPayload {
+    loan_id: String,
+    #[serde(default)]
+    amount: Option<i64>,
+    #[serde(default)]
+    sender_peer_id: Option<String>,
+    #[serde(default)]
+    action: Option<String>,
+    #[serde(default)]
+    extra_days: Option<u32>,
+    #[serde(default)]
+    extra_rounds: Option<u32>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LoanSyncPayload {
+    peer_id: String,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -989,6 +1127,7 @@ impl HttpRateLimiter {
 
 struct EngineState {
     profile: PersistedProfile,
+    ledger: EconomyLedgerFile,
     device_name: String,
     status: String, // "idle" | "in_game" | "dnd" | "stealth"
     game_key: String,
@@ -1012,6 +1151,8 @@ struct Inner {
     app: Option<tauri::AppHandle>,
     profile_path: PathBuf,
     matches_dir: PathBuf,
+    ledger_path: PathBuf,
+    extra_blocklist: Vec<String>,
     http_client: reqwest::Client,
     events: broadcast::Sender<Value>,
     state: Mutex<EngineState>,
@@ -1053,10 +1194,14 @@ impl LanArcade {
         profile_path: PathBuf,
         profile: PersistedProfile,
     ) -> LanArcade {
-        let matches_dir = profile_path
+        let data_dir = profile_path
             .parent()
-            .map(|p| p.join(MATCHES_DIR_NAME))
-            .unwrap_or_else(|| PathBuf::from(MATCHES_DIR_NAME));
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let matches_dir = data_dir.join(MATCHES_DIR_NAME);
+        let ledger_path = data_dir.join(LEDGER_FILE_NAME);
+        let extra_blocklist = load_extra_blocklist(&data_dir);
+        let ledger = load_ledger(&ledger_path);
         let _ = fs::create_dir_all(&matches_dir);
         let (events, _) = broadcast::channel(256);
         let http_client = reqwest::Client::builder()
@@ -1067,6 +1212,7 @@ impl LanArcade {
         let device_name = detect_device_name();
         let state = EngineState {
             profile,
+            ledger,
             device_name,
             status: "idle".to_owned(),
             game_key: String::new(),
@@ -1089,6 +1235,8 @@ impl LanArcade {
             app,
             profile_path,
             matches_dir,
+            ledger_path,
+            extra_blocklist,
             http_client,
             events,
             state: Mutex::new(state),
@@ -1229,7 +1377,7 @@ impl LanArcade {
     pub async fn snapshot(&self) -> Value {
         let mut out = {
             let st = self.0.state.lock().await;
-            build_snapshot(&st)
+            build_snapshot(&st, &self.0.extra_blocklist)
         };
         let recoverable: Vec<MatchRecordSummary> =
             list_match_summaries(&self.0.matches_dir, now_ms())
@@ -1406,6 +1554,13 @@ impl LanArcade {
             "lan.deleteMatchRecord" => self.cmd_delete_match_record(value).await,
             "lan.setBackgroundEnabled" => self.cmd_set_background_enabled(value).await,
             "lan.dismissFirewallHint" => self.cmd_dismiss_firewall_hint().await,
+            "lan.getEconomyLedger" => self.cmd_get_economy_ledger().await,
+            "lan.syncEconomyBalance" => self.cmd_sync_economy_balance(value).await,
+            "lan.requestLoan" => self.cmd_request_loan(value).await,
+            "lan.decideLoan" => self.cmd_decide_loan(value).await,
+            "lan.repayLoan" => self.cmd_repay_loan(value).await,
+            "lan.forgiveLoan" => self.cmd_forgive_loan(value).await,
+            "lan.extendLoan" => self.cmd_extend_loan(value).await,
             _ => Err(format!("不支持的局域网方法：{method}")),
         }
     }
@@ -1590,6 +1745,10 @@ impl LanArcade {
             .route("/lan/invite-cancel", post(http_lan_invite_cancel))
             .route("/lan/spectate", post(http_lan_spectate))
             .route("/lan/spectate-leave", post(http_lan_spectate_leave))
+            .route("/lan/loan/request", post(http_lan_loan_request))
+            .route("/lan/loan/decision", post(http_lan_loan_decision))
+            .route("/lan/loan/repay", post(http_lan_loan_repay))
+            .route("/lan/loan/sync", post(http_lan_loan_sync))
             .route("/lan/room-ws", get(http_lan_room_ws))
             .layer(DefaultBodyLimit::max(MAX_HTTP_BODY_BYTES))
             .with_state(self.clone())
@@ -1681,13 +1840,16 @@ impl LanArcade {
     }
 
     async fn cmd_set_profile(&self, value: &Value) -> Result<Value, String> {
+        let validated_nick = match value.get("nickname").and_then(Value::as_str) {
+            Some(nick) => Some(validate_nickname(nick, &self.0.extra_blocklist)?),
+            None => None,
+        };
         let mut silent_reply: Option<(IncomingInvite, String, String, String, String, Option<String>)> = None;
         let (plugin_id, packet, snap, self_peer, muted, theme) = {
             let mut st = self.0.state.lock().await;
             let mut persist = false;
-            if let Some(nick) = value.get("nickname").and_then(Value::as_str) {
-                let clean = sanitize_nickname(nick);
-                if !clean.is_empty() && clean != st.profile.nickname {
+            if let Some(clean) = validated_nick {
+                if clean != st.profile.nickname {
                     st.profile.nickname = clean;
                     persist = true;
                 }
@@ -1747,7 +1909,7 @@ impl LanArcade {
             (
                 st.plugin_id.clone(),
                 build_self_packet(&st, "announce"),
-                build_snapshot(&st),
+                build_snapshot(&st, &self.0.extra_blocklist),
                 self_peer,
                 muted,
                 theme,
@@ -1869,6 +2031,12 @@ impl LanArcade {
     }
 
     async fn cmd_create_room(&self, value: &Value) -> Result<Value, String> {
+        {
+            let st = self.0.state.lock().await;
+            if let Err(err) = validate_nickname(&st.profile.nickname, &self.0.extra_blocklist) {
+                return Err(format!("请先修改为合规中文昵称后再创建房间：{err}"));
+            }
+        }
         let has_room = { self.0.state.lock().await.room.is_some() };
         if has_room {
             let _ = self.leave_room_internal().await;
@@ -3818,6 +3986,490 @@ impl LanArcade {
     }
 
     /// 以只读观战视角加入指定房主的局域网房间。
+    async fn cmd_get_economy_ledger(&self) -> Result<Value, String> {
+        let now = now_ms();
+        let st = self.0.state.lock().await;
+        let overdue_count = st
+            .ledger
+            .loans
+            .iter()
+            .filter(|l| is_loan_overdue(l, now))
+            .count();
+        Ok(json!({
+            "balance": st.ledger.balance,
+            "loans": st.ledger.loans,
+            "overdueCount": overdue_count,
+            "hasOverdue": overdue_count > 0,
+        }))
+    }
+
+    async fn cmd_sync_economy_balance(&self, value: &Value) -> Result<Value, String> {
+        let raw_balance = value
+            .get("balance")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| "缺少有效的余额数值 balance".to_owned())?;
+        let clamped = raw_balance.clamp(DEBT_LIMIT, MAX_BALANCE);
+        {
+            let mut st = self.0.state.lock().await;
+            st.ledger.balance = clamped;
+            save_ledger(&self.0.ledger_path, &mut st.ledger);
+        }
+        Ok(json!({ "ok": true, "balance": clamped }))
+    }
+
+    async fn cmd_request_loan(&self, value: &Value) -> Result<Value, String> {
+        let lender_peer_id = value
+            .get("lenderPeerId")
+            .and_then(Value::as_str)
+            .map(|s| sanitize_short(s, 64))
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "缺少出借方标识 lenderPeerId".to_owned())?;
+        let amount = value
+            .get("amount")
+            .and_then(Value::as_i64)
+            .filter(|a| (1..=MAX_LOAN_AMOUNT).contains(a))
+            .ok_or_else(|| format!("借款金额需在 1~{MAX_LOAN_AMOUNT} 之间"))?;
+        let note = value
+            .get("note")
+            .and_then(Value::as_str)
+            .map(|s| sanitize_short(s, 80))
+            .unwrap_or_default();
+
+        let (my_id, my_nick, target_ip, target_port, fallback_lender_name) = {
+            let st = self.0.state.lock().await;
+            if st.ledger.balance >= 0 {
+                return Err("当前余额非负，无需发起借款申请".to_owned());
+            }
+            if lender_peer_id == st.profile.peer_id {
+                return Err("不能向自己发起借款".to_owned());
+            }
+            let (host, port, name) = if let Some(peer) = st.peers.get(&lender_peer_id) {
+                (peer.ip.clone(), peer.signal_port, peer.nickname.clone())
+            } else {
+                let h = value
+                    .get("lenderHost")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or_default()
+                    .to_owned();
+                let p = value
+                    .get("lenderPort")
+                    .and_then(Value::as_u64)
+                    .filter(|p| (1..=65535).contains(p))
+                    .map(|p| p as u16)
+                    .unwrap_or(SIGNAL_PORT);
+                (h, p, "队友".to_owned())
+            };
+            let ip = parse_ip_flexible(&host).ok_or_else(|| "出借方不在线或缺少有效 IP".to_owned())?;
+            if !is_lan_ip(ip) {
+                return Err("仅允许向局域网队友发起借款".to_owned());
+            }
+            (
+                st.profile.peer_id.clone(),
+                st.profile.nickname.clone(),
+                ip.to_canonical().to_string(),
+                port,
+                name,
+            )
+        };
+
+        let loan_id = Uuid::new_v4().to_string();
+        let url = format_http_url(&target_ip, target_port, "/lan/loan/request");
+        let resp = self
+            .0
+            .http_client
+            .post(url)
+            .json(&json!({
+                "loanId": loan_id,
+                "borrowerPeerId": my_id,
+                "borrowerName": my_nick,
+                "amount": amount,
+                "note": note,
+            }))
+            .send()
+            .await
+            .map_err(|_| "无法连接出借方，请确认对方在线".to_owned())?;
+        let status = resp.status();
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|_| "出借方响应格式无效".to_owned())?;
+        if !status.is_success() || !body.get("ok").and_then(Value::as_bool).unwrap_or(false) {
+            let err = body
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("出借方拒绝或暂不支持借款请求");
+            return Err(err.to_owned());
+        }
+        let lender_name = body
+            .get("loan")
+            .and_then(|l| l.get("lenderName"))
+            .and_then(Value::as_str)
+            .map(sanitize_nickname)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(fallback_lender_name);
+        let now = now_ms();
+        let record = LoanRecord {
+            loan_id,
+            borrower_peer_id: my_id,
+            borrower_name: my_nick,
+            lender_peer_id,
+            lender_name,
+            principal: amount,
+            interest_rate: 0,
+            total_due: amount,
+            remaining: amount,
+            repay_mode: "days".to_owned(),
+            repay_days: None,
+            repay_rounds: None,
+            rounds_elapsed: 0,
+            created_at: now,
+            repay_due_at: None,
+            status: "pending".to_owned(),
+            note,
+            pending_sync: false,
+            updated_at: now,
+        };
+        {
+            let mut st = self.0.state.lock().await;
+            upsert_loan(&mut st.ledger.loans, record.clone());
+            save_ledger(&self.0.ledger_path, &mut st.ledger);
+        }
+        self.emit("loan_updated", json!({ "loan": record }));
+        Ok(json!({ "ok": true, "loan": record }))
+    }
+
+    async fn cmd_decide_loan(&self, value: &Value) -> Result<Value, String> {
+        let loan_id = value
+            .get("loanId")
+            .and_then(Value::as_str)
+            .filter(|s| is_safe_room_id(s))
+            .ok_or_else(|| "缺少有效的 loanId".to_owned())?;
+        let decision = value
+            .get("decision")
+            .and_then(Value::as_str)
+            .filter(|s| matches!(*s, "approve" | "reject"))
+            .ok_or_else(|| "decision 仅支持 approve 或 reject".to_owned())?;
+        let req_amount = value.get("amount").and_then(Value::as_i64);
+        let req_mode = value.get("repayMode").and_then(Value::as_str);
+        let req_days = value
+            .get("repayDays")
+            .and_then(Value::as_u64)
+            .map(|d| d as u32);
+        let req_rounds = value
+            .get("repayRounds")
+            .and_then(Value::as_u64)
+            .map(|r| r as u32);
+        let req_rate = value
+            .get("interestRate")
+            .and_then(Value::as_u64)
+            .map(|r| r as u8);
+
+        let now = now_ms();
+        let (updated_loan, my_id, target_opt, req_body) = {
+            let mut st = self.0.state.lock().await;
+            let my_id = st.profile.peer_id.clone();
+            let loan = st
+                .ledger
+                .loans
+                .iter_mut()
+                .find(|l| l.loan_id == loan_id)
+                .ok_or_else(|| "未找到对应的借款记录".to_owned())?;
+            if loan.lender_peer_id != my_id {
+                return Err("只有出借方可以审批该借款申请".to_owned());
+            }
+            if loan.status != "pending" {
+                return Err("该借款申请已处理，无法重复操作".to_owned());
+            }
+
+            let mut body = json!({
+                "loanId": loan_id,
+                "lenderPeerId": my_id,
+                "decision": decision,
+            });
+            if decision == "reject" {
+                loan.status = "rejected".to_owned();
+                loan.updated_at = now;
+            } else {
+                let (principal, interest_rate, repay_mode, repay_days, repay_rounds, repay_due_at) =
+                    validate_loan_terms(
+                        req_amount.unwrap_or(loan.principal),
+                        req_rate.unwrap_or(0),
+                        req_mode.unwrap_or("days"),
+                        req_days,
+                        req_rounds,
+                        now,
+                    )?;
+                let total_due = calc_total_due(principal, interest_rate);
+                loan.principal = principal;
+                loan.interest_rate = interest_rate;
+                loan.total_due = total_due;
+                loan.remaining = total_due;
+                loan.repay_mode = repay_mode.clone();
+                loan.repay_days = repay_days;
+                loan.repay_rounds = repay_rounds;
+                loan.repay_due_at = repay_due_at;
+                loan.status = "active".to_owned();
+                loan.updated_at = now;
+                body["amount"] = json!(principal);
+                body["interestRate"] = json!(interest_rate);
+                body["repayMode"] = json!(repay_mode);
+                if let Some(d) = repay_days {
+                    body["repayDays"] = json!(d);
+                }
+                if let Some(r) = repay_rounds {
+                    body["repayRounds"] = json!(r);
+                }
+            }
+            let borrower_id = loan.borrower_peer_id.clone();
+            let snapshot = loan.clone();
+            save_ledger(&self.0.ledger_path, &mut st.ledger);
+            let target = st
+                .peers
+                .get(&borrower_id)
+                .map(|p| (p.ip.clone(), p.signal_port));
+            (snapshot, my_id, target, body)
+        };
+
+        let _ = my_id;
+        let synced = if let Some((ip, port)) = target_opt {
+            self.post_loan_json(&ip, port, "/lan/loan/decision", &req_body)
+                .await
+        } else {
+            false
+        };
+        let final_loan = {
+            let mut st = self.0.state.lock().await;
+            if let Some(l) = st.ledger.loans.iter_mut().find(|l| l.loan_id == loan_id) {
+                l.pending_sync = !synced;
+                let snap = l.clone();
+                save_ledger(&self.0.ledger_path, &mut st.ledger);
+                snap
+            } else {
+                updated_loan
+            }
+        };
+        self.emit("loan_updated", json!({ "loan": final_loan }));
+        Ok(json!({ "ok": true, "loan": final_loan, "synced": synced }))
+    }
+
+    async fn cmd_repay_loan(&self, value: &Value) -> Result<Value, String> {
+        let loan_id = value
+            .get("loanId")
+            .and_then(Value::as_str)
+            .filter(|s| is_safe_room_id(s))
+            .ok_or_else(|| "缺少有效的 loanId".to_owned())?;
+        let amount = value
+            .get("amount")
+            .and_then(Value::as_i64)
+            .filter(|a| *a > 0)
+            .ok_or_else(|| "还款金额必须大于 0".to_owned())?;
+
+        let now = now_ms();
+        let (paid, target_opt, req_body, local_snap) = {
+            let mut st = self.0.state.lock().await;
+            let my_id = st.profile.peer_id.clone();
+            let loan = st
+                .ledger
+                .loans
+                .iter_mut()
+                .find(|l| l.loan_id == loan_id)
+                .ok_or_else(|| "未找到对应的借款记录".to_owned())?;
+            if loan.borrower_peer_id != my_id {
+                return Err("只有借款方可以发起还款".to_owned());
+            }
+            if loan.status != "active" {
+                return Err("仅生效中的借款支持还款".to_owned());
+            }
+            let pay = amount.min(loan.remaining);
+            loan.remaining = loan.remaining.saturating_sub(pay);
+            if loan.remaining == 0 {
+                loan.status = "repaid".to_owned();
+            }
+            loan.updated_at = now;
+            let lender_id = loan.lender_peer_id.clone();
+            let snap = loan.clone();
+            save_ledger(&self.0.ledger_path, &mut st.ledger);
+            let target = st
+                .peers
+                .get(&lender_id)
+                .map(|p| (p.ip.clone(), p.signal_port));
+            let body = json!({
+                "loanId": loan_id,
+                "amount": pay,
+                "senderPeerId": my_id,
+            });
+            (pay, target, body, snap)
+        };
+        let _ = paid;
+
+        let synced = if let Some((ip, port)) = target_opt {
+            self.post_loan_json(&ip, port, "/lan/loan/repay", &req_body)
+                .await
+        } else {
+            false
+        };
+        let final_loan = {
+            let mut st = self.0.state.lock().await;
+            if let Some(l) = st.ledger.loans.iter_mut().find(|l| l.loan_id == loan_id) {
+                l.pending_sync = !synced;
+                let snap = l.clone();
+                save_ledger(&self.0.ledger_path, &mut st.ledger);
+                snap
+            } else {
+                local_snap
+            }
+        };
+        self.emit("loan_updated", json!({ "loan": final_loan }));
+        Ok(json!({ "ok": true, "loan": final_loan, "synced": synced }))
+    }
+
+    async fn cmd_forgive_loan(&self, value: &Value) -> Result<Value, String> {
+        let loan_id = value
+            .get("loanId")
+            .and_then(Value::as_str)
+            .filter(|s| is_safe_room_id(s))
+            .ok_or_else(|| "缺少有效的 loanId".to_owned())?;
+        let now = now_ms();
+        let (target_opt, req_body, local_snap) = {
+            let mut st = self.0.state.lock().await;
+            let my_id = st.profile.peer_id.clone();
+            let loan = st
+                .ledger
+                .loans
+                .iter_mut()
+                .find(|l| l.loan_id == loan_id)
+                .ok_or_else(|| "未找到对应的借款记录".to_owned())?;
+            if loan.lender_peer_id != my_id {
+                return Err("只有出借方可以免除债务".to_owned());
+            }
+            if loan.status != "active" {
+                return Err("仅生效中的借款可以免除".to_owned());
+            }
+            loan.remaining = 0;
+            loan.status = "forgiven".to_owned();
+            loan.updated_at = now;
+            let borrower_id = loan.borrower_peer_id.clone();
+            let snap = loan.clone();
+            save_ledger(&self.0.ledger_path, &mut st.ledger);
+            let target = st
+                .peers
+                .get(&borrower_id)
+                .map(|p| (p.ip.clone(), p.signal_port));
+            let body = json!({
+                "loanId": loan_id,
+                "senderPeerId": my_id,
+                "action": "forgive",
+            });
+            (target, body, snap)
+        };
+        let synced = if let Some((ip, port)) = target_opt {
+            self.post_loan_json(&ip, port, "/lan/loan/repay", &req_body)
+                .await
+        } else {
+            false
+        };
+        let final_loan = {
+            let mut st = self.0.state.lock().await;
+            if let Some(l) = st.ledger.loans.iter_mut().find(|l| l.loan_id == loan_id) {
+                l.pending_sync = !synced;
+                let snap = l.clone();
+                save_ledger(&self.0.ledger_path, &mut st.ledger);
+                snap
+            } else {
+                local_snap
+            }
+        };
+        self.emit("loan_updated", json!({ "loan": final_loan }));
+        Ok(json!({ "ok": true, "loan": final_loan, "synced": synced }))
+    }
+
+    async fn cmd_extend_loan(&self, value: &Value) -> Result<Value, String> {
+        let loan_id = value
+            .get("loanId")
+            .and_then(Value::as_str)
+            .filter(|s| is_safe_room_id(s))
+            .ok_or_else(|| "缺少有效的 loanId".to_owned())?;
+        let extra_days = value
+            .get("extraDays")
+            .and_then(Value::as_u64)
+            .map(|d| d as u32);
+        let extra_rounds = value
+            .get("extraRounds")
+            .and_then(Value::as_u64)
+            .map(|r| r as u32);
+        let now = now_ms();
+        let (target_opt, req_body, local_snap) = {
+            let mut st = self.0.state.lock().await;
+            let my_id = st.profile.peer_id.clone();
+            let loan = st
+                .ledger
+                .loans
+                .iter_mut()
+                .find(|l| l.loan_id == loan_id)
+                .ok_or_else(|| "未找到对应的借款记录".to_owned())?;
+            if loan.lender_peer_id != my_id {
+                return Err("只有出借方可以展期".to_owned());
+            }
+            if loan.status != "active" {
+                return Err("仅生效中的借款可以展期".to_owned());
+            }
+            let mut body = json!({
+                "loanId": loan_id,
+                "senderPeerId": my_id,
+                "action": "extend",
+            });
+            apply_loan_extension(loan, extra_days, extra_rounds, now)?;
+            if let Some(d) = extra_days {
+                body["extraDays"] = json!(d);
+            }
+            if let Some(r) = extra_rounds {
+                body["extraRounds"] = json!(r);
+            }
+            let borrower_id = loan.borrower_peer_id.clone();
+            let snap = loan.clone();
+            save_ledger(&self.0.ledger_path, &mut st.ledger);
+            let target = st
+                .peers
+                .get(&borrower_id)
+                .map(|p| (p.ip.clone(), p.signal_port));
+            (target, body, snap)
+        };
+        let synced = if let Some((ip, port)) = target_opt {
+            self.post_loan_json(&ip, port, "/lan/loan/repay", &req_body)
+                .await
+        } else {
+            false
+        };
+        let final_loan = {
+            let mut st = self.0.state.lock().await;
+            if let Some(l) = st.ledger.loans.iter_mut().find(|l| l.loan_id == loan_id) {
+                l.pending_sync = !synced;
+                let snap = l.clone();
+                save_ledger(&self.0.ledger_path, &mut st.ledger);
+                snap
+            } else {
+                local_snap
+            }
+        };
+        self.emit("loan_updated", json!({ "loan": final_loan }));
+        Ok(json!({ "ok": true, "loan": final_loan, "synced": synced }))
+    }
+
+    async fn post_loan_json(&self, host: &str, port: u16, path: &str, body: &Value) -> bool {
+        let Some(ip) = parse_ip_flexible(host) else {
+            return false;
+        };
+        if !is_lan_ip(ip) {
+            return false;
+        }
+        let url = format_http_url(&ip.to_canonical().to_string(), port, path);
+        match self.0.http_client.post(url).json(body).send().await {
+            Ok(resp) => resp.status().is_success(),
+            Err(_) => false,
+        }
+    }
+
     async fn cmd_spectate_room(&self, value: &Value) -> Result<Value, String> {
         let peer_id_opt = value
             .get("peerId")
@@ -3868,6 +4520,9 @@ impl LanArcade {
 
         let (my_id, my_nick, my_dev) = {
             let st = self.0.state.lock().await;
+            if let Err(err) = validate_nickname(&st.profile.nickname, &self.0.extra_blocklist) {
+                return Err(format!("请先修改为合规中文昵称后再观战：{err}"));
+            }
             (
                 st.profile.peer_id.clone(),
                 st.profile.nickname.clone(),
@@ -4208,7 +4863,7 @@ impl LanArcade {
             let mut st = self.0.state.lock().await;
             st.profile.background_enabled = enabled;
             save_profile(&self.0.profile_path, &st.profile);
-            build_snapshot(&st)
+            build_snapshot(&st, &self.0.extra_blocklist)
         };
         self.emit("state", snap);
         self.notify_tray_changed();
@@ -4445,6 +5100,395 @@ async fn http_lan_spectate_leave(
         engine.emit("room_state", json!({ "room": snap }));
     }
     (StatusCode::OK, Json(json!({ "ok": true })))
+}
+
+async fn http_lan_loan_request(
+    State(engine): State<LanArcade>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Json(payload): Json<LoanRequestPayload>,
+) -> impl IntoResponse {
+    if !is_lan_ip(addr.ip()) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "ok": false, "error": "仅允许局域网请求借款" })),
+        );
+    }
+    if !engine.check_http_rate_limit(addr.ip()).await {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "ok": false, "error": "请求过于频繁" })),
+        );
+    }
+    if !is_safe_room_id(&payload.loan_id) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "无效的借款编号" })),
+        );
+    }
+    let borrower_id = sanitize_short(&payload.borrower_peer_id, 64);
+    if borrower_id.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "缺少借款人标识" })),
+        );
+    }
+    if !(1..=MAX_LOAN_AMOUNT).contains(&payload.amount) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": format!("借款金额需在 1~{MAX_LOAN_AMOUNT} 之间") })),
+        );
+    }
+    let record = {
+        let mut st = engine.0.state.lock().await;
+        if borrower_id == st.profile.peer_id {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": "不能向自己借款" })),
+            );
+        }
+        if let Some(existing) = st
+            .ledger
+            .loans
+            .iter()
+            .find(|l| l.loan_id == payload.loan_id)
+        {
+            if existing.borrower_peer_id == borrower_id {
+                return (
+                    StatusCode::OK,
+                    Json(json!({ "ok": true, "loan": existing.clone() })),
+                );
+            }
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({ "ok": false, "error": "借款编号已存在" })),
+            );
+        }
+        let now = now_ms();
+        let rec = LoanRecord {
+            loan_id: payload.loan_id,
+            borrower_peer_id: borrower_id,
+            borrower_name: sanitize_nickname(&payload.borrower_name),
+            lender_peer_id: st.profile.peer_id.clone(),
+            lender_name: st.profile.nickname.clone(),
+            principal: payload.amount,
+            interest_rate: 0,
+            total_due: payload.amount,
+            remaining: payload.amount,
+            repay_mode: "days".to_owned(),
+            repay_days: None,
+            repay_rounds: None,
+            rounds_elapsed: 0,
+            created_at: now,
+            repay_due_at: None,
+            status: "pending".to_owned(),
+            note: sanitize_short(&payload.note, 80),
+            pending_sync: false,
+            updated_at: now,
+        };
+        upsert_loan(&mut st.ledger.loans, rec.clone());
+        save_ledger(&engine.0.ledger_path, &mut st.ledger);
+        rec
+    };
+    engine.emit("loan_updated", json!({ "loan": record }));
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "loan": record })),
+    )
+}
+
+async fn http_lan_loan_decision(
+    State(engine): State<LanArcade>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Json(payload): Json<LoanDecisionPayload>,
+) -> impl IntoResponse {
+    if !is_lan_ip(addr.ip()) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "ok": false, "error": "仅允许局域网审批借款" })),
+        );
+    }
+    if !engine.check_http_rate_limit(addr.ip()).await {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "ok": false, "error": "请求过于频繁" })),
+        );
+    }
+    if !is_safe_room_id(&payload.loan_id)
+        || !matches!(payload.decision.as_str(), "approve" | "reject")
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "借款审批参数无效" })),
+        );
+    }
+    let now = now_ms();
+    let updated = {
+        let mut st = engine.0.state.lock().await;
+        let my_id = st.profile.peer_id.clone();
+        let Some(loan) = st
+            .ledger
+            .loans
+            .iter_mut()
+            .find(|l| l.loan_id == payload.loan_id)
+        else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "error": "未找到对应的借款申请" })),
+            );
+        };
+        if loan.borrower_peer_id != my_id {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "ok": false, "error": "仅借款方接收审批结果" })),
+            );
+        }
+        if let Some(ref lender) = payload.lender_peer_id {
+            if lender != &loan.lender_peer_id {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({ "ok": false, "error": "出借方身份不匹配" })),
+                );
+            }
+        }
+        if loan.status != "pending" {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({ "ok": false, "error": "借款申请已处理" })),
+            );
+        }
+        if payload.decision == "reject" {
+            loan.status = "rejected".to_owned();
+            loan.pending_sync = false;
+            loan.updated_at = now;
+        } else {
+            let terms = validate_loan_terms(
+                payload.amount.unwrap_or(loan.principal),
+                payload.interest_rate.unwrap_or(0),
+                payload.repay_mode.as_deref().unwrap_or("days"),
+                payload.repay_days,
+                payload.repay_rounds,
+                now,
+            );
+            let (principal, interest_rate, repay_mode, repay_days, repay_rounds, repay_due_at) =
+                match terms {
+                    Ok(t) => t,
+                    Err(e) => {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({ "ok": false, "error": e })),
+                        );
+                    }
+                };
+            let total_due = calc_total_due(principal, interest_rate);
+            loan.principal = principal;
+            loan.interest_rate = interest_rate;
+            loan.total_due = total_due;
+            loan.remaining = total_due;
+            loan.repay_mode = repay_mode;
+            loan.repay_days = repay_days;
+            loan.repay_rounds = repay_rounds;
+            loan.repay_due_at = repay_due_at;
+            loan.status = "active".to_owned();
+            loan.pending_sync = false;
+            loan.updated_at = now;
+        }
+        let snap = loan.clone();
+        save_ledger(&engine.0.ledger_path, &mut st.ledger);
+        snap
+    };
+    engine.emit("loan_updated", json!({ "loan": updated }));
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "loan": updated })),
+    )
+}
+
+async fn http_lan_loan_repay(
+    State(engine): State<LanArcade>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Json(payload): Json<LoanRepayPayload>,
+) -> impl IntoResponse {
+    if !is_lan_ip(addr.ip()) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "ok": false, "error": "仅允许局域网同步账本" })),
+        );
+    }
+    if !engine.check_http_rate_limit(addr.ip()).await {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "ok": false, "error": "请求过于频繁" })),
+        );
+    }
+    if !is_safe_room_id(&payload.loan_id) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "无效的借款编号" })),
+        );
+    }
+    let now = now_ms();
+    let updated = {
+        let mut st = engine.0.state.lock().await;
+        let my_id = st.profile.peer_id.clone();
+        let Some(loan) = st
+            .ledger
+            .loans
+            .iter_mut()
+            .find(|l| l.loan_id == payload.loan_id)
+        else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "error": "未找到对应的借款记录" })),
+            );
+        };
+        match payload.action.as_deref() {
+            Some("forgive") => {
+                if loan.borrower_peer_id != my_id {
+                    return (
+                        StatusCode::FORBIDDEN,
+                        Json(json!({ "ok": false, "error": "仅借款方接收免债通知" })),
+                    );
+                }
+                if let Some(ref sender) = payload.sender_peer_id {
+                    if sender != &loan.lender_peer_id {
+                        return (
+                            StatusCode::FORBIDDEN,
+                            Json(json!({ "ok": false, "error": "出借方身份不匹配" })),
+                        );
+                    }
+                }
+                if loan.status != "active" {
+                    return (
+                        StatusCode::CONFLICT,
+                        Json(json!({ "ok": false, "error": "仅生效中的借款可以免除" })),
+                    );
+                }
+                loan.remaining = 0;
+                loan.status = "forgiven".to_owned();
+                loan.pending_sync = false;
+                loan.updated_at = now;
+            }
+            Some("extend") => {
+                if loan.borrower_peer_id != my_id {
+                    return (
+                        StatusCode::FORBIDDEN,
+                        Json(json!({ "ok": false, "error": "仅借款方接收展期通知" })),
+                    );
+                }
+                if let Some(ref sender) = payload.sender_peer_id {
+                    if sender != &loan.lender_peer_id {
+                        return (
+                            StatusCode::FORBIDDEN,
+                            Json(json!({ "ok": false, "error": "出借方身份不匹配" })),
+                        );
+                    }
+                }
+                if loan.status != "active" {
+                    return (
+                        StatusCode::CONFLICT,
+                        Json(json!({ "ok": false, "error": "仅生效中的借款可以展期" })),
+                    );
+                }
+                if let Err(e) =
+                    apply_loan_extension(loan, payload.extra_days, payload.extra_rounds, now)
+                {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({ "ok": false, "error": e })),
+                    );
+                }
+                loan.pending_sync = false;
+            }
+            Some(_) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "ok": false, "error": "不支持的账本操作" })),
+                );
+            }
+            None => {
+                if loan.lender_peer_id != my_id {
+                    return (
+                        StatusCode::FORBIDDEN,
+                        Json(json!({ "ok": false, "error": "仅出借方接收还款" })),
+                    );
+                }
+                if let Some(ref sender) = payload.sender_peer_id {
+                    if sender != &loan.borrower_peer_id {
+                        return (
+                            StatusCode::FORBIDDEN,
+                            Json(json!({ "ok": false, "error": "借款方身份不匹配" })),
+                        );
+                    }
+                }
+                let Some(amount) = payload.amount.filter(|a| *a > 0) else {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({ "ok": false, "error": "还款金额必须大于 0" })),
+                    );
+                };
+                if loan.status != "active" {
+                    return (
+                        StatusCode::CONFLICT,
+                        Json(json!({ "ok": false, "error": "仅生效中的借款支持还款" })),
+                    );
+                }
+                let pay = amount.min(loan.remaining);
+                loan.remaining = loan.remaining.saturating_sub(pay);
+                if loan.remaining == 0 {
+                    loan.status = "repaid".to_owned();
+                }
+                loan.pending_sync = false;
+                loan.updated_at = now;
+            }
+        }
+        let snap = loan.clone();
+        save_ledger(&engine.0.ledger_path, &mut st.ledger);
+        snap
+    };
+    engine.emit("loan_updated", json!({ "loan": updated }));
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "loan": updated })),
+    )
+}
+
+async fn http_lan_loan_sync(
+    State(engine): State<LanArcade>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Json(payload): Json<LoanSyncPayload>,
+) -> impl IntoResponse {
+    if !is_lan_ip(addr.ip()) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "ok": false, "error": "仅允许局域网对账" })),
+        );
+    }
+    if !engine.check_http_rate_limit(addr.ip()).await {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "ok": false, "error": "请求过于频繁" })),
+        );
+    }
+    let peer_id = sanitize_short(&payload.peer_id, 64);
+    if peer_id.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "缺少 peerId" })),
+        );
+    }
+    let loans: Vec<LoanRecord> = {
+        let st = engine.0.state.lock().await;
+        st.ledger
+            .loans
+            .iter()
+            .filter(|l| l.borrower_peer_id == peer_id || l.lender_peer_id == peer_id)
+            .cloned()
+            .collect()
+    };
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "loans": loans })),
+    )
 }
 
 async fn http_lan_invite(
@@ -5859,7 +6903,7 @@ fn build_self_peer(st: &EngineState) -> Value {
     })
 }
 
-fn build_snapshot(st: &EngineState) -> Value {
+fn build_snapshot(st: &EngineState, extra_blocklist: &[String]) -> Value {
     let now = now_ms();
     let peers: Vec<PeerInfo> = st
         .peers
@@ -5868,8 +6912,15 @@ fn build_snapshot(st: &EngineState) -> Value {
         .cloned()
         .collect();
     let local_ips: Vec<String> = st.local_ips.iter().map(|i| i.to_string()).collect();
+    let (nickname_valid, nickname_reason) =
+        match validate_nickname(&st.profile.nickname, extra_blocklist) {
+            Ok(_) => (true, Value::Null),
+            Err(reason) => (false, Value::String(reason)),
+        };
     json!({
         "profile": build_self_peer(st),
+        "nicknameValid": nickname_valid,
+        "nicknameReason": nickname_reason,
         "muted": st.profile.muted,
         "signalPort": st.signal_port,
         "localIps": local_ips,
@@ -6318,6 +7369,260 @@ fn sanitize_short(raw: &str, max_chars: usize) -> String {
         .filter(|c| !c.is_control())
         .take(max_chars)
         .collect()
+}
+
+fn sha256_hex(input: &[u8]) -> String {
+    let d = digest(&SHA256, input);
+    let mut out = String::with_capacity(d.as_ref().len() * 2);
+    for b in d.as_ref() {
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+fn normalize_nickname_for_check(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.trim().chars() {
+        let normalized = if ('\u{FF01}'..='\u{FF5E}').contains(&ch) {
+            char::from_u32(ch as u32 - 0xFEE0).unwrap_or(ch)
+        } else if ch == '\u{3000}' {
+            ' '
+        } else {
+            ch
+        };
+        if matches!(normalized, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}') {
+            continue;
+        }
+        if ('\u{4E00}'..='\u{9FFF}').contains(&normalized) || normalized.is_ascii_alphanumeric() {
+            out.push(normalized.to_ascii_lowercase());
+        }
+    }
+    out
+}
+
+fn is_blocked_nickname(normalized: &str, block_hashes: &[&str], extra_words: &[String]) -> bool {
+    if normalized.is_empty() {
+        return false;
+    }
+    let chars: Vec<char> = normalized.chars().collect();
+    let max_win = chars.len().min(12);
+    for len in 2..=max_win {
+        for start in 0..=(chars.len() - len) {
+            let slice: String = chars[start..start + len].iter().collect();
+            let salted = format!("{NICK_HASH_SALT}{slice}");
+            let h = sha256_hex(salted.as_bytes());
+            if block_hashes.iter().any(|blocked| *blocked == h) {
+                return true;
+            }
+        }
+    }
+    if chars.len() > 12 {
+        let salted = format!("{NICK_HASH_SALT}{normalized}");
+        let h = sha256_hex(salted.as_bytes());
+        if block_hashes.iter().any(|blocked| *blocked == h) {
+            return true;
+        }
+    }
+    for word in extra_words {
+        let nw = normalize_nickname_for_check(word);
+        if !nw.is_empty() && normalized.contains(&nw) {
+            return true;
+        }
+    }
+    false
+}
+
+fn load_extra_blocklist(data_dir: &Path) -> Vec<String> {
+    let path = data_dir.join(BLOCKLIST_FILE_NAME);
+    let Ok(bytes) = fs::read(path) else {
+        return Vec::new();
+    };
+    serde_json::from_slice::<Vec<String>>(&bytes)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|w| normalize_nickname_for_check(&w))
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+fn validate_nickname(raw: &str, extra_words: &[String]) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let normalized = normalize_nickname_for_check(trimmed);
+    if is_blocked_nickname(&normalized, BLOCKED_NICK_HASHES, extra_words) {
+        return Err("昵称包含不允许的敏感词，请更换合规中文名".to_owned());
+    }
+    if trimmed.to_ascii_lowercase().starts_with("dev_") {
+        return Err("昵称不能使用默认设备前缀，请更换合规中文名".to_owned());
+    }
+    let char_count = trimmed.chars().count();
+    if !(2..=8).contains(&char_count) {
+        return Err("昵称长度需为 2~8 个字符".to_owned());
+    }
+    if !trimmed
+        .chars()
+        .all(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c) || c.is_ascii_alphanumeric())
+    {
+        return Err("昵称仅支持中文、英文字母和数字".to_owned());
+    }
+    if !trimmed
+        .chars()
+        .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
+    {
+        return Err("昵称须包含至少 1 个中文字符".to_owned());
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn calc_total_due(principal: i64, interest_rate: u8) -> i64 {
+    principal.saturating_add(
+        principal
+            .saturating_mul(interest_rate as i64)
+            .saturating_add(99)
+            / 100,
+    )
+}
+
+fn is_loan_overdue(loan: &LoanRecord, now: u64) -> bool {
+    loan.status == "active"
+        && (loan.repay_due_at.is_some_and(|d| now > d)
+            || loan.repay_rounds.is_some_and(|r| loan.rounds_elapsed >= r))
+}
+
+fn validate_loan_terms(
+    amount: i64,
+    interest_rate: u8,
+    repay_mode: &str,
+    repay_days: Option<u32>,
+    repay_rounds: Option<u32>,
+    now: u64,
+) -> Result<(i64, u8, String, Option<u32>, Option<u32>, Option<u64>), String> {
+    if !(1..=MAX_LOAN_AMOUNT).contains(&amount) {
+        return Err(format!("借款金额需在 1~{MAX_LOAN_AMOUNT} 之间"));
+    }
+    if !matches!(interest_rate, 0 | 5 | 10) {
+        return Err("利率仅支持 0%、5% 或 10%".to_owned());
+    }
+    match repay_mode {
+        "days" => {
+            let days = repay_days.unwrap_or(7);
+            if !(1..=30).contains(&days) {
+                return Err("按天还款周期需在 1~30 天之间".to_owned());
+            }
+            let due_at = now.saturating_add((days as u64).saturating_mul(MS_PER_DAY));
+            Ok((amount, interest_rate, "days".to_owned(), Some(days), None, Some(due_at)))
+        }
+        "rounds" => {
+            let rounds = repay_rounds.unwrap_or(10);
+            if !(3..=50).contains(&rounds) {
+                return Err("按局还款周期需在 3~50 局之间".to_owned());
+            }
+            Ok((amount, interest_rate, "rounds".to_owned(), None, Some(rounds), None))
+        }
+        _ => Err("还款方式仅支持 days 或 rounds".to_owned()),
+    }
+}
+
+fn apply_loan_extension(
+    loan: &mut LoanRecord,
+    extra_days: Option<u32>,
+    extra_rounds: Option<u32>,
+    now: u64,
+) -> Result<(), String> {
+    match loan.repay_mode.as_str() {
+        "days" => {
+            let days = extra_days
+                .filter(|d| (1..=30).contains(d))
+                .ok_or_else(|| "展期天数需在 1~30 天之间".to_owned())?;
+            let base = loan.repay_due_at.unwrap_or(now).max(now);
+            loan.repay_due_at = Some(base.saturating_add((days as u64).saturating_mul(MS_PER_DAY)));
+            loan.repay_days = Some(loan.repay_days.unwrap_or(0).saturating_add(days).min(365));
+            loan.updated_at = now;
+            Ok(())
+        }
+        "rounds" => {
+            let rounds = extra_rounds
+                .filter(|r| (1..=50).contains(r))
+                .ok_or_else(|| "展期局数需在 1~50 局之间".to_owned())?;
+            loan.repay_rounds = Some(loan.repay_rounds.unwrap_or(0).saturating_add(rounds).min(500));
+            loan.updated_at = now;
+            Ok(())
+        }
+        _ => Err("不支持的还款周期类型".to_owned()),
+    }
+}
+
+fn upsert_loan(loans: &mut Vec<LoanRecord>, record: LoanRecord) {
+    if let Some(pos) = loans.iter().position(|l| l.loan_id == record.loan_id) {
+        loans[pos] = record;
+    } else {
+        loans.push(record);
+    }
+    trim_loans(loans);
+}
+
+fn trim_loans(loans: &mut Vec<LoanRecord>) {
+    if loans.len() <= MAX_LOANS {
+        return;
+    }
+    loans.sort_by(|a, b| {
+        let active_a = matches!(a.status.as_str(), "pending" | "active");
+        let active_b = matches!(b.status.as_str(), "pending" | "active");
+        active_b
+            .cmp(&active_a)
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+    });
+    loans.truncate(MAX_LOANS);
+}
+
+fn compute_ledger_checksum(balance: i64, loans: &[LoanRecord], updated_at: u64) -> String {
+    let payload = json!({
+        "balance": balance,
+        "loans": loans,
+        "updatedAt": updated_at,
+    });
+    let bytes = serde_json::to_vec(&payload).unwrap_or_default();
+    sha256_hex(&bytes)
+}
+
+fn verify_ledger_checksum(ledger: &EconomyLedgerFile) -> bool {
+    if ledger.checksum.is_empty() {
+        return false;
+    }
+    let expected = compute_ledger_checksum(ledger.balance, &ledger.loans, ledger.updated_at);
+    constant_time_eq(&ledger.checksum, &expected)
+}
+
+fn load_ledger(path: &Path) -> EconomyLedgerFile {
+    let Ok(bytes) = fs::read(path) else {
+        return EconomyLedgerFile::default();
+    };
+    let Ok(mut ledger) = serde_json::from_slice::<EconomyLedgerFile>(&bytes) else {
+        return EconomyLedgerFile::default();
+    };
+    if !verify_ledger_checksum(&ledger) {
+        return EconomyLedgerFile::default();
+    }
+    ledger.balance = ledger.balance.clamp(DEBT_LIMIT, MAX_BALANCE);
+    trim_loans(&mut ledger.loans);
+    ledger
+}
+
+fn save_ledger(path: &Path, ledger: &mut EconomyLedgerFile) {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    ledger.balance = ledger.balance.clamp(DEBT_LIMIT, MAX_BALANCE);
+    trim_loans(&mut ledger.loans);
+    ledger.updated_at = now_ms();
+    ledger.checksum = compute_ledger_checksum(ledger.balance, &ledger.loans, ledger.updated_at);
+    let tmp = path.with_extension("json.tmp");
+    if let Ok(bytes) = serde_json::to_vec_pretty(ledger) {
+        if fs::write(&tmp, bytes).is_ok() {
+            let _ = fs::rename(&tmp, path);
+        } else {
+            let _ = fs::remove_file(&tmp);
+        }
+    }
 }
 
 fn now_ms() -> u64 {
@@ -8386,5 +9691,229 @@ mod tests {
             .await;
         });
         port
+    }
+
+    #[test]
+    fn test_nickname_guard_normalization_hashes_and_rules() {
+        // 验证内置屏蔽列表均为合法的 64 位小写 SHA-256 摘要（不包含任何明文）
+        assert_eq!(BLOCKED_NICK_HASHES.len(), 19);
+        for h in BLOCKED_NICK_HASHES {
+            assert_eq!(h.len(), 64);
+            assert!(h.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+        }
+
+        // 用无敏感合成短语验证加盐哈希与全角/零宽/分隔符归一化拦截
+        let synthetic_phrase = "示例禁词";
+        let synthetic_hash = sha256_hex(format!("{NICK_HASH_SALT}{synthetic_phrase}").as_bytes());
+        let block_list = [synthetic_hash.as_str()];
+        assert!(is_blocked_nickname(&normalize_nickname_for_check("示例禁词"), &block_list, &[]));
+        assert!(is_blocked_nickname(&normalize_nickname_for_check("示·例\u{200B} 禁\u{3000}词"), &block_list, &[]));
+        assert!(is_blocked_nickname(&normalize_nickname_for_check("ＡＢ_Ｃ-1"), &[], &["abc1".to_owned()]));
+        assert_eq!(normalize_nickname_for_check("Ａ\u{200B}·Ｂ 01"), "ab01");
+
+        // 本地扩展屏蔽词拦截角色词/拼音占位
+        let extra = vec!["测试角色词".to_owned(), "testpinyin".to_owned()];
+        assert!(validate_nickname("测试角色词", &extra).is_err());
+        assert!(validate_nickname("testpinyin", &extra).is_err());
+
+        // 拒绝纯英文、dev_ 前缀、含标点、长度越界
+        assert!(validate_nickname("Alice", &[]).is_err());
+        assert!(validate_nickname("dev_123", &[]).is_err());
+        assert!(validate_nickname("阿·明", &[]).is_err());
+        assert!(validate_nickname("明", &[]).is_err());
+        assert!(validate_nickname("摸鱼小王一二三四五", &[]).is_err());
+
+        // 接受合规中文昵称
+        assert_eq!(validate_nickname("阿明", &[]).unwrap(), "阿明");
+        assert_eq!(validate_nickname("摸鱼小王01", &[]).unwrap(), "摸鱼小王01");
+    }
+
+    #[tokio::test]
+    async fn test_loan_ledger_lifecycle_and_persistence() {
+        let dir_b = temp_dir("loan-borrower");
+        let dir_l = temp_dir("loan-lender");
+        let borrower = LanArcade::new_for_test(dir_b.clone(), "阿明");
+        let lender = LanArcade::new_for_test(dir_l.clone(), "小王");
+        let port_b = bind_http_only(&borrower).await;
+        let port_l = bind_http_only(&lender).await;
+
+        let borrower_id = borrower.0.state.lock().await.profile.peer_id.clone();
+        let lender_id = lender.0.state.lock().await.profile.peer_id.clone();
+        {
+            let mut st_b = borrower.0.state.lock().await;
+            st_b.peers.insert(
+                lender_id.clone(),
+                PeerInfo {
+                    peer_id: lender_id.clone(),
+                    nickname: "小王".to_owned(),
+                    device_name: "PC-L".to_owned(),
+                    ip: "127.0.0.1".to_owned(),
+                    signal_port: port_l,
+                    status: "idle".to_owned(),
+                    game_key: String::new(),
+                    room_id: String::new(),
+                    last_seen_ms: now_ms(),
+                    manual: Some(true),
+                },
+            );
+        }
+        {
+            let mut st_l = lender.0.state.lock().await;
+            st_l.peers.insert(
+                borrower_id.clone(),
+                PeerInfo {
+                    peer_id: borrower_id.clone(),
+                    nickname: "阿明".to_owned(),
+                    device_name: "PC-B".to_owned(),
+                    ip: "127.0.0.1".to_owned(),
+                    signal_port: port_b,
+                    status: "idle".to_owned(),
+                    game_key: String::new(),
+                    room_id: String::new(),
+                    last_seen_ms: now_ms(),
+                    manual: Some(true),
+                },
+            );
+        }
+
+        // 余额非负时不允许申请借款
+        assert!(
+            borrower
+                .handle_host_call(
+                    "lan.requestLoan",
+                    &json!({ "lenderPeerId": lender_id, "amount": 500 }),
+                    false
+                )
+                .await
+                .is_err()
+        );
+
+        // 同步负余额（超出下限应被 clamp 至 -2000）
+        let sync_res = borrower
+            .handle_host_call("lan.syncEconomyBalance", &json!({ "balance": -9999 }), false)
+            .await
+            .unwrap();
+        assert_eq!(sync_res["balance"], DEBT_LIMIT);
+
+        // 借款申请 -> 双方生成 pending 记录
+        let req_res = borrower
+            .handle_host_call(
+                "lan.requestLoan",
+                &json!({ "lenderPeerId": lender_id, "amount": 100, "note": "周转一下" }),
+                false,
+            )
+            .await
+            .unwrap();
+        let loan_id = req_res["loan"]["loanId"].as_str().unwrap().to_owned();
+        assert_eq!(req_res["loan"]["status"], "pending");
+
+        // 出借方审批：5% 利率 + 按天 7 天周期
+        let decide_res = lender
+            .handle_host_call(
+                "lan.decideLoan",
+                &json!({
+                    "loanId": loan_id,
+                    "decision": "approve",
+                    "amount": 100,
+                    "repayMode": "days",
+                    "repayDays": 7,
+                    "interestRate": 5
+                }),
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(decide_res["synced"], true);
+        assert_eq!(decide_res["loan"]["totalDue"], 105);
+        assert_eq!(decide_res["loan"]["remaining"], 105);
+        assert_eq!(decide_res["loan"]["status"], "active");
+
+        // 部分还款 40
+        let repay1 = borrower
+            .handle_host_call("lan.repayLoan", &json!({ "loanId": loan_id, "amount": 40 }), false)
+            .await
+            .unwrap();
+        assert_eq!(repay1["synced"], true);
+        assert_eq!(repay1["loan"]["remaining"], 65);
+        assert_eq!(repay1["loan"]["status"], "active");
+
+        // 展期 3 天
+        let old_due = repay1["loan"]["repayDueAt"].as_u64().unwrap();
+        let ext = lender
+            .handle_host_call("lan.extendLoan", &json!({ "loanId": loan_id, "extraDays": 3 }), false)
+            .await
+            .unwrap();
+        assert_eq!(ext["synced"], true);
+        assert!(ext["loan"]["repayDueAt"].as_u64().unwrap() >= old_due + 3 * MS_PER_DAY - 2000);
+
+        // 结清剩余 65
+        let repay2 = borrower
+            .handle_host_call("lan.repayLoan", &json!({ "loanId": loan_id, "amount": 100 }), false)
+            .await
+            .unwrap();
+        assert_eq!(repay2["synced"], true);
+        assert_eq!(repay2["loan"]["remaining"], 0);
+        assert_eq!(repay2["loan"]["status"], "repaid");
+
+        // 再发起一笔按局借款并测试免债
+        let req2 = borrower
+            .handle_host_call(
+                "lan.requestLoan",
+                &json!({ "lenderPeerId": lender_id, "amount": 50 }),
+                false,
+            )
+            .await
+            .unwrap();
+        let loan2_id = req2["loan"]["loanId"].as_str().unwrap().to_owned();
+        lender
+            .handle_host_call(
+                "lan.decideLoan",
+                &json!({
+                    "loanId": loan2_id,
+                    "decision": "approve",
+                    "repayMode": "rounds",
+                    "repayRounds": 5,
+                    "interestRate": 10
+                }),
+                false,
+            )
+            .await
+            .unwrap();
+        let forg = lender
+            .handle_host_call("lan.forgiveLoan", &json!({ "loanId": loan2_id }), false)
+            .await
+            .unwrap();
+        assert_eq!(forg["synced"], true);
+        assert_eq!(forg["loan"]["status"], "forgiven");
+        assert_eq!(forg["loan"]["remaining"], 0);
+
+        // /lan/loan/sync 对账接口应返回该两笔记录
+        let sync_resp = lender
+            .0
+            .http_client
+            .post(format_http_url("127.0.0.1", port_b, "/lan/loan/sync"))
+            .json(&json!({ "peerId": lender_id }))
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        assert_eq!(sync_resp["loans"].as_array().unwrap().len(), 2);
+
+        // 重启后从磁盘重载账本并校验完整性（篡改应被 checksum 检测拦截）
+        let reloaded = load_ledger(&dir_b.join(LEDGER_FILE_NAME));
+        assert_eq!(reloaded.balance, DEBT_LIMIT);
+        assert_eq!(reloaded.loans.len(), 2);
+
+        let mut tampered: Value = serde_json::from_slice(&fs::read(dir_b.join(LEDGER_FILE_NAME)).unwrap()).unwrap();
+        tampered["balance"] = json!(999_999);
+        fs::write(dir_b.join(LEDGER_FILE_NAME), serde_json::to_vec(&tampered).unwrap()).unwrap();
+        let after_tamper = load_ledger(&dir_b.join(LEDGER_FILE_NAME));
+        assert_eq!(after_tamper.balance, 0);
+        assert!(after_tamper.loans.is_empty());
+
+        let _ = fs::remove_dir_all(dir_b);
+        let _ = fs::remove_dir_all(dir_l);
     }
 }

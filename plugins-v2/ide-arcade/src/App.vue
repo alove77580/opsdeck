@@ -66,7 +66,10 @@ import {
   isLanSupported,
   OnlineLanClient,
   parseHostPort,
+  type EconomyLedgerSnapshot,
   type InviteStatus,
+  type LoanRecord,
+  type LoanRepayMode,
   type MatchRecordSummary,
   type OutgoingInvite,
   type PeerInfo,
@@ -74,6 +77,26 @@ import {
   type PresenceStatus,
   type RoomSnapshot
 } from './onlineClient'
+import { isNicknameCompliant, validateNickname } from './nicknameGuard'
+import {
+  ACHIEVEMENTS,
+  HELPER_COSTS,
+  applyLoanBalanceDelta,
+  canCheckInToday,
+  consumeHelperRoundPassIfNeeded,
+  getHelperStatus,
+  getNextCheckInReward,
+  hasHelperFeature,
+  loadEconomyState,
+  performDailyCheckIn,
+  purchaseBoardUndo,
+  redeemHelper,
+  saveEconomyState,
+  settleMatchBeans,
+  type EconomyState,
+  type HelperFeature,
+  type RedeemPlan
+} from './economy'
 import {
   BLUR_AWAY_DELAY_MS,
   IDLE_AWAY_DELAY_MS,
@@ -220,6 +243,81 @@ const activeFigmaLayerId = ref<string>('ios-home')
 const activeJsDesignPage = ref<string>(JSDESIGN_PAGES[3] || JSDESIGN_PAGES[0])
 const activeJsDesignLayerId = ref<string>('cn-mobile-home')
 const nickname = ref<string>(readInitialNick())
+const initialNickCheck = validateNickname(nickname.value)
+const forceRenameOpen = ref<boolean>(!initialNickCheck.ok)
+const renameDraft = ref<string>('')
+const renameError = ref<string>(initialNickCheck.ok ? '' : (initialNickCheck.reason || '请设置合规的中文花名'))
+const renameBusy = ref<boolean>(false)
+const backendNickInvalidReason = ref<string>('')
+
+const LOAN_APPLIED_KEY = 'ide_arcade_loan_applied_v1'
+interface LoanAppliedMap {
+  disbursed: Record<string, true>
+  repaid: Record<string, number>
+}
+function loadLoanAppliedMap(): LoanAppliedMap {
+  try {
+    const raw = window.localStorage.getItem(LOAN_APPLIED_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<LoanAppliedMap>
+      return {
+        disbursed: parsed.disbursed && typeof parsed.disbursed === 'object' ? parsed.disbursed : {},
+        repaid: parsed.repaid && typeof parsed.repaid === 'object' ? parsed.repaid : {}
+      }
+    }
+  } catch { /* ignore */ }
+  return { disbursed: {}, repaid: {} }
+}
+function saveLoanAppliedMap(map: LoanAppliedMap): void {
+  try {
+    window.localStorage.setItem(LOAN_APPLIED_KEY, JSON.stringify(map))
+  } catch { /* ignore */ }
+}
+
+const economy = ref<EconomyState>(loadEconomyState())
+const economyModalOpen = ref<boolean>(false)
+const unlockFeatureModal = ref<HelperFeature | null>(null)
+
+const loanLedger = ref<EconomyLedgerSnapshot>({ balance: economy.value.balance, loans: [], overdueCount: 0, hasOverdue: false })
+const loansOpen = ref<boolean>(true)
+const loanRequestTarget = ref<PeerInfo | null>(null)
+const loanAmountDraft = ref<number>(200)
+const loanNoteDraft = ref<string>('')
+const loanBusy = ref<boolean>(false)
+const decideModeDraft = ref<Record<string, LoanRepayMode>>({})
+const decideDaysDraft = ref<Record<string, number>>({})
+const decideRoundsDraft = ref<Record<string, number>>({})
+const decideRateDraft = ref<Record<string, 0 | 5 | 10>>({})
+const repayAmountDraft = ref<Record<string, number>>({})
+
+const beanBalance = computed(() => economy.value.balance)
+const isInDebt = computed(() => economy.value.balance < 0)
+const canCheckIn = computed(() => canCheckInToday(economy.value))
+const nextCheckIn = computed(() => getNextCheckInReward(economy.value))
+const ddzHelperStatus = computed(() => getHelperStatus(economy.value, 'doudizhu_tracker'))
+const mjHelperStatus = computed(() => getHelperStatus(economy.value, 'mahjong_helper'))
+
+function isLoanOverdue(loan: LoanRecord, now = Date.now()): boolean {
+  if (loan.status !== 'active') return false
+  if (loan.repayMode === 'days' && typeof loan.repayDueAt === 'number' && loan.repayDueAt > 0 && now > loan.repayDueAt) {
+    return true
+  }
+  if (loan.repayMode === 'rounds' && typeof loan.repayRounds === 'number' && loan.repayRounds > 0 && (loan.roundsElapsed ?? 0) >= loan.repayRounds) {
+    return true
+  }
+  return false
+}
+
+const overdueBorrowedLoans = computed(() =>
+  loanLedger.value.loans.filter((l) => l.borrowerPeerId === selfPeerId.value && isLoanOverdue(l, nowTickMs.value))
+)
+const hasOverdueLoan = computed(() => overdueBorrowedLoans.value.length > 0)
+const pendingIncomingLoans = computed(() =>
+  loanLedger.value.loans.filter((l) => l.status === 'pending' && l.lenderPeerId === selfPeerId.value)
+)
+const displayLoans = computed(() =>
+  [...loanLedger.value.loans].sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0))
+)
 const statusBanner = ref<string>('就绪')
 const extraBtnLabel = ref<string | null>(null)
 const logs = ref<LogEntry[]>([])
@@ -1494,6 +1592,7 @@ function onWindowFocus(): void {
     syncProfileStatus()
   }
   resetIdleAwayTimer()
+  checkNicknameCompliance(false)
 }
 
 function reportBackgroundOnUnload(): void {
@@ -2033,14 +2132,396 @@ function ensureReconnectTicker(): void {
   }
 }
 
+function checkNicknameCompliance(openToast = false): boolean {
+  const res = validateNickname(nickname.value)
+  if (!res.ok || backendNickInvalidReason.value) {
+    forceRenameOpen.value = true
+    renameError.value = backendNickInvalidReason.value || res.reason || '请设置合规的中文花名'
+    if (openToast) {
+      showToast(renameError.value, 'warn')
+    }
+    return false
+  }
+  return true
+}
+
+async function submitForceRename(): Promise<void> {
+  if (renameBusy.value) return
+  const check = validateNickname(renameDraft.value)
+  if (!check.ok) {
+    renameError.value = check.reason || '昵称不符合要求'
+    return
+  }
+  const next = renameDraft.value.trim()
+  renameBusy.value = true
+  renameError.value = ''
+  try {
+    if (onlineClient.supported) {
+      try {
+        await onlineClient.setProfile({ nickname: next })
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        renameError.value = msg || '宿主校验未通过，请更换其他昵称'
+        return
+      }
+    }
+    nickname.value = next
+    backendNickInvalidReason.value = ''
+    try {
+      window.localStorage.setItem(NICK_KEY, next)
+    } catch { /* ignore */ }
+    forceRenameOpen.value = false
+    renameDraft.value = ''
+    renameError.value = ''
+    addLog(`profile.nick -> ${next}`, 'ok')
+    showToast(`花名已更新为「${next}」`, 'ok')
+    syncProfileStatus(true)
+  } finally {
+    renameBusy.value = false
+  }
+}
+
+function syncBalanceToLan(): void {
+  if (!onlineClient.supported || !onlineClient.supportsLoans) return
+  void onlineClient.syncEconomyBalance(economy.value.balance).catch(() => { /* ignore */ })
+}
+
+function helperLabel(feature: HelperFeature): string {
+  return feature === 'doudizhu_tracker' ? '斗地主记牌器' : '麻将听牌助手'
+}
+
+function formatExpiry(ts: number): string {
+  if (!ts || ts <= Date.now()) return ''
+  const remainMs = ts - Date.now()
+  const hours = Math.floor(remainMs / 3600000)
+  if (hours >= 24) return `剩 ${Math.ceil(hours / 24)} 天`
+  if (hours >= 1) return `剩 ${hours} 小时`
+  return `剩 ${Math.max(1, Math.ceil(remainMs / 60000))} 分钟`
+}
+
+function handleDailyCheckIn(): void {
+  unlockAudio()
+  const res = performDailyCheckIn(economy.value)
+  if (!res.ok) {
+    showToast(res.reason || '今日已签到', 'info')
+    return
+  }
+  economy.value = res.state
+  syncBalanceToLan()
+  const extra = res.bonusTicket ? ' + 记牌器 24 小时券' : ''
+  showToast(`第 ${res.streak} 天签到成功：+${res.reward} 云豆${extra}`, 'ok')
+  addLog(`economy.checkin -> day ${res.streak} +${res.reward}${extra}`, 'ok')
+  if (economy.value.autoDeductRepay && res.reward > 0 && onlineClient.supportsLoans) {
+    const targetDebt = loanLedger.value.loans.find((l) => l.status === 'active' && l.borrowerPeerId === selfPeerId.value && l.remaining > 0)
+    if (targetDebt) {
+      const autoAmt = Math.min(targetDebt.remaining, Math.floor(res.reward * 0.5))
+      if (autoAmt > 0 && economy.value.balance >= autoAmt) {
+        void handleRepayLoan(targetDebt, autoAmt)
+      }
+    }
+  }
+  try {
+    activeInstance?.onEconomyChange?.()
+  } catch { /* ignore */ }
+}
+
+function handleRedeemHelper(feature: HelperFeature, plan: RedeemPlan): void {
+  unlockAudio()
+  const res = redeemHelper(economy.value, feature, plan, hasOverdueLoan.value)
+  if (!res.ok) {
+    showToast(res.reason || '兑换失败', 'warn')
+    return
+  }
+  economy.value = res.state
+  syncBalanceToLan()
+  const planName = plan === 'round' ? '单局体验' : plan === 'day' ? '24小时' : '7天'
+  showToast(`已兑换${helperLabel(feature)}（${planName}）`, 'ok')
+  addLog(`economy.redeem -> ${feature}:${plan}`, 'ok')
+  unlockFeatureModal.value = null
+  try {
+    activeInstance?.onEconomyChange?.()
+  } catch { /* ignore */ }
+}
+
+function handleToggleAutoDeduct(): void {
+  const next: EconomyState = {
+    ...economy.value,
+    autoDeductRepay: !economy.value.autoDeductRepay
+  }
+  economy.value = saveEconomyState(next)
+  showToast(economy.value.autoDeductRepay ? '已开启胜利自动扣还 50%' : '已关闭胜利自动扣还', 'info')
+}
+
+function reconcileLoanBalances(ledger: EconomyLedgerSnapshot): void {
+  if (!selfPeerId.value) return
+  const applied = loadLoanAppliedMap()
+  let changed = false
+  let balanceChanged = false
+
+  for (const loan of ledger.loans) {
+    const isBorrower = loan.borrowerPeerId === selfPeerId.value
+    const isLender = loan.lenderPeerId === selfPeerId.value
+    if (!isBorrower && !isLender) continue
+
+    if ((loan.status === 'active' || loan.status === 'repaid' || loan.status === 'forgiven') && !applied.disbursed[loan.loanId]) {
+      applied.disbursed[loan.loanId] = true
+      changed = true
+      if (isBorrower) {
+        economy.value = applyLoanBalanceDelta(economy.value, loan.principal, `借入云豆（${loan.lenderName}）`)
+        balanceChanged = true
+        showToast(`收到 ${loan.lenderName} 放贷 +${loan.principal} 云豆`, 'ok')
+      } else if (isLender) {
+        economy.value = applyLoanBalanceDelta(economy.value, -loan.principal, `借出云豆（${loan.borrowerName}）`)
+        balanceChanged = true
+      }
+    }
+
+    if (loan.status === 'active' || loan.status === 'repaid') {
+      const paidSoFar = Math.max(0, loan.totalDue - loan.remaining)
+      const prevPaid = applied.repaid[loan.loanId] ?? 0
+      if (paidSoFar > prevPaid) {
+        const delta = paidSoFar - prevPaid
+        applied.repaid[loan.loanId] = paidSoFar
+        changed = true
+        if (isLender) {
+          economy.value = applyLoanBalanceDelta(economy.value, delta, `收到还款（${loan.borrowerName}）`)
+          balanceChanged = true
+          showToast(`收到 ${loan.borrowerName} 还款 +${delta} 云豆`, 'ok')
+        }
+      }
+    }
+  }
+
+  if (changed) saveLoanAppliedMap(applied)
+  if (balanceChanged) {
+    syncBalanceToLan()
+    try {
+      activeInstance?.onEconomyChange?.()
+    } catch { /* ignore */ }
+  }
+}
+
+async function refreshLoanLedger(): Promise<void> {
+  if (!onlineClient.supported || !onlineClient.supportsLoans) return
+  const res = await onlineClient.getEconomyLedger()
+  if (res.ok && res.ledger) {
+    loanLedger.value = res.ledger
+    reconcileLoanBalances(res.ledger)
+    for (const l of res.ledger.loans) {
+      if (l.status === 'pending' && l.lenderPeerId === selfPeerId.value) {
+        if (!decideModeDraft.value[l.loanId]) decideModeDraft.value[l.loanId] = 'days'
+        if (!decideDaysDraft.value[l.loanId]) decideDaysDraft.value[l.loanId] = 7
+        if (!decideRoundsDraft.value[l.loanId]) decideRoundsDraft.value[l.loanId] = 10
+        if (decideRateDraft.value[l.loanId] === undefined) decideRateDraft.value[l.loanId] = 0
+      }
+      if (l.status === 'active' && l.borrowerPeerId === selfPeerId.value) {
+        if (!repayAmountDraft.value[l.loanId]) repayAmountDraft.value[l.loanId] = l.remaining
+      }
+    }
+  }
+}
+
+function openLoanRequest(peer: PeerInfo): void {
+  if (!checkNicknameCompliance(true)) return
+  if (economy.value.balance >= 0) {
+    showToast('仅云豆为负时可向局域网好友发起借款', 'info')
+    return
+  }
+  if (hasOverdueLoan.value) {
+    showToast('存在逾期未还借款，请先结清后再借', 'warn')
+    return
+  }
+  loanRequestTarget.value = peer
+  loanAmountDraft.value = Math.min(2000, Math.max(50, Math.abs(economy.value.balance)))
+  loanNoteDraft.value = ''
+}
+
+async function submitLoanRequest(): Promise<void> {
+  const target = loanRequestTarget.value
+  if (!target || loanBusy.value) return
+  const amt = Math.trunc(Number(loanAmountDraft.value))
+  if (!Number.isFinite(amt) || amt <= 0 || amt > 2000) {
+    showToast('借款金额需在 1 ~ 2000 云豆之间', 'warn')
+    return
+  }
+  loanBusy.value = true
+  try {
+    syncBalanceToLan()
+    const res = await onlineClient.requestLoan({
+      lenderPeerId: target.peerId,
+      lenderHost: target.ip,
+      lenderPort: target.signalPort,
+      amount: amt,
+      note: loanNoteDraft.value.trim().slice(0, 60) || undefined
+    })
+    if (!res.ok) {
+      showToast(res.error || '发送借款申请失败', 'warn')
+      return
+    }
+    showToast(`已向 ${target.nickname} 发送 ${amt} 云豆借款申请`, 'ok')
+    loanRequestTarget.value = null
+    loanNoteDraft.value = ''
+    await refreshLoanLedger()
+  } finally {
+    loanBusy.value = false
+  }
+}
+
+async function handleDecideLoan(loan: LoanRecord, decision: 'approve' | 'reject'): Promise<void> {
+  if (loanBusy.value) return
+  if (decision === 'approve' && economy.value.balance < loan.principal) {
+    showToast(`当前云豆不足以放贷 ${loan.principal} 云豆`, 'warn')
+    return
+  }
+  const mode: LoanRepayMode = decideModeDraft.value[loan.loanId] || 'days'
+  const days = Math.min(30, Math.max(1, Math.trunc(Number(decideDaysDraft.value[loan.loanId] || 7))))
+  const rounds = Math.min(50, Math.max(3, Math.trunc(Number(decideRoundsDraft.value[loan.loanId] || 10))))
+  const rate = (decideRateDraft.value[loan.loanId] ?? 0) as 0 | 5 | 10
+  loanBusy.value = true
+  try {
+    const res = await onlineClient.decideLoan({
+      loanId: loan.loanId,
+      decision,
+      amount: loan.principal,
+      repayMode: mode,
+      repayDays: mode === 'days' ? days : undefined,
+      repayRounds: mode === 'rounds' ? rounds : undefined,
+      interestRate: rate
+    })
+    if (!res.ok) {
+      showToast(res.error || '审批操作失败', 'warn')
+      return
+    }
+    showToast(
+      decision === 'approve'
+        ? `已同意放贷 ${loan.principal} 云豆给 ${loan.borrowerName}${res.synced ? '' : '（待对方上线同步）'}`
+        : `已拒绝 ${loan.borrowerName} 的借款申请`,
+      decision === 'approve' ? 'ok' : 'info'
+    )
+    await refreshLoanLedger()
+  } finally {
+    loanBusy.value = false
+  }
+}
+
+async function handleRepayLoan(loan: LoanRecord, amountOverride?: number): Promise<void> {
+  if (loanBusy.value) return
+  const rawAmt = amountOverride ?? Number(repayAmountDraft.value[loan.loanId] ?? loan.remaining)
+  const amt = Math.min(loan.remaining, Math.max(1, Math.trunc(rawAmt)))
+  if (!Number.isFinite(amt) || amt <= 0) {
+    showToast('请输入有效的还款金额', 'warn')
+    return
+  }
+  if (economy.value.balance < amt) {
+    showToast(`当前云豆不足以还款 ${amt} 云豆`, 'warn')
+    return
+  }
+  loanBusy.value = true
+  try {
+    const onTime = !isLoanOverdue(loan)
+    const res = await onlineClient.repayLoan({ loanId: loan.loanId, amount: amt })
+    if (!res.ok) {
+      showToast(res.error || '还款失败', 'warn')
+      return
+    }
+    const applied = loadLoanAppliedMap()
+    const newPaid = Math.max(applied.repaid[loan.loanId] ?? 0, (loan.totalDue - loan.remaining) + amt)
+    applied.repaid[loan.loanId] = newPaid
+    saveLoanAppliedMap(applied)
+    economy.value = applyLoanBalanceDelta(
+      economy.value,
+      -amt,
+      onTime ? `按时归还借款（${loan.lenderName}）` : `归还逾期借款（${loan.lenderName}）`
+    )
+    syncBalanceToLan()
+    showToast(`已还款 ${amt} 云豆${res.synced ? '' : '（待对方上线同步）'}`, 'ok')
+    await refreshLoanLedger()
+  } finally {
+    loanBusy.value = false
+  }
+}
+
+async function handleForgiveLoan(loan: LoanRecord): Promise<void> {
+  if (loanBusy.value) return
+  loanBusy.value = true
+  try {
+    const res = await onlineClient.forgiveLoan(loan.loanId)
+    if (!res.ok) {
+      showToast(res.error || '免除失败', 'warn')
+      return
+    }
+    showToast(`已免除 ${loan.borrowerName} 剩余 ${loan.remaining} 云豆债务`, 'info')
+    await refreshLoanLedger()
+  } finally {
+    loanBusy.value = false
+  }
+}
+
+async function handleExtendLoan(loan: LoanRecord): Promise<void> {
+  if (loanBusy.value) return
+  loanBusy.value = true
+  try {
+    const res = await onlineClient.extendLoan(
+      loan.repayMode === 'rounds'
+        ? { loanId: loan.loanId, extraRounds: 5 }
+        : { loanId: loan.loanId, extraDays: 3 }
+    )
+    if (!res.ok) {
+      showToast(res.error || '展期失败', 'warn')
+      return
+    }
+    showToast(loan.repayMode === 'rounds' ? '已为对方展期 +5 局' : '已为对方展期 +3 天', 'ok')
+    await refreshLoanLedger()
+  } finally {
+    loanBusy.value = false
+  }
+}
+
+function loanStatusLabel(loan: LoanRecord): string {
+  if (loan.status === 'pending') return '待审批'
+  if (loan.status === 'active') return isLoanOverdue(loan, nowTickMs.value) ? '逾期' : '生效中'
+  if (loan.status === 'repaid') return '已结清'
+  if (loan.status === 'rejected') return '已拒绝'
+  if (loan.status === 'forgiven') return '已免除'
+  return loan.status
+}
+
 function reportResult(outcome: MatchOutcome, score = 0): void {
   if (isSpectator.value) return
   const meta = currentMeta.value
   statsStore.value = recordLocalMatch(meta.key, meta.short, outcome, score)
   const label = outcome === 'win' ? '胜利' : outcome === 'loss' ? '失利' : '平局'
   const scorePart = score > 0 ? `（得分 ${score}）` : ''
-  showToast(`已记录：${meta.short} ${label}${scorePart}`, outcome === 'loss' ? 'info' : 'ok')
-  addLog(`stats.save -> ${meta.key} ${outcome}${scorePart}`, 'ok')
+  const settled = settleMatchBeans(economy.value, {
+    gameKey: meta.key,
+    outcome,
+    isOnline: currentMode.value === 'online' && Boolean(room.value),
+    score,
+    difficulty: 'standard'
+  })
+  economy.value = settled.state
+  syncBalanceToLan()
+  const beanPart = settled.delta > 0 ? ` · +${settled.delta} 云豆` : settled.delta < 0 ? ` · ${settled.delta} 云豆` : ''
+  showToast(`已记录：${meta.short} ${label}${scorePart}${beanPart}`, outcome === 'loss' ? 'info' : 'ok')
+  addLog(`stats.save -> ${meta.key} ${outcome}${scorePart}${beanPart}`, 'ok')
+  for (const ach of settled.unlockedAchievements) {
+    showToast(`达成成就「${ach.title}」+${ach.reward} 云豆`, 'ok')
+  }
+  for (const feat of settled.newlyUnlockedFeatures) {
+    showToast(`已永久解锁${helperLabel(feat)}！`, 'ok')
+  }
+  try {
+    activeInstance?.onEconomyChange?.()
+  } catch { /* ignore */ }
+  if (economy.value.autoDeductRepay && settled.delta > 0 && onlineClient.supportsLoans) {
+    const targetDebt = loanLedger.value.loans.find((l) => l.status === 'active' && l.borrowerPeerId === selfPeerId.value && l.remaining > 0)
+    if (targetDebt) {
+      const autoAmt = Math.min(targetDebt.remaining, Math.floor(settled.delta * 0.5))
+      if (autoAmt > 0 && economy.value.balance >= autoAmt) {
+        void handleRepayLoan(targetDebt, autoAmt)
+      }
+    }
+  }
 }
 
 function handleClearStats(): void {
@@ -2050,13 +2531,22 @@ function handleClearStats(): void {
 }
 
 function saveNickname(): void {
-  const clean = nickname.value.trim().slice(0, 16)
-  nickname.value = clean || `dev_${Math.floor(100 + Math.random() * 900)}`
+  const res = validateNickname(nickname.value)
+  if (!res.ok) {
+    renameDraft.value = ''
+    renameError.value = res.reason || '昵称不符合规范'
+    forceRenameOpen.value = true
+    showToast(renameError.value, 'warn')
+    return
+  }
+  const clean = nickname.value.trim()
+  nickname.value = clean
+  backendNickInvalidReason.value = ''
   try {
-    window.localStorage.setItem(NICK_KEY, nickname.value)
+    window.localStorage.setItem(NICK_KEY, clean)
   } catch { /* ignore */ }
-  addLog(`profile.nick -> ${nickname.value}`, 'info')
-  void syncProfilePatch({ nickname: nickname.value })
+  addLog(`profile.nick -> ${clean}`, 'info')
+  void syncProfilePatch({ nickname: clean })
 }
 
 function destroyActiveGame(cancelInFlight = true): void {
@@ -2207,7 +2697,28 @@ async function mountGame(
       reportResult,
       isStealth: () => stealthMode.value,
       isMuted: () => muted.value,
-      getTheme: () => currentTheme.value
+      getTheme: () => currentTheme.value,
+      economy: {
+        hasFeature: (feature: HelperFeature) => hasHelperFeature(economy.value, feature),
+        requestUnlock: async (feature: HelperFeature) => {
+          unlockFeatureModal.value = feature
+          return false
+        },
+        consumeUndoTicket: (_gameKey: string) => {
+          const res = purchaseBoardUndo(economy.value, hasOverdueLoan.value)
+          if (!res.ok) {
+            showToast(res.reason || '云豆不足，无法悔棋', 'warn')
+            return false
+          }
+          economy.value = res.state
+          syncBalanceToLan()
+          showToast(`已使用 ${HELPER_COSTS.board_undo.single} 云豆购买悔棋`, 'info')
+          return true
+        },
+        notifyMatchStart: (feature: HelperFeature) => {
+          economy.value = consumeHelperRoundPassIfNeeded(economy.value, feature)
+        }
+      }
     }
 
     activeInstance = factory(ctx) as LegacyGameInstance
@@ -2498,6 +3009,7 @@ function upsertPeer(peer: PeerInfo): void {
 
 async function handleCreateRoom(): Promise<void> {
   unlockAudio()
+  if (!checkNicknameCompliance(true)) return
   if (!onlineClient.supported || roomBusy.value) return
   if (!currentOnlineSupported.value) {
     showToast('纯单机游戏不支持联机建房，请先切换双人/多人游戏', 'warn')
@@ -2525,6 +3037,7 @@ async function handleCreateRoom(): Promise<void> {
 
 async function handleCreateLounge(): Promise<void> {
   unlockAudio()
+  if (!checkNicknameCompliance(true)) return
   if (!onlineClient.supported || roomBusy.value) return
   if (isLoungeRoom.value) {
     personalStealth.value = false
@@ -2637,6 +3150,7 @@ async function refreshMatchRecords(): Promise<void> {
 
 async function handleSpectatePeer(peer: PeerInfo): Promise<void> {
   unlockAudio()
+  if (!checkNicknameCompliance(true)) return
   if (!canSpectateAndRecords.value || spectateBusy.value || room.value) return
   spectateBusy.value = true
   try {
@@ -2754,6 +3268,7 @@ function inviteStatusTone(status: InviteStatus): string {
 
 async function handleInvitePeer(peerId: string): Promise<void> {
   unlockAudio()
+  if (!checkNicknameCompliance(true)) return
   if (!onlineClient.supported || !room.value) return
   try {
     const res = await onlineClient.invitePeer(peerId)
@@ -2803,6 +3318,7 @@ async function handleToggleFillAi(): Promise<void> {
 
 async function dispatchStartOnlineGame(allowRestart: boolean): Promise<void> {
   unlockAudio()
+  if (!checkNicknameCompliance(true)) return
   if (!onlineClient.supported || !room.value || !isHost.value || roomBusy.value) return
   if (!allowRestart && !canStartGame.value) {
     showToast(startDisabledHint.value, 'warn')
@@ -3386,6 +3902,12 @@ function registerLanEvents(): void {
       void consumePendingJoinSafely(data?.pendingJoin ?? null)
     })
   )
+
+  unsubscribers.push(
+    onlineClient.on('loan_updated', () => {
+      void refreshLoanLedger()
+    })
+  )
 }
 
 async function bootLan(): Promise<void> {
@@ -3424,15 +3946,25 @@ async function bootLan(): Promise<void> {
       } catch { /* ignore */ }
     }
     addLog(`lan.boot -> 原生侦测已就绪 (port ${st.signalPort}, ${peers.value.filter((p) => p.peerId !== selfPeerId.value).length} 位在线)`, 'ok')
+    if (st.nicknameValid === false) {
+      backendNickInvalidReason.value = st.nicknameReason || '当前昵称不合规，请重新设置中文花名'
+      forceRenameOpen.value = true
+      renameError.value = backendNickInvalidReason.value
+    }
     const initStatus = computeEffectiveStatus()
     const initGameKey = computeEffectiveGameKey()
     lastSyncedStatus = initStatus
     lastSyncedGameKey = initGameKey
-    await syncProfilePatch({
-      nickname: nickname.value,
+    const patch: { nickname?: string; status: PresenceStatus; gameKey: string | null } = {
       status: initStatus,
       gameKey: initGameKey
-    })
+    }
+    if (isNicknameCompliant(nickname.value) && st.nicknameValid !== false) {
+      patch.nickname = nickname.value
+    }
+    await syncProfilePatch(patch)
+    syncBalanceToLan()
+    void refreshLoanLedger()
   } catch (err) {
     addLog(`lan.boot -> 初始化异常: ${err instanceof Error ? err.message : String(err)}`, 'warn')
   }
@@ -3916,6 +4448,18 @@ onBeforeUnmount(() => {
                   <div class="room-status">
                     {{ lanSupported ? (lanRunning ? `局域网已就绪 · ${onlinePeerCount} 位同事在线` : '局域网服务启动中…') : '离线模式 · 需升级桌面端支持联机' }}
                   </div>
+                  <div class="profile-bean-row">
+                    <button
+                      type="button"
+                      class="bean-pill"
+                      :class="{ 'is-debt': isInDebt, 'has-checkin': canCheckIn }"
+                      @click="economyModalOpen = true"
+                    >
+                      <span>{{ isInDebt ? `负债 ${beanBalance}` : `云豆 ${beanBalance}` }}</span>
+                      <i v-if="canCheckIn" class="bean-dot" title="今日可签到"></i>
+                    </button>
+                    <span v-if="hasOverdueLoan" class="overdue-mini-tag">欠款逾期</span>
+                  </div>
                 </div>
               </div>
             </div>
@@ -4257,6 +4801,15 @@ onBeforeUnmount(() => {
                           </div>
                         </div>
                         <button
+                          v-if="onlineClient.supportsLoans && isInDebt && !hasOverdueLoan"
+                          type="button"
+                          class="ide-btn lobby-join-btn ide-btn-loan"
+                          :title="`向 ${entry.peer.nickname} 申请云豆借款`"
+                          @click="openLoanRequest(entry.peer)"
+                        >
+                          借款
+                        </button>
+                        <button
                           v-if="canSpectatePeer(entry.peer)"
                           type="button"
                           class="ide-btn lobby-join-btn ide-btn-spectate"
@@ -4296,6 +4849,127 @@ onBeforeUnmount(() => {
                         {{ probing ? '探测中' : '探测' }}
                       </button>
                     </form>
+                  </div>
+
+                  <!-- 局域网云豆借贷与借条 -->
+                  <div v-if="onlineClient.supportsLoans" class="online-card loans-card">
+                    <div class="lobby-header">
+                      <button
+                        type="button"
+                        class="records-toggle-btn"
+                        @click="loansOpen = !loansOpen; if (loansOpen) refreshLoanLedger()"
+                      >
+                        {{ loansOpen ? '▾' : '▸' }} 借贷与借条
+                        <span class="lobby-count">{{ displayLoans.length }}</span>
+                        <span v-if="pendingIncomingLoans.length" class="loan-pending-dot">{{ pendingIncomingLoans.length }}</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="ide-btn mini-btn"
+                        @click="refreshLoanLedger"
+                      >
+                        刷新
+                      </button>
+                    </div>
+                    <div v-if="loansOpen" class="loans-list">
+                      <div v-if="hasOverdueLoan" class="loan-overdue-banner">
+                        存在逾期未还借款，请先结清后再兑换辅助或申请新借款。
+                      </div>
+                      <div v-if="!displayLoans.length" class="lobby-empty">
+                        {{ isInDebt ? '当前云豆为负，可点击上方在线好友旁的「借款」发起申请。' : '暂无局域网借贷记录（仅负余额可申请借款）。' }}
+                      </div>
+                      <div v-for="loan in displayLoans" :key="loan.loanId" class="loan-row">
+                        <div class="loan-row-head">
+                          <strong>
+                            {{ loan.borrowerPeerId === selfPeerId ? `向 ${loan.lenderName} 借入` : `借给 ${loan.borrowerName}` }}
+                          </strong>
+                          <span class="record-pill" :class="loan.status === 'active' && isLoanOverdue(loan, nowTickMs) ? 'tone-warn' : loan.status === 'repaid' ? 'tone-ok' : 'tone-muted'">
+                            {{ loanStatusLabel(loan) }}
+                          </span>
+                        </div>
+                        <div class="loan-row-meta">
+                          本金 {{ loan.principal }} · 利息 {{ loan.interestRate }}% · 应还 {{ loan.totalDue }} · 剩余 <b>{{ loan.remaining }}</b>
+                        </div>
+                        <div class="loan-row-meta">
+                          <template v-if="loan.repayMode === 'rounds'">
+                            周期：{{ loan.repayRounds || 10 }} 局（已进行 {{ loan.roundsElapsed || 0 }}）
+                          </template>
+                          <template v-else>
+                            周期：{{ loan.repayDays || 7 }} 天<template v-if="loan.repayDueAt"> · 到期 {{ formatTime(loan.repayDueAt) }}</template>
+                          </template>
+                          <template v-if="loan.pendingSync"> · 待同步</template>
+                        </div>
+                        <div v-if="loan.note" class="loan-row-note">备注：{{ loan.note }}</div>
+
+                        <!-- 放贷方审批待处理借款 -->
+                        <div v-if="loan.status === 'pending' && loan.lenderPeerId === selfPeerId" class="loan-decide-box">
+                          <div class="loan-decide-grid">
+                            <select v-model="decideModeDraft[loan.loanId]" class="ide-input mini-select">
+                              <option value="days">按天</option>
+                              <option value="rounds">按局</option>
+                            </select>
+                            <input
+                              v-if="(decideModeDraft[loan.loanId] || 'days') === 'days'"
+                              v-model.number="decideDaysDraft[loan.loanId]"
+                              type="number"
+                              min="1"
+                              max="30"
+                              class="ide-input mini-num"
+                              title="还款天数 (1~30)"
+                            />
+                            <input
+                              v-else
+                              v-model.number="decideRoundsDraft[loan.loanId]"
+                              type="number"
+                              min="3"
+                              max="50"
+                              class="ide-input mini-num"
+                              title="还款局数 (3~50)"
+                            />
+                            <select v-model.number="decideRateDraft[loan.loanId]" class="ide-input mini-select">
+                              <option :value="0">0%</option>
+                              <option :value="5">5%</option>
+                              <option :value="10">10%</option>
+                            </select>
+                          </div>
+                          <div class="loan-row-actions">
+                            <button type="button" class="ide-btn ide-btn-primary mini-btn" :disabled="loanBusy" @click="handleDecideLoan(loan, 'approve')">
+                              同意放贷
+                            </button>
+                            <button type="button" class="ide-btn mini-btn" :disabled="loanBusy" @click="handleDecideLoan(loan, 'reject')">
+                              拒绝
+                            </button>
+                          </div>
+                        </div>
+
+                        <!-- 借款方还款 -->
+                        <div v-else-if="loan.status === 'active' && loan.borrowerPeerId === selfPeerId" class="loan-row-actions">
+                          <input
+                            v-model.number="repayAmountDraft[loan.loanId]"
+                            type="number"
+                            min="1"
+                            :max="loan.remaining"
+                            class="ide-input mini-num"
+                          />
+                          <button type="button" class="ide-btn ide-btn-primary mini-btn" :disabled="loanBusy" @click="handleRepayLoan(loan)">
+                            还款
+                          </button>
+                          <button type="button" class="ide-btn mini-btn" :disabled="loanBusy" @click="handleRepayLoan(loan, loan.remaining)">
+                            结清
+                          </button>
+                        </div>
+
+                        <!-- 放贷方展期/免除 -->
+                        <div v-else-if="loan.status === 'active' && loan.lenderPeerId === selfPeerId" class="loan-row-actions">
+                          <button type="button" class="ide-btn mini-btn" :disabled="loanBusy" @click="handleExtendLoan(loan)">
+                            {{ loan.repayMode === 'rounds' ? '展期+5局' : '展期+3天' }}
+                          </button>
+                          <button type="button" class="ide-btn mini-btn" :disabled="loanBusy" @click="handleForgiveLoan(loan)">
+                            免除债务
+                          </button>
+                        </div>
+                      </div>
+                    </div>
                   </div>
 
                   <!-- 联机对局记录（持久化 / 20分钟闪退恢复） -->
@@ -4466,6 +5140,17 @@ onBeforeUnmount(() => {
                 <span>{{ crumbText }}</span>
                 <div class="game-toolbar">
                   <span class="status-banner">{{ statusBanner }}</span>
+                  <button
+                    v-if="!stealthMode"
+                    type="button"
+                    class="bean-pill toolbar-bean-pill"
+                    :class="{ 'is-debt': isInDebt, 'has-checkin': canCheckIn }"
+                    title="打开云豆中心（签到 / 兑换辅助 / 成就）"
+                    @click="economyModalOpen = true"
+                  >
+                    <span>{{ isInDebt ? `负债 ${beanBalance}` : `云豆 ${beanBalance}` }}</span>
+                    <i v-if="canCheckIn" class="bean-dot"></i>
+                  </button>
                   <div v-if="!isLoungeRoom" class="chat-toolbar-group" @keydown="onChatToolbarKeydown">
                     <button
                       type="button"
@@ -4928,6 +5613,175 @@ onBeforeUnmount(() => {
           :class="[`toast-${t.variant}`, { 'toast-out': t.leaving }]"
         >
           {{ t.text }}
+        </div>
+      </div>
+
+      <!-- 强制中文花名设置弹窗（非可关闭，伪装态下自动隐藏保障 Esc） -->
+      <div v-if="forceRenameOpen && !stealthMode" class="arcade-modal-backdrop is-blocking" role="dialog" aria-modal="true">
+        <div class="arcade-modal-card rename-modal-card">
+          <h3>设置中文花名</h3>
+          <p class="modal-sub">
+            首次进入或当前昵称不合规时，需先设置 2~8 位含中文的花名（禁用默认占位与受限词），设置后方可正常游玩与联机。
+          </p>
+          <form class="rename-form" @submit.prevent="submitForceRename">
+            <input
+              v-model="renameDraft"
+              type="text"
+              class="ide-input rename-input"
+              maxlength="12"
+              autofocus
+              placeholder="例如：阿明、摸鱼小王01"
+            />
+            <div v-if="renameError" class="modal-error">{{ renameError }}</div>
+            <button type="submit" class="ide-btn ide-btn-primary rename-submit-btn" :disabled="renameBusy">
+              {{ renameBusy ? '校验中…' : '确认并进入' }}
+            </button>
+          </form>
+        </div>
+      </div>
+
+      <!-- 云豆中心弹窗（签到 / 辅助兑换 / 成就 / 明细） -->
+      <div v-if="economyModalOpen && !stealthMode" class="arcade-modal-backdrop" @click.self="economyModalOpen = false">
+        <div class="arcade-modal-card economy-modal-card">
+          <div class="modal-head">
+            <h3>云豆中心</h3>
+            <button type="button" class="ide-btn mini-btn" @click="economyModalOpen = false">关闭</button>
+          </div>
+
+          <div class="eco-summary-row">
+            <div class="eco-balance-box" :class="{ 'is-debt': isInDebt }">
+              <small>当前余额</small>
+              <strong>{{ beanBalance }} 云豆</strong>
+              <span v-if="hasOverdueLoan" class="overdue-mini-tag">存在逾期借款</span>
+            </div>
+            <div class="eco-checkin-box">
+              <div class="eco-checkin-info">
+                <strong>连续签到 {{ economy.checkInStreak }}/7 天</strong>
+                <small>
+                  {{ canCheckIn ? `今日可领 +${nextCheckIn.beans} 云豆${nextCheckIn.bonusTicket ? ' + 记牌器24h券' : ''}` : '今日已签到，明天继续领' }}
+                </small>
+              </div>
+              <button
+                type="button"
+                class="ide-btn ide-btn-primary"
+                :disabled="!canCheckIn"
+                @click="handleDailyCheckIn"
+              >
+                {{ canCheckIn ? '立即签到' : '已签到' }}
+              </button>
+            </div>
+          </div>
+
+          <label class="eco-toggle-row">
+            <span>胜利或签到后自动扣还 50% 给生效中的借款</span>
+            <input type="checkbox" :checked="economy.autoDeductRepay" @change="handleToggleAutoDeduct" />
+          </label>
+
+          <div class="eco-section-title">辅助功能兑换</div>
+          <div class="eco-helper-grid">
+            <div class="eco-helper-card">
+              <div class="eco-helper-head">
+                <strong>斗地主记牌器</strong>
+                <span class="eco-status-pill" :class="{ active: ddzHelperStatus.active }">
+                  {{ ddzHelperStatus.permanent ? '永久解锁' : ddzHelperStatus.expiresAt > Date.now() ? formatExpiry(ddzHelperStatus.expiresAt) : ddzHelperStatus.roundPasses > 0 ? `单局券 ×${ddzHelperStatus.roundPasses}` : '未解锁' }}
+                </span>
+              </div>
+              <small>永久条件：斗地主胜 {{ ddzHelperStatus.wins }}/{{ ddzHelperStatus.unlockWins }} · 云豆 {{ ddzHelperStatus.balance }}/{{ ddzHelperStatus.unlockBalance }}</small>
+              <div v-if="!ddzHelperStatus.permanent" class="eco-plan-btns">
+                <button type="button" class="ide-btn mini-btn" :disabled="hasOverdueLoan" @click="handleRedeemHelper('doudizhu_tracker', 'round')">单局 {{ HELPER_COSTS.doudizhu_tracker.round }}</button>
+                <button type="button" class="ide-btn mini-btn" :disabled="hasOverdueLoan" @click="handleRedeemHelper('doudizhu_tracker', 'day')">24h {{ HELPER_COSTS.doudizhu_tracker.day }}</button>
+                <button type="button" class="ide-btn mini-btn" :disabled="hasOverdueLoan" @click="handleRedeemHelper('doudizhu_tracker', 'week')">7天 {{ HELPER_COSTS.doudizhu_tracker.week }}</button>
+              </div>
+            </div>
+
+            <div class="eco-helper-card">
+              <div class="eco-helper-head">
+                <strong>麻将听牌助手</strong>
+                <span class="eco-status-pill" :class="{ active: mjHelperStatus.active }">
+                  {{ mjHelperStatus.permanent ? '永久解锁' : mjHelperStatus.expiresAt > Date.now() ? formatExpiry(mjHelperStatus.expiresAt) : mjHelperStatus.roundPasses > 0 ? `单局券 ×${mjHelperStatus.roundPasses}` : '未解锁' }}
+                </span>
+              </div>
+              <small>永久条件：麻将胜 {{ mjHelperStatus.wins }}/{{ mjHelperStatus.unlockWins }} · 云豆 {{ mjHelperStatus.balance }}/{{ mjHelperStatus.unlockBalance }}</small>
+              <div v-if="!mjHelperStatus.permanent" class="eco-plan-btns">
+                <button type="button" class="ide-btn mini-btn" :disabled="hasOverdueLoan" @click="handleRedeemHelper('mahjong_helper', 'round')">单局 {{ HELPER_COSTS.mahjong_helper.round }}</button>
+                <button type="button" class="ide-btn mini-btn" :disabled="hasOverdueLoan" @click="handleRedeemHelper('mahjong_helper', 'day')">24h {{ HELPER_COSTS.mahjong_helper.day }}</button>
+                <button type="button" class="ide-btn mini-btn" :disabled="hasOverdueLoan" @click="handleRedeemHelper('mahjong_helper', 'week')">7天 {{ HELPER_COSTS.mahjong_helper.week }}</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="eco-section-title">成就奖励（{{ economy.achievements.length }}/{{ ACHIEVEMENTS.length }}）</div>
+          <div class="eco-ach-list">
+            <div
+              v-for="ach in ACHIEVEMENTS"
+              :key="ach.id"
+              class="eco-ach-item"
+              :class="{ done: economy.achievements.includes(ach.id) }"
+            >
+              <div>
+                <strong>{{ ach.title }}</strong>
+                <small>{{ ach.desc }}</small>
+              </div>
+              <span>{{ economy.achievements.includes(ach.id) ? '已领取' : `+${ach.reward}` }}</span>
+            </div>
+          </div>
+
+          <div v-if="economy.history.length" class="eco-section-title">近期流水</div>
+          <div v-if="economy.history.length" class="eco-history-list">
+            <div v-for="entry in economy.history.slice(0, 12)" :key="entry.id" class="eco-history-row">
+              <span>{{ entry.label }}</span>
+              <b :class="entry.delta >= 0 ? 'pos' : 'neg'">{{ entry.delta >= 0 ? `+${entry.delta}` : entry.delta }}</b>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 游戏内快捷解锁弹窗 -->
+      <div v-if="unlockFeatureModal && !stealthMode" class="arcade-modal-backdrop" @click.self="unlockFeatureModal = null">
+        <div class="arcade-modal-card unlock-modal-card">
+          <div class="modal-head">
+            <h3>解锁{{ helperLabel(unlockFeatureModal) }}</h3>
+            <button type="button" class="ide-btn mini-btn" @click="unlockFeatureModal = null">关闭</button>
+          </div>
+          <p class="modal-sub">
+            当前余额 <strong>{{ beanBalance }} 云豆</strong>。达成对应游戏胜 20 局且余额 ≥ 1500 可永久免费解锁。
+          </p>
+          <div v-if="hasOverdueLoan" class="loan-overdue-banner">
+            存在逾期未还借款，请先结清后再兑换。
+          </div>
+          <div class="eco-plan-btns unlock-plan-grid">
+            <button type="button" class="ide-btn ide-btn-primary" :disabled="hasOverdueLoan" @click="handleRedeemHelper(unlockFeatureModal, 'round')">
+              单局体验<br /><small>{{ HELPER_COSTS[unlockFeatureModal].round }} 云豆</small>
+            </button>
+            <button type="button" class="ide-btn" :disabled="hasOverdueLoan" @click="handleRedeemHelper(unlockFeatureModal, 'day')">
+              24小时<br /><small>{{ HELPER_COSTS[unlockFeatureModal].day }} 云豆</small>
+            </button>
+            <button type="button" class="ide-btn" :disabled="hasOverdueLoan" @click="handleRedeemHelper(unlockFeatureModal, 'week')">
+              7天通卡<br /><small>{{ HELPER_COSTS[unlockFeatureModal].week }} 云豆</small>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 发起局域网借款申请弹窗 -->
+      <div v-if="loanRequestTarget && !stealthMode" class="arcade-modal-backdrop" @click.self="loanRequestTarget = null">
+        <div class="arcade-modal-card unlock-modal-card">
+          <div class="modal-head">
+            <h3>向 {{ loanRequestTarget.nickname }} 申请借款</h3>
+            <button type="button" class="ide-btn mini-btn" @click="loanRequestTarget = null">关闭</button>
+          </div>
+          <p class="modal-sub">
+            还款周期（按天 / 按局）与利率（0% / 5% / 10%）由放贷方审批时设定。
+          </p>
+          <form class="rename-form" @submit.prevent="submitLoanRequest">
+            <label class="modal-field-label">借款金额（1 ~ 2000 云豆）</label>
+            <input v-model.number="loanAmountDraft" type="number" min="1" max="2000" class="ide-input" />
+            <label class="modal-field-label">备注（可选）</label>
+            <input v-model="loanNoteDraft" type="text" maxlength="60" class="ide-input" placeholder="如：连跪救急，下周发豆就还" />
+            <button type="submit" class="ide-btn ide-btn-primary rename-submit-btn" :disabled="loanBusy">
+              {{ loanBusy ? '发送中…' : '发送借款申请' }}
+            </button>
+          </form>
         </div>
       </div>
     </div>

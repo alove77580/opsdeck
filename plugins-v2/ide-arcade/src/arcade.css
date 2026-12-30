@@ -4123,3 +4123,521 @@ body[data-theme="design"] .record-pill.tone-muted,
 body[data-theme="jsdesign"] .record-pill.tone-muted {
   color: #475569;
 }
+
+/* ================= 云豆经济 / 强制花名 / 局域网借贷 ================= */
+.profile-bean-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  flex-wrap: wrap;
+}
+
+.bean-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(245, 158, 11, 0.42);
+  background: rgba(245, 158, 11, 0.14);
+  color: #fbbf24;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+  white-space: nowrap;
+}
+.bean-pill:hover {
+  background: rgba(245, 158, 11, 0.24);
+  border-color: rgba(245, 158, 11, 0.65);
+}
+.bean-pill.is-debt {
+  border-color: rgba(239, 68, 68, 0.48);
+  background: rgba(239, 68, 68, 0.16);
+  color: #f87171;
+}
+.toolbar-bean-pill {
+  height: 24px;
+  padding: 0 9px;
+  font-size: 11px;
+}
+.bean-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #22c55e;
+  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.22);
+}
+
+.overdue-mini-tag {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(239, 68, 68, 0.18);
+  color: #f87171;
+}
+
+.ide-btn-loan {
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.12);
+}
+.ide-btn-loan:hover:not(:disabled) {
+  background: rgba(245, 158, 11, 0.22);
+}
+
+.loans-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.loan-pending-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #ef4444;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+}
+.loans-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.loan-overdue-banner {
+  padding: 6px 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(239, 68, 68, 0.42);
+  background: rgba(239, 68, 68, 0.14);
+  color: #fca5a5;
+  font-size: 11px;
+  line-height: 1.4;
+}
+.loan-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+}
+.loan-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+}
+.loan-row-meta,
+.loan-row-note {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+.loan-decide-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
+}
+.loan-decide-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 4px;
+}
+.loan-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 2px;
+  flex-wrap: wrap;
+}
+.mini-select,
+.mini-num {
+  min-width: 0;
+  padding: 2px 5px;
+  font-size: 11px;
+  height: 24px;
+}
+.loan-row-actions .mini-num {
+  width: 72px;
+}
+
+.arcade-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  background: rgba(9, 12, 18, 0.72);
+  backdrop-filter: blur(5px);
+}
+.arcade-modal-backdrop.is-blocking {
+  z-index: 960;
+  background: rgba(9, 12, 18, 0.84);
+}
+.arcade-modal-card {
+  width: min(460px, 100%);
+  max-height: min(86vh, 680px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: #1e222a;
+  color: var(--text);
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.55);
+}
+.economy-modal-card {
+  width: min(560px, 100%);
+}
+.rename-modal-card,
+.unlock-modal-card {
+  width: min(400px, 100%);
+}
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.modal-head h3,
+.arcade-modal-card h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+.modal-sub {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+.modal-error {
+  padding: 6px 9px;
+  border-radius: 5px;
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.14);
+  color: #fca5a5;
+  font-size: 12px;
+}
+.modal-field-label {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.rename-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rename-input {
+  height: 36px;
+  font-size: 14px;
+  padding: 0 10px;
+}
+.rename-submit-btn {
+  height: 34px;
+  font-weight: 600;
+}
+
+.eco-summary-row {
+  display: grid;
+  grid-template-columns: 155px 1fr;
+  gap: 10px;
+}
+.eco-balance-box,
+.eco-checkin-box {
+  padding: 10px 12px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.04);
+}
+.eco-balance-box {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.eco-balance-box small {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.eco-balance-box strong {
+  font-size: 18px;
+  color: #fbbf24;
+}
+.eco-balance-box.is-debt strong {
+  color: #f87171;
+}
+.eco-checkin-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.eco-checkin-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+}
+.eco-checkin-info small {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.eco-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  font-size: 12px;
+  cursor: pointer;
+}
+.eco-section-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+  margin-top: 2px;
+}
+.eco-helper-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.eco-helper-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+}
+.eco-helper-card small {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+.eco-helper-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+}
+.eco-status-pill {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.18);
+  color: #cbd5e1;
+}
+.eco-status-pill.active {
+  background: rgba(34, 197, 94, 0.18);
+  color: #4ade80;
+}
+.eco-plan-btns {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.unlock-plan-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.unlock-plan-grid .ide-btn {
+  padding: 9px 6px;
+  line-height: 1.35;
+}
+.eco-ach-list {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.eco-ach-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.02);
+  font-size: 11px;
+}
+.eco-ach-item > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.eco-ach-item small {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+.eco-ach-item > span {
+  font-weight: 700;
+  color: #fbbf24;
+  white-space: nowrap;
+}
+.eco-ach-item.done {
+  border-color: rgba(34, 197, 94, 0.35);
+  background: rgba(34, 197, 94, 0.08);
+}
+.eco-ach-item.done > span {
+  color: #4ade80;
+}
+.eco-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 130px;
+  overflow-y: auto;
+}
+.eco-history-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  padding: 3px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.025);
+}
+.eco-history-row .pos {
+  color: #4ade80;
+}
+.eco-history-row .neg {
+  color: #f87171;
+}
+
+/* 浅色主题（Figma / 即时设计）适配 */
+body[data-theme="design"] .arcade-modal-card,
+body[data-theme="jsdesign"] .arcade-modal-card {
+  background: #ffffff;
+  color: #1e293b;
+  border-color: #cbd5e1;
+  box-shadow: 0 22px 54px rgba(15, 23, 42, 0.2);
+}
+body[data-theme="design"] .modal-sub,
+body[data-theme="jsdesign"] .modal-sub,
+body[data-theme="design"] .modal-field-label,
+body[data-theme="jsdesign"] .modal-field-label,
+body[data-theme="design"] .loan-row-meta,
+body[data-theme="jsdesign"] .loan-row-meta,
+body[data-theme="design"] .loan-row-note,
+body[data-theme="jsdesign"] .loan-row-note,
+body[data-theme="design"] .eco-balance-box small,
+body[data-theme="jsdesign"] .eco-balance-box small,
+body[data-theme="design"] .eco-checkin-info small,
+body[data-theme="jsdesign"] .eco-checkin-info small,
+body[data-theme="design"] .eco-helper-card small,
+body[data-theme="jsdesign"] .eco-helper-card small,
+body[data-theme="design"] .eco-ach-item small,
+body[data-theme="jsdesign"] .eco-ach-item small {
+  color: #64748b;
+}
+body[data-theme="design"] .bean-pill,
+body[data-theme="jsdesign"] .bean-pill,
+body[data-theme="design"] .ide-btn-loan,
+body[data-theme="jsdesign"] .ide-btn-loan {
+  color: #b45309;
+  background: #fffbeb;
+  border-color: rgba(217, 119, 6, 0.45);
+}
+body[data-theme="design"] .bean-pill.is-debt,
+body[data-theme="jsdesign"] .bean-pill.is-debt,
+body[data-theme="design"] .overdue-mini-tag,
+body[data-theme="jsdesign"] .overdue-mini-tag {
+  color: #b91c1c;
+  background: #fef2f2;
+  border-color: rgba(220, 38, 38, 0.4);
+}
+body[data-theme="design"] .modal-error,
+body[data-theme="jsdesign"] .modal-error,
+body[data-theme="design"] .loan-overdue-banner,
+body[data-theme="jsdesign"] .loan-overdue-banner {
+  color: #b91c1c;
+  background: #fef2f2;
+  border-color: rgba(220, 38, 38, 0.35);
+}
+body[data-theme="design"] .loan-row,
+body[data-theme="jsdesign"] .loan-row,
+body[data-theme="design"] .eco-balance-box,
+body[data-theme="jsdesign"] .eco-balance-box,
+body[data-theme="design"] .eco-checkin-box,
+body[data-theme="jsdesign"] .eco-checkin-box,
+body[data-theme="design"] .eco-toggle-row,
+body[data-theme="jsdesign"] .eco-toggle-row,
+body[data-theme="design"] .eco-helper-card,
+body[data-theme="jsdesign"] .eco-helper-card,
+body[data-theme="design"] .eco-ach-item,
+body[data-theme="jsdesign"] .eco-ach-item,
+body[data-theme="design"] .eco-history-row,
+body[data-theme="jsdesign"] .eco-history-row {
+  background: #f8fafc;
+  border-color: #e2e8f0;
+  color: #1e293b;
+}
+body[data-theme="design"] .eco-balance-box strong,
+body[data-theme="jsdesign"] .eco-balance-box strong,
+body[data-theme="design"] .eco-ach-item > span,
+body[data-theme="jsdesign"] .eco-ach-item > span {
+  color: #b45309;
+}
+body[data-theme="design"] .eco-balance-box.is-debt strong,
+body[data-theme="jsdesign"] .eco-balance-box.is-debt strong,
+body[data-theme="design"] .eco-history-row .neg,
+body[data-theme="jsdesign"] .eco-history-row .neg {
+  color: #b91c1c;
+}
+body[data-theme="design"] .eco-status-pill,
+body[data-theme="jsdesign"] .eco-status-pill {
+  background: #e2e8f0;
+  color: #475569;
+}
+body[data-theme="design"] .eco-status-pill.active,
+body[data-theme="jsdesign"] .eco-status-pill.active {
+  background: #dcfce7;
+  color: #15803d;
+}
+body[data-theme="design"] .eco-ach-item.done,
+body[data-theme="jsdesign"] .eco-ach-item.done {
+  background: #f0fdf4;
+  border-color: rgba(22, 163, 74, 0.35);
+}
+body[data-theme="design"] .eco-ach-item.done > span,
+body[data-theme="jsdesign"] .eco-ach-item.done > span,
+body[data-theme="design"] .eco-history-row .pos,
+body[data-theme="jsdesign"] .eco-history-row .pos {
+  color: #15803d;
+}
+body[data-theme="design"] .eco-section-title,
+body[data-theme="jsdesign"] .eco-section-title {
+  color: #0f172a;
+}
+
+@media (max-width: 560px) {
+  .eco-summary-row,
+  .eco-helper-grid,
+  .eco-ach-list {
+    grid-template-columns: 1fr;
+  }
+}

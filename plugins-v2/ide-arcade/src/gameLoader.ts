@@ -5,6 +5,7 @@ export interface LegacyGameInstance {
   undo?: () => void;
   onThemeChange?: (theme: string) => void;
   onRemoteAction?: (payload: unknown, actionType?: string) => void;
+  onEconomyChange?: () => void;
   setPaused?: (paused: boolean) => void;
 }
 

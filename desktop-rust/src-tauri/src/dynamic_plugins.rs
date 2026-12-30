@@ -1431,6 +1431,25 @@ impl DynamicPlugins {
             };
             let manifest = release.manifest.clone();
             let background = window_id == "__background";
+            if !background {
+                let missing_catalog = self.state.lock().await.catalog.is_none();
+                if missing_catalog {
+                    let _ = tokio::time::timeout(Duration::from_secs(4), self.refresh()).await;
+                }
+                let (mandatory_err, channel) = {
+                    let s = self.state.lock().await;
+                    let err = check_mandatory_update_needed(
+                        s.catalog.as_ref(),
+                        &release,
+                        env!("CARGO_PKG_VERSION"),
+                    );
+                    (err, s.channel.clone())
+                };
+                if let Some((_latest_ver, err_msg)) = mandatory_err {
+                    let _ = crate::desktop::open_plugin_market_for_plugin(&self.app, id, Some(&channel));
+                    return Err(err_msg);
+                }
+            }
             let window = if background {
                 let s = self.state.lock().await;
                 if !s.registry.installed.get(id).is_some_and(|p| p.background) {
@@ -2257,6 +2276,49 @@ async fn host_call(server: &WindowServer, body: &Value) -> Result<Value, String>
     }
 }
 
+fn check_mandatory_update_needed(
+    catalog: Option<&Catalog>,
+    installed: &Release,
+    host_version: &str,
+) -> Option<(String, String)> {
+    let cat = catalog?;
+    let entry = cat
+        .plugins
+        .iter()
+        .find(|r| r.manifest.id == installed.manifest.id)?;
+    if entry.revoked
+        && (entry.manifest.version == installed.manifest.version
+            || entry.sha256 == installed.sha256)
+    {
+        return Some((
+            entry.manifest.version.clone(),
+            format!(
+                "插件「{}」当前版本已被撤回，请先更新到最新版本后再启动",
+                installed.manifest.name
+            ),
+        ));
+    }
+    if !entry.revoked
+        && entry.manifest.compatible(host_version)
+        && matches!(
+            (
+                package::version(&entry.manifest.version),
+                package::version(&installed.manifest.version)
+            ),
+            (Ok(latest), Ok(current)) if latest > current
+        )
+    {
+        return Some((
+            entry.manifest.version.clone(),
+            format!(
+                "插件「{}」发现新版本 v{}（当前 v{}），请先完成更新后再启动",
+                installed.manifest.name, entry.manifest.version, installed.manifest.version
+            ),
+        ));
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2554,5 +2616,58 @@ mod tests {
             plugin_window_prefix("a_b"),
             plugin_window_prefix("a-b")
         );
+    }
+
+    #[test]
+    fn mandatory_update_gate_checks_catalog_version_revocation_and_compatibility() {
+        let id = "cn.opsdeck.lan-arcade";
+        let make_compat_release = |ver: &str| {
+            let mut r = make_test_release(id, ver);
+            r.manifest.platforms = vec!["win32".into(), "darwin".into(), "linux".into()];
+            r.manifest.architectures = vec!["x64".into(), "arm64".into()];
+            r
+        };
+        let installed = make_compat_release("1.2.0");
+        let make_catalog = |release: Release| Catalog {
+            schema_version: 2,
+            revision: 1,
+            channel: "stable".into(),
+            plugins: vec![release],
+        };
+
+        // 1. Compatible newer version blocks launch
+        let newer = make_compat_release("1.3.0");
+        let blocked = check_mandatory_update_needed(Some(&make_catalog(newer)), &installed, "0.2.47");
+        assert!(blocked.is_some());
+        let (ver, msg) = blocked.unwrap();
+        assert_eq!(ver, "1.3.0");
+        assert!(msg.contains("1.3.0") && msg.contains("1.2.0"));
+
+        // 2. Equal or older version allows launch
+        let equal = make_compat_release("1.2.0");
+        assert!(check_mandatory_update_needed(Some(&make_catalog(equal)), &installed, "0.2.47").is_none());
+        let older = make_compat_release("1.1.0");
+        assert!(check_mandatory_update_needed(Some(&make_catalog(older)), &installed, "0.2.47").is_none());
+
+        // 3. Revoked version blocks launch (matching version or matching sha256)
+        let mut revoked_ver = make_compat_release("1.2.0");
+        revoked_ver.revoked = true;
+        revoked_ver.sha256 = "different".into();
+        let rev_res = check_mandatory_update_needed(Some(&make_catalog(revoked_ver)), &installed, "0.2.47");
+        assert!(rev_res.is_some());
+        assert!(rev_res.unwrap().1.contains("撤回"));
+
+        let mut revoked_sha = make_compat_release("1.9.0");
+        revoked_sha.revoked = true;
+        revoked_sha.sha256 = installed.sha256.clone();
+        assert!(check_mandatory_update_needed(Some(&make_catalog(revoked_sha)), &installed, "0.2.47").is_some());
+
+        // 4. Incompatible newer version allows launch
+        let mut incompatible = make_compat_release("2.0.0");
+        incompatible.manifest.engines.min = "9.0.0".into();
+        assert!(check_mandatory_update_needed(Some(&make_catalog(incompatible)), &installed, "0.2.47").is_none());
+
+        // 5. Missing catalog allows offline launch
+        assert!(check_mandatory_update_needed(None, &installed, "0.2.47").is_none());
     }
 }

@@ -87,6 +87,7 @@ window.Games.createGomoku = function (ctx) {
   let paused = false;
   let destroyed = false;
   let reported = false;
+  let freeUndosUsed = 0;
   let totalElapsedSec = 0;
   let turnElapsedSec = 0;
   let clockTimer = null;
@@ -1390,6 +1391,7 @@ window.Games.createGomoku = function (ctx) {
     winLine = [];
     viewIndex = null;
     reported = false;
+    freeUndosUsed = 0;
     totalElapsedSec = 0;
     turnElapsedSec = 0;
     placePulse = null;
@@ -1717,7 +1719,13 @@ window.Games.createGomoku = function (ctx) {
         ctx.log("联机对战模式下暂不支持本地悔棋。", "warn");
         return;
       }
-      if (aiThinking || history.length === 0) return;
+      if (isSpectator || aiThinking || history.length === 0) return;
+      if (freeUndosUsed < 1) {
+        freeUndosUsed++;
+      } else if (ctx.economy && typeof ctx.economy.consumeUndoTicket === "function") {
+        const allowed = Boolean(ctx.economy.consumeUndoTicket("gomoku"));
+        if (!allowed) return;
+      }
 
       cancelAiSearch(false);
       pendingAi = false;

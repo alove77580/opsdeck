@@ -161,6 +161,38 @@ export interface PendingJoin {
   seat: number
 }
 
+export type LoanStatus = 'pending' | 'active' | 'repaid' | 'rejected' | 'forgiven'
+export type LoanRepayMode = 'days' | 'rounds'
+
+export interface LoanRecord {
+  loanId: string
+  borrowerPeerId: string
+  borrowerName: string
+  lenderPeerId: string
+  lenderName: string
+  principal: number
+  interestRate: 0 | 5 | 10 | number
+  totalDue: number
+  remaining: number
+  repayMode: LoanRepayMode
+  repayDays?: number | null
+  repayRounds?: number | null
+  roundsElapsed?: number
+  createdAt: number
+  repayDueAt?: number | null
+  status: LoanStatus
+  note?: string
+  pendingSync?: boolean
+  updatedAt: number
+}
+
+export interface EconomyLedgerSnapshot {
+  balance: number
+  loans: LoanRecord[]
+  overdueCount: number
+  hasOverdue: boolean
+}
+
 export interface LanStateSnapshot {
   enabled: boolean
   running: boolean
@@ -174,6 +206,8 @@ export interface LanStateSnapshot {
   muted: boolean
   backgroundEnabled: boolean
   recoverableMatches?: MatchRecordSummary[]
+  nicknameValid?: boolean
+  nicknameReason?: string
 }
 
 export interface ReplyInviteResult {
@@ -205,6 +239,7 @@ export interface LanEventMap {
   peer_left: { peerId: string; seat: number; grace: boolean }
   room_closed: { reason: string }
   pending_join: { pendingJoin: PendingJoin }
+  loan_updated: { ledger?: EconomyLedgerSnapshot; loan?: LoanRecord; action?: string; peerId?: string }
   pong: Record<string, never>
 }
 
@@ -652,6 +687,130 @@ export class OnlineLanClient {
       return { ok: true, records: Array.isArray(res?.records) ? res.records : [] }
     } catch (err) {
       return { ok: false, records: [], error: err instanceof Error ? err.message : String(err) }
+    }
+  }
+
+  get supportsLoans(): boolean {
+    if (typeof window === 'undefined') return false
+    const lan = window.opsdeckPlugin?.lan
+    return Boolean(lan && typeof lan.getEconomyLedger === 'function' && typeof lan.requestLoan === 'function')
+  }
+
+  async getEconomyLedger(): Promise<{ ok: boolean; ledger?: EconomyLedgerSnapshot; error?: string }> {
+    const lan = typeof window !== 'undefined' ? window.opsdeckPlugin?.lan : undefined
+    if (!lan || typeof lan.getEconomyLedger !== 'function') {
+      return { ok: false, error: 'unsupported' }
+    }
+    try {
+      const res = (await lan.getEconomyLedger()) as { ledger?: EconomyLedgerSnapshot } | EconomyLedgerSnapshot
+      const ledger = res && typeof res === 'object' && 'ledger' in res ? res.ledger : (res as EconomyLedgerSnapshot)
+      return { ok: true, ledger }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  }
+
+  async syncEconomyBalance(balance: number): Promise<{ ok: boolean; balance?: number; error?: string }> {
+    const lan = typeof window !== 'undefined' ? window.opsdeckPlugin?.lan : undefined
+    if (!lan || typeof lan.syncEconomyBalance !== 'function') {
+      return { ok: false, error: 'unsupported' }
+    }
+    try {
+      const res = (await lan.syncEconomyBalance({ balance })) as { balance?: number }
+      return { ok: true, balance: typeof res?.balance === 'number' ? res.balance : balance }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  }
+
+  async requestLoan(params: {
+    lenderPeerId: string
+    lenderHost?: string
+    lenderPort?: number
+    amount: number
+    note?: string
+  }): Promise<{ ok: boolean; loan?: LoanRecord; error?: string }> {
+    const lan = typeof window !== 'undefined' ? window.opsdeckPlugin?.lan : undefined
+    if (!lan || typeof lan.requestLoan !== 'function') {
+      return { ok: false, error: 'unsupported' }
+    }
+    try {
+      const res = (await lan.requestLoan(params)) as { ok?: boolean; loan?: LoanRecord; error?: string }
+      if (res?.ok === false) return { ok: false, error: res.error || '申请借款失败' }
+      return { ok: true, loan: res?.loan }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  }
+
+  async decideLoan(params: {
+    loanId: string
+    decision: 'approve' | 'reject'
+    amount?: number
+    repayMode?: LoanRepayMode
+    repayDays?: number
+    repayRounds?: number
+    interestRate?: 0 | 5 | 10
+  }): Promise<{ ok: boolean; loan?: LoanRecord; synced?: boolean; error?: string }> {
+    const lan = typeof window !== 'undefined' ? window.opsdeckPlugin?.lan : undefined
+    if (!lan || typeof lan.decideLoan !== 'function') {
+      return { ok: false, error: 'unsupported' }
+    }
+    try {
+      const res = (await lan.decideLoan(params)) as { ok?: boolean; loan?: LoanRecord; synced?: boolean; error?: string }
+      if (res?.ok === false) return { ok: false, error: res.error || '审批借款失败' }
+      return { ok: true, loan: res?.loan, synced: res?.synced }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  }
+
+  async repayLoan(params: {
+    loanId: string
+    amount: number
+  }): Promise<{ ok: boolean; loan?: LoanRecord; synced?: boolean; error?: string }> {
+    const lan = typeof window !== 'undefined' ? window.opsdeckPlugin?.lan : undefined
+    if (!lan || typeof lan.repayLoan !== 'function') {
+      return { ok: false, error: 'unsupported' }
+    }
+    try {
+      const res = (await lan.repayLoan(params)) as { ok?: boolean; loan?: LoanRecord; synced?: boolean; error?: string }
+      if (res?.ok === false) return { ok: false, error: res.error || '还款失败' }
+      return { ok: true, loan: res?.loan, synced: res?.synced }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  }
+
+  async forgiveLoan(loanId: string): Promise<{ ok: boolean; loan?: LoanRecord; synced?: boolean; error?: string }> {
+    const lan = typeof window !== 'undefined' ? window.opsdeckPlugin?.lan : undefined
+    if (!lan || typeof lan.forgiveLoan !== 'function') {
+      return { ok: false, error: 'unsupported' }
+    }
+    try {
+      const res = (await lan.forgiveLoan({ loanId })) as { ok?: boolean; loan?: LoanRecord; synced?: boolean; error?: string }
+      if (res?.ok === false) return { ok: false, error: res.error || '免除失败' }
+      return { ok: true, loan: res?.loan, synced: res?.synced }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  }
+
+  async extendLoan(params: {
+    loanId: string
+    extraDays?: number
+    extraRounds?: number
+  }): Promise<{ ok: boolean; loan?: LoanRecord; synced?: boolean; error?: string }> {
+    const lan = typeof window !== 'undefined' ? window.opsdeckPlugin?.lan : undefined
+    if (!lan || typeof lan.extendLoan !== 'function') {
+      return { ok: false, error: 'unsupported' }
+    }
+    try {
+      const res = (await lan.extendLoan(params)) as { ok?: boolean; loan?: LoanRecord; synced?: boolean; error?: string }
+      if (res?.ok === false) return { ok: false, error: res.error || '展期失败' }
+      return { ok: true, loan: res?.loan, synced: res?.synced }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
     }
   }
 

@@ -1313,6 +1313,17 @@
       } catch { /* ignore */ }
     }
 
+    function hasTrackerAccess() {
+      return ctx.economy && typeof ctx.economy.hasFeature === "function"
+        ? Boolean(ctx.economy.hasFeature("doudizhu_tracker"))
+        : true;
+    }
+
+    function notifyEconomyMatchStart() {
+      if (isSpectator || !ctx.economy || typeof ctx.economy.notifyMatchStart !== "function") return;
+      ctx.economy.notifyMatchStart("doudizhu_tracker");
+    }
+
     function playSfx(name) {
       try {
         if (win.GameSfx && typeof win.GameSfx.play === "function") {
@@ -1848,6 +1859,8 @@
           </div>`
         : "";
       const springTag = springType === "spring" ? " · 春天!" : springType === "anti_spring" ? " · 反春天!" : "";
+      const trackerAllowed = hasTrackerAccess();
+      const showTracker = trackerAllowed && trackerOpen;
 
       hudShell.innerHTML = `
         <div class="ddz-hud-bar">
@@ -1857,13 +1870,13 @@
           </div>
           <div class="ddz-hud-right">
             ${diffHtml}
-            <button type="button" class="ddz-pill ddz-pill-btn${trackerOpen ? " active" : ""}" id="ddz-tracker-toggle">📊 记牌器${trackerOpen ? " ▾" : " ▸"}</button>
+            <button type="button" class="ddz-pill ddz-pill-btn${trackerAllowed ? (showTracker ? " active" : "") : " is-locked"}" id="ddz-tracker-toggle" title="${trackerAllowed ? "切换记牌器显示" : "记牌器未解锁，点击解锁"}">${trackerAllowed ? `📊 记牌器${showTracker ? " ▾" : " ▸"}` : "记牌器 🔒"}</button>
           </div>
         </div>
       `;
 
       // 2. 记牌器条（仅使用我方视角手牌 + 公共已出牌）
-      if (trackerOpen) {
+      if (showTracker) {
         const rem = computeTrackerCounts(hands[viewSeat], getPublicPlayedArray());
         trackerShell.innerHTML = `<div class="ddz-tracker-bar">${TRACKER_ORDER.map((v) => {
           const c = rem[v] || 0;
@@ -2046,6 +2059,17 @@
       if (trackerToggle) {
         trackerToggle.addEventListener("click", () => {
           if (paused || destroyed) return;
+          if (!hasTrackerAccess()) {
+            if (ctx.economy && typeof ctx.economy.requestUnlock === "function") {
+              const res = ctx.economy.requestUnlock("doudizhu_tracker");
+              if (res && typeof res.then === "function") {
+                res.then((unlocked) => {
+                  if (unlocked && !destroyed) render();
+                }).catch(() => {});
+              }
+            }
+            return;
+          }
           saveTrackerOpen(!trackerOpen);
           render();
         });
@@ -2178,6 +2202,9 @@
         bombCount = 0;
         springType = null;
         resultDismissed = false;
+        if (prevPhase !== "bidding") {
+          notifyEconomyMatchStart();
+        }
       } else if (phase === "gameover" && prevPhase !== "gameover") {
         resultDismissed = false;
         if (springType === "spring") triggerBanner("🌸 春天！ ×2", "fx-spring");
@@ -2404,6 +2431,9 @@
       if (!paused) startPendingAiTimer();
     }
 
+    if (phase !== "gameover") {
+      notifyEconomyMatchStart();
+    }
     render();
     if (phase === "bidding" && !isStealthNow()) {
       playSfx("cardDeal");
@@ -2414,6 +2444,10 @@
       undo() {
         if (paused || destroyed) return;
         ctx.log("斗地主暂不支持悔棋。", "warn");
+      },
+      onEconomyChange() {
+        if (destroyed) return;
+        render();
       },
       onRemoteAction(payload, actionType) {
         if (destroyed) return;

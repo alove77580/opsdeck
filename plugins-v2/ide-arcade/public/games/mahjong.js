@@ -477,6 +477,17 @@
     const loadedAssetUrls = new Set();
     const brokenAssetUrls = new Set();
 
+    function hasHelperAccess() {
+      return ctx.economy && typeof ctx.economy.hasFeature === "function"
+        ? Boolean(ctx.economy.hasFeature("mahjong_helper"))
+        : true;
+    }
+
+    function notifyEconomyMatchStart() {
+      if (isSpectator || !ctx.economy || typeof ctx.economy.notifyMatchStart !== "function") return;
+      ctx.economy.notifyMatchStart("mahjong_helper");
+    }
+
     function currentTileTheme() {
       return resolveTileTheme(tileThemePref, hostTheme);
     }
@@ -1217,6 +1228,7 @@
       safeStorageSet(MJ_RULE_STORAGE_KEY, nextRule);
       const nextDeal = generateMahjongDeal(nextRule);
       initFromDeal(nextDeal, false);
+      notifyEconomyMatchStart();
       render();
       scheduleAiIfNeeded();
       if (ctx.mode === "online") {
@@ -1344,25 +1356,31 @@
       const anGangs = canDiscardNow && wall.length > 0 ? findSelfAnGang(myHand, ruleKey, voidSuits[viewSeat]) : [];
 
       // 听牌提示计算
+      const helperAllowed = hasHelperAccess();
       let tingBannerHtml = "";
       let discardTingMap = new Map();
       const remainFn = (tile) => visibleRemainForSeat(tile, viewSeat);
       if (phase !== "dingque" && phase !== "gameover" && !wonSeats[viewSeat]) {
+        const formatWaits = (waits) =>
+          waits
+            .map((w) => (helperAllowed ? `${mjTileLabel(w.tile)}(剩${w.remain})` : mjTileLabel(w.tile)))
+            .join("、");
+        const unlockBtnHtml = helperAllowed
+          ? ""
+          : `<button type="button" class="mj-ting-unlock-btn" id="mj-btn-unlock-helper" title="解锁听牌余张数量提示">解锁余张 🔒</button>`;
         if (canDiscardNow && myHand.length % 3 === 2) {
           discardTingMap = getDiscardTingMap(myHand, melds[viewSeat], ruleKey, voidSuits[viewSeat], remainFn);
           if (discardTingMap.size > 0) {
             const items = [];
             for (const [discTile, waits] of discardTingMap.entries()) {
-              const wStr = waits.map((w) => `${mjTileLabel(w.tile)}(剩${w.remain})`).join("、");
-              items.push(`打 <strong>${mjTileLabel(discTile)}</strong> → 听 ${wStr}`);
+              items.push(`打 <strong>${mjTileLabel(discTile)}</strong> → 听 ${formatWaits(waits)}`);
             }
-            tingBannerHtml = `<div class="mj-ting-bar">听牌提示：${items.slice(0, 3).join(" &nbsp;|&nbsp; ")}</div>`;
+            tingBannerHtml = `<div class="mj-ting-bar"><span>听牌提示：${items.slice(0, 3).join(" &nbsp;|&nbsp; ")}</span>${unlockBtnHtml}</div>`;
           }
         } else if (myHand.length % 3 === 1) {
           const waits = getTingWaits(myHand, melds[viewSeat], ruleKey, voidSuits[viewSeat], remainFn);
           if (waits.length > 0) {
-            const wStr = waits.map((w) => `${mjTileLabel(w.tile)}(剩${w.remain})`).join("、");
-            tingBannerHtml = `<div class="mj-ting-bar ting-ready">已听牌：听 <strong>${wStr}</strong></div>`;
+            tingBannerHtml = `<div class="mj-ting-bar ting-ready"><span>已听牌：听 <strong>${formatWaits(waits)}</strong></span>${unlockBtnHtml}</div>`;
           }
         }
       }
@@ -1391,6 +1409,7 @@
               .join("")}
           </div>
           <div class="mj-pref-group">
+            ${!helperAllowed && !tingBannerHtml ? `<button type="button" class="mj-pref-btn mj-pref-unlock-btn" id="mj-btn-unlock-helper" title="解锁听牌余张数量提示">解锁余张 🔒</button>` : ""}
             <button type="button" class="mj-pref-btn" id="mj-btn-tile-theme" title="点击切换牌面底色：跟随皮肤 / 白底象牙 / 暗底玄墨">牌面：${MJ_TILE_THEME_LABELS[tileThemePref]}${tileThemePref === "auto" ? `(${effTileTheme === "light" ? "白" : "暗"})` : ""}</button>
             <button type="button" class="mj-pref-btn${clickMode === "double" ? " is-active" : ""}" id="mj-btn-click-mode" title="切换出牌操作方式：单击出牌 / 选中后再次点击打出">${MJ_CLICK_MODE_LABELS[clickMode]}</button>
           </div>
@@ -1544,9 +1563,23 @@
         });
       });
 
-      // 绑定牌面皮肤 & 出牌模式切换
+      // 绑定牌面皮肤、余张解锁 & 出牌模式切换
+      const btnUnlockHelper = contentEl.querySelector("#mj-btn-unlock-helper");
       const btnTileTheme = contentEl.querySelector("#mj-btn-tile-theme");
       const btnClickMode = contentEl.querySelector("#mj-btn-click-mode");
+      if (btnUnlockHelper) {
+        btnUnlockHelper.addEventListener("click", () => {
+          if (paused || destroyed) return;
+          if (ctx.economy && typeof ctx.economy.requestUnlock === "function") {
+            const res = ctx.economy.requestUnlock("mahjong_helper");
+            if (res && typeof res.then === "function") {
+              res.then((unlocked) => {
+                if (unlocked && !destroyed) render();
+              }).catch(() => {});
+            }
+          }
+        });
+      }
       if (btnTileTheme) btnTileTheme.addEventListener("click", cycleTileThemePref);
       if (btnClickMode) btnClickMode.addEventListener("click", toggleClickMode);
 
@@ -1615,6 +1648,7 @@
       });
     }
 
+    notifyEconomyMatchStart();
     render();
     scheduleAiIfNeeded();
 
@@ -1623,6 +1657,10 @@
         if (paused || destroyed) return;
         ctx.log("麻将含摸牌随机信息，不支持悔棋。", "warn");
       },
+      onEconomyChange() {
+        if (destroyed) return;
+        render();
+      },
       onRemoteAction(payload, actionType) {
         if (destroyed || !payload) return;
         // 暂停状态下仍应用远端重开与出牌状态，仅延后 AI 定时行动
@@ -1630,6 +1668,7 @@
           const nextDeal = payload.initData || payload;
           if (nextDeal && Array.isArray(nextDeal.wall) && nextDeal.wall.length >= 53) {
             initFromDeal(nextDeal, false);
+            notifyEconomyMatchStart();
             render();
             scheduleAiIfNeeded();
           }

@@ -160,6 +160,18 @@ body[data-theme="jsdesign"] .ddz-table.ddz-pro {
   color: var(--ddz-accent);
 }
 
+.ddz-pill-btn.is-locked {
+  color: var(--ddz-muted);
+  border-style: dashed;
+  opacity: 0.82;
+}
+
+.ddz-pill-btn.is-locked:hover {
+  color: var(--ddz-text);
+  border-color: var(--ddz-accent);
+  opacity: 1;
+}
+
 .ddz-diff-group {
   display: inline-flex;
   align-items: center;
