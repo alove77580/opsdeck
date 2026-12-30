@@ -42,7 +42,6 @@ import {
   isLanSupported,
   OnlineLanClient,
   parseHostPort,
-  presenceLabel,
   type InviteStatus,
   type OutgoingInvite,
   type PeerInfo,
@@ -50,6 +49,22 @@ import {
   type PresenceStatus,
   type RoomSnapshot
 } from './onlineClient'
+import {
+  BLUR_AWAY_DELAY_MS,
+  IDLE_AWAY_DELAY_MS,
+  MANUAL_PRESENCE_OPTIONS,
+  MAX_STATUS_NOTE_CHARS,
+  PRESENCE_BY_KEY,
+  encodePresenceGameKey,
+  decodePresenceGameKey,
+  loadPresencePrefs,
+  resolvePeerPresence,
+  sanitizeStatusNote,
+  savePresencePrefs,
+  type ManualActivity,
+  type PresenceTag,
+  type ResolvedPeerPresence
+} from './presence'
 import { disposeAudio, playChatPopSound, playInviteAcceptedSound, playTauntSound, unlockAudio } from './sound'
 import {
   clearLocalStats,
@@ -147,7 +162,13 @@ const lanRunning = ref<boolean>(false)
 const selfPeerId = ref<string>('')
 const peers = ref<PeerInfo[]>([])
 const room = ref<RoomSnapshot | null>(null)
-const userStatus = ref<'idle' | 'dnd'>('idle')
+const initialPresencePrefs = loadPresencePrefs()
+const manualActivity = ref<ManualActivity>(initialPresencePrefs.manualActivity)
+const statusNote = ref<string>(initialPresencePrefs.statusNote)
+const statusNoteDraft = ref<string>(initialPresencePrefs.statusNote)
+const statusPickerOpen = ref<boolean>(false)
+const awayReason = ref<null | 'hidden' | 'blur' | 'idle'>(null)
+const soloGameActive = ref<boolean>(false)
 const muted = ref<boolean>(readInitialMuted())
 const backgroundEnabled = ref<boolean>(true)
 const firewallHint = ref<boolean>(false)
@@ -161,6 +182,7 @@ const pendingSwitchGameKey = ref<string | null>(null)
 const playedAcceptedInviteIds = new Set<string>()
 const unsubscribers: Array<() => void> = []
 
+const statusNoteInputRef = ref<HTMLInputElement | null>(null)
 const stageRef = ref<HTMLDivElement | null>(null)
 const editorTabsRef = ref<HTMLDivElement | null>(null)
 const terminalLogRef = ref<HTMLDivElement | null>(null)
@@ -200,6 +222,12 @@ let extraBtnHandler: (() => void) | null = null
 let mountSeq = 0
 let logId = 1
 let toastId = 1
+let blurAwayTimer: number | null = null
+let idleAwayTimer: number | null = null
+let lastIdleResetAt = 0
+let lastSyncedStatus: PresenceStatus | null = null
+let lastSyncedGameKey: string | null = null
+let sentBgOnUnload = false
 let leaveConfirmTimer: number | null = null
 let prevSideBeforeStealth: SideTab = 'explorer'
 let consumingPendingJoin = false
@@ -284,8 +312,41 @@ const chatTauntRemainSec = computed(() => Math.ceil(chatTauntRemainMs.value / 10
 const sortedMembers = computed(() =>
   room.value ? [...room.value.members].sort((a, b) => a.seat - b.seat) : []
 )
-const remotePeers = computed(() => peers.value.filter((p) => p.peerId !== selfPeerId.value))
-const onlinePeerCount = computed(() => remotePeers.value.length)
+const currentPresenceOption = computed(() => PRESENCE_BY_KEY[manualActivity.value])
+const selfDisplayTone = computed(() => {
+  if (stealthMode.value) return 'stealth'
+  if (room.value?.phase === 'playing') return 'in_game'
+  if (room.value && room.value.gameKey === LOUNGE_GAME_KEY) return 'lounge'
+  if (room.value) return 'in_room'
+  if (currentPresenceOption.value.blocksInvite) return currentPresenceOption.value.tone
+  if (awayReason.value !== null && (manualActivity.value === '' || (manualActivity.value === 'lfg' && awayReason.value === 'idle'))) {
+    return 'away'
+  }
+  if (manualActivity.value === '' && soloGameActive.value && activeSide.value !== 'online') return 'solo'
+  return currentPresenceOption.value.tone
+})
+const selfDisplayLabel = computed(() => {
+  if (stealthMode.value) return '伪装中'
+  if (room.value?.phase === 'playing') return '游戏中'
+  if (room.value && room.value.gameKey === LOUNGE_GAME_KEY) return '研讨室中'
+  if (room.value) return '房间等待'
+  if (currentPresenceOption.value.blocksInvite) return currentPresenceOption.value.label
+  if (awayReason.value !== null && (manualActivity.value === '' || (manualActivity.value === 'lfg' && awayReason.value === 'idle'))) {
+    return '暂离'
+  }
+  if (manualActivity.value === '' && soloGameActive.value && activeSide.value !== 'online') return '单机中'
+  return currentPresenceOption.value.label
+})
+const remotePeerEntries = computed(() =>
+  peers.value
+    .filter((p) => p.peerId !== selfPeerId.value)
+    .map((peer) => ({ peer, presence: resolvePeerPresence(peer) }))
+    .sort((a, b) => {
+      if (a.presence.sortRank !== b.presence.sortRank) return a.presence.sortRank - b.presence.sortRank
+      return a.peer.nickname.localeCompare(b.peer.nickname, 'zh-CN')
+    })
+)
+const onlinePeerCount = computed(() => remotePeerEntries.value.length)
 const roomFull = computed(() => Boolean(room.value && room.value.members.length >= room.value.maxPlayers))
 
 const modeBadgeText = computed(() => {
@@ -376,7 +437,10 @@ function outcomeLabel(o: MatchOutcome): string {
 
 function peerGameShort(gameKey: string | null): string {
   if (!gameKey) return ''
-  return GAMES_BY_KEY[gameKey]?.short || gameKey
+  const decoded = decodePresenceGameKey(gameKey)
+  if (!decoded.gameKey) return ''
+  if (decoded.gameKey === LOUNGE_GAME_KEY) return LOUNGE_GAME_TITLE
+  return GAMES_BY_KEY[decoded.gameKey]?.short || decoded.gameKey
 }
 
 function addLog(msg: string, level: LogEntry['level'] = 'info'): void {
@@ -412,7 +476,27 @@ function syncBodyFlags(): void {
 function computeEffectiveStatus(): PresenceStatus {
   if (stealthMode.value) return 'stealth'
   if (room.value?.phase === 'playing') return 'in_game'
-  return userStatus.value
+  return PRESENCE_BY_KEY[manualActivity.value].wireStatus
+}
+
+function computeEffectiveTag(): PresenceTag {
+  if (stealthMode.value || room.value) return ''
+  const act = manualActivity.value
+  if (act === 'meeting' || act === 'lunch') return act
+  if (act === 'dnd') return ''
+  if (act === 'coding') return 'coding'
+  if (act === 'lfg') return awayReason.value === 'idle' ? 'away' : 'lfg'
+  if (awayReason.value !== null) return 'away'
+  if (soloGameActive.value && activeSide.value !== 'online') return 'solo'
+  return ''
+}
+
+function computeEffectiveGameKey(): string {
+  if (room.value) {
+    if (room.value.phase === 'playing') return room.value.gameKey
+    return encodePresenceGameKey(room.value.gameKey, '', statusNote.value)
+  }
+  return encodePresenceGameKey(currentGameKey.value, computeEffectiveTag(), statusNote.value)
 }
 
 async function syncProfilePatch(patch: {
@@ -437,11 +521,125 @@ async function syncProfilePatch(patch: {
   }
 }
 
-function syncProfileStatus(): void {
+function syncProfileStatus(force = false): void {
+  const nextStatus = computeEffectiveStatus()
+  const nextGameKey = computeEffectiveGameKey()
+  if (!force && nextStatus === lastSyncedStatus && nextGameKey === lastSyncedGameKey) return
+  lastSyncedStatus = nextStatus
+  lastSyncedGameKey = nextGameKey
   void syncProfilePatch({
-    status: computeEffectiveStatus(),
-    gameKey: currentGameKey.value
+    status: nextStatus,
+    gameKey: nextGameKey
   })
+}
+
+function clearBlurAwayTimer(): void {
+  if (blurAwayTimer !== null) {
+    window.clearTimeout(blurAwayTimer)
+    blurAwayTimer = null
+  }
+}
+
+function clearIdleAwayTimer(): void {
+  if (idleAwayTimer !== null) {
+    window.clearTimeout(idleAwayTimer)
+    idleAwayTimer = null
+  }
+}
+
+function resetIdleAwayTimer(): void {
+  clearIdleAwayTimer()
+  lastIdleResetAt = Date.now()
+  idleAwayTimer = window.setTimeout(() => {
+    idleAwayTimer = null
+    if (stealthMode.value || room.value) return
+    if (awayReason.value !== 'hidden' && awayReason.value !== 'idle') {
+      awayReason.value = 'idle'
+      syncProfileStatus()
+    }
+  }, IDLE_AWAY_DELAY_MS)
+}
+
+function onUserPresenceActivity(): void {
+  if (awayReason.value === 'idle' || awayReason.value === 'blur') {
+    awayReason.value = null
+    syncProfileStatus()
+  }
+  const now = Date.now()
+  if (now - lastIdleResetAt >= 5000 || idleAwayTimer === null) {
+    resetIdleAwayTimer()
+  }
+}
+
+function onVisibilityChange(): void {
+  if (document.hidden) {
+    clearBlurAwayTimer()
+    clearIdleAwayTimer()
+    if (awayReason.value !== 'hidden') {
+      awayReason.value = 'hidden'
+      syncProfileStatus()
+    }
+  } else {
+    clearBlurAwayTimer()
+    if (awayReason.value !== null) {
+      awayReason.value = null
+      syncProfileStatus()
+    }
+    resetIdleAwayTimer()
+  }
+}
+
+function onWindowBlur(): void {
+  clearBlurAwayTimer()
+  if (document.hidden) return
+  blurAwayTimer = window.setTimeout(() => {
+    blurAwayTimer = null
+    if (document.hidden || document.hasFocus()) return
+    if (awayReason.value === null) {
+      awayReason.value = 'blur'
+      syncProfileStatus()
+    }
+  }, BLUR_AWAY_DELAY_MS)
+}
+
+function onWindowFocus(): void {
+  clearBlurAwayTimer()
+  if (awayReason.value !== null) {
+    awayReason.value = null
+    syncProfileStatus()
+  }
+  resetIdleAwayTimer()
+}
+
+function reportBackgroundOnUnload(): void {
+  if (sentBgOnUnload) return
+  if (!onlineClient.supported || !backgroundEnabled.value || stealthMode.value || room.value) return
+  if (computeEffectiveStatus() !== 'idle') return
+  sentBgOnUnload = true
+  const encoded = encodePresenceGameKey(currentGameKey.value, 'bg', statusNote.value)
+  try {
+    void onlineClient.setProfile({ status: 'idle', gameKey: encoded }).catch(() => { /* ignore */ })
+  } catch { /* ignore */ }
+}
+
+function onPageShow(): void {
+  if (sentBgOnUnload) {
+    sentBgOnUnload = false
+    syncProfileStatus(true)
+  }
+}
+
+function markSoloActive(): void {
+  if (room.value || stealthMode.value || isLoungeRoom.value) return
+  if (!soloGameActive.value) {
+    soloGameActive.value = true
+    syncProfileStatus()
+  }
+}
+
+function onStatusPopoverKeydown(e: KeyboardEvent): void {
+  if (e.code === 'Escape' || e.key === 'Escape') return
+  e.stopPropagation()
 }
 
 function applyTheme(theme: ThemeKey): void {
@@ -461,21 +659,28 @@ function toggleStealth(force?: boolean): void {
   if (next) {
     prevSideBeforeStealth = activeSide.value
     activeSide.value = 'explorer'
+    statusPickerOpen.value = false
+    statusNoteInputRef.value?.blur()
     chatDrawerOpen.value = false
     chatTauntOpen.value = false
     clearDanmaku()
     clearAiReplyTimer()
+    clearBlurAwayTimer()
     chatOverlayRef.value?.blurInputs()
     loungeChatRef.value?.blurInputs()
   } else {
     activeSide.value = prevSideBeforeStealth
+    awayReason.value = null
+    resetIdleAwayTimer()
   }
   stealthMode.value = next
   syncBodyFlags()
   if (next) {
+    lastSyncedStatus = 'stealth'
+    lastSyncedGameKey = null
     void syncProfilePatch({ status: 'stealth' })
   } else {
-    syncProfileStatus()
+    syncProfileStatus(true)
   }
 }
 
@@ -845,6 +1050,13 @@ watch(
 )
 
 watch(
+  () => activeSide.value,
+  () => {
+    if (!stealthMode.value) syncProfileStatus()
+  }
+)
+
+watch(
   () => room.value?.phase ?? null,
   (nextPhase, prevPhase) => {
     if (nextPhase !== prevPhase) {
@@ -1079,6 +1291,7 @@ async function performSwitchGame(gameKey: string): Promise<void> {
   }
   const meta = GAMES_BY_KEY[gameKey]
   const nextMode: GameMode = meta?.soloOnly ? 'solo' : 'ai'
+  soloGameActive.value = true
   void mountGame(gameKey, { mode: nextMode })
   syncProfileStatus()
 }
@@ -1091,6 +1304,7 @@ function selectGame(gameKey: string): void {
     return
   }
   stealthMode.value = false
+  if (!room.value) soloGameActive.value = true
   void mountGame(gameKey, room.value ? { mode: 'online', roomSnapshot: room.value } : undefined)
   syncProfileStatus()
 }
@@ -1160,13 +1374,48 @@ async function handleRestart(): Promise<void> {
 }
 
 // ================= 局域网联机操作 =================
-function setUserStatus(next: 'idle' | 'dnd'): void {
-  unlockAudio()
-  userStatus.value = next
-  if (!stealthMode.value) {
-    syncProfileStatus()
+function persistPresencePrefs(): void {
+  savePresencePrefs({
+    manualActivity: manualActivity.value,
+    statusNote: statusNote.value
+  })
+}
+
+function toggleStatusPicker(): void {
+  statusPickerOpen.value = !statusPickerOpen.value
+  if (statusPickerOpen.value) {
+    statusNoteDraft.value = statusNote.value
   }
-  showToast(next === 'dnd' ? '已切为勿扰，将暂不弹出邀请卡片' : '已切为空闲，可接收局域网邀请', 'info')
+}
+
+function setManualActivity(next: ManualActivity): void {
+  unlockAudio()
+  manualActivity.value = next
+  awayReason.value = null
+  resetIdleAwayTimer()
+  persistPresencePrefs()
+  if (!stealthMode.value) {
+    syncProfileStatus(true)
+  }
+  const opt = PRESENCE_BY_KEY[next]
+  showToast(`已切为「${opt.label}」· ${opt.hint}`, 'info')
+}
+
+function saveStatusNote(): void {
+  unlockAudio()
+  const cleaned = sanitizeStatusNote(statusNoteDraft.value, MAX_STATUS_NOTE_CHARS)
+  statusNote.value = cleaned
+  statusNoteDraft.value = cleaned
+  persistPresencePrefs()
+  if (!stealthMode.value) {
+    syncProfileStatus(true)
+  }
+  showToast(cleaned ? `已更新短签名：${cleaned}` : '已清空状态短签名', 'info')
+}
+
+function clearStatusNote(): void {
+  statusNoteDraft.value = ''
+  saveStatusNote()
 }
 
 async function toggleMuted(): Promise<void> {
@@ -1268,6 +1517,7 @@ async function handleCreateRoom(): Promise<void> {
     const meta = currentMeta.value
     const res = await onlineClient.createRoom(meta.key, meta.title, meta.maxPlayers)
     room.value = res.room
+    soloGameActive.value = false
     currentMode.value = 'online'
     activeSide.value = 'online'
     destroyActiveGame()
@@ -1295,6 +1545,7 @@ async function handleCreateLounge(): Promise<void> {
   try {
     const res = await onlineClient.createRoom(LOUNGE_GAME_KEY, LOUNGE_GAME_TITLE, LOUNGE_MAX_PLAYERS)
     room.value = res.room
+    soloGameActive.value = false
     currentGameKey.value = LOUNGE_GAME_KEY
     currentMode.value = 'online'
     activeSide.value = 'online'
@@ -1356,15 +1607,14 @@ function getActiveInviteForPeer(peerId: string): OutgoingInvite | undefined {
   return room.value.invites.find((inv) => inv.peerId === peerId)
 }
 
-function getInviteDisabledReason(peer: PeerInfo): string | null {
+function getInviteDisabledReason(peer: PeerInfo, presence?: ResolvedPeerPresence): string | null {
   if (!onlineClient.supported) return '需升级桌面端'
   if (!room.value) return '请先建房'
   if (!isOnlineSupported(room.value.gameKey)) return '纯单机'
   if (room.value.myRole !== 'host') return '非房主'
   if (room.value.members.length >= room.value.maxPlayers) return '房间已满'
-  if (peer.status === 'in_game') return '游戏中'
-  if (peer.status === 'dnd') return '勿扰中'
-  if (peer.status === 'stealth') return '忙碌'
+  const resolved = presence ?? resolvePeerPresence(peer)
+  if (resolved.inviteBlock) return resolved.inviteBlock
   const existing = getActiveInviteForPeer(peer.peerId)
   if (existing && (existing.status === 'sending' || existing.status === 'pending')) return '待回应'
   return null
@@ -1628,6 +1878,10 @@ function registerLanEvents(): void {
       if (!st) return
       lanRunning.value = Boolean(st.running)
       if (st.selfPeer?.peerId) selfPeerId.value = st.selfPeer.peerId
+      if (st.selfPeer?.status === 'dnd' && !stealthMode.value && !PRESENCE_BY_KEY[manualActivity.value].blocksInvite) {
+        manualActivity.value = 'dnd'
+        persistPresencePrefs()
+      }
       if (Array.isArray(st.peers)) peers.value = st.peers
       if (st.room !== undefined) room.value = normalizeRoomPerspective(st.room)
       if (typeof st.firewallHint === 'boolean') firewallHint.value = st.firewallHint
@@ -1998,10 +2252,14 @@ async function bootLan(): Promise<void> {
       } catch { /* ignore */ }
     }
     addLog(`lan.boot -> 原生侦测已就绪 (port ${st.signalPort}, ${peers.value.filter((p) => p.peerId !== selfPeerId.value).length} 位在线)`, 'ok')
+    const initStatus = computeEffectiveStatus()
+    const initGameKey = computeEffectiveGameKey()
+    lastSyncedStatus = initStatus
+    lastSyncedGameKey = initGameKey
     await syncProfilePatch({
       nickname: nickname.value,
-      status: computeEffectiveStatus(),
-      gameKey: currentGameKey.value
+      status: initStatus,
+      gameKey: initGameKey
     })
   } catch (err) {
     addLog(`lan.boot -> 初始化异常: ${err instanceof Error ? err.message : String(err)}`, 'warn')
@@ -2059,14 +2317,35 @@ function onThemeSelect(e: Event): void {
 onMounted(() => {
   syncBodyFlags()
   window.addEventListener('keydown', onKeydown)
+  window.addEventListener('keydown', onUserPresenceActivity, { passive: true })
+  window.addEventListener('pointerdown', onUserPresenceActivity, { passive: true })
+  window.addEventListener('wheel', onUserPresenceActivity, { passive: true })
   window.addEventListener('pointerdown', unlockAudio, { once: true })
+  window.addEventListener('blur', onWindowBlur)
+  window.addEventListener('focus', onWindowFocus)
+  window.addEventListener('pagehide', reportBackgroundOnUnload)
+  window.addEventListener('beforeunload', reportBackgroundOnUnload)
+  window.addEventListener('pageshow', onPageShow)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  resetIdleAwayTimer()
   addLog('arcade.boot -> 工作台已就绪（共 19 款游戏）', 'ok')
   void bootLan()
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('keydown', onUserPresenceActivity)
+  window.removeEventListener('pointerdown', onUserPresenceActivity)
+  window.removeEventListener('wheel', onUserPresenceActivity)
   window.removeEventListener('pointerdown', unlockAudio)
+  window.removeEventListener('blur', onWindowBlur)
+  window.removeEventListener('focus', onWindowFocus)
+  window.removeEventListener('pagehide', reportBackgroundOnUnload)
+  window.removeEventListener('beforeunload', reportBackgroundOnUnload)
+  window.removeEventListener('pageshow', onPageShow)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  clearBlurAwayTimer()
+  clearIdleAwayTimer()
   clearAiReplyTimer()
   stopCooldownTicker()
   clearDanmaku()
@@ -2333,27 +2612,21 @@ onBeforeUnmount(() => {
                 </div>
 
                 <template v-else>
-                  <!-- 顶部状态条：空闲/勿扰、音效/静音、后台常驻 -->
+                  <!-- 顶部状态条：扩展状态选择器、音效/静音、后台常驻 -->
                   <div class="online-card">
                     <div class="online-strip">
-                      <div class="status-seg" role="group" aria-label="我的在线状态">
-                        <button
-                          type="button"
-                          class="seg-btn"
-                          :class="{ active: userStatus === 'idle' }"
-                          @click="setUserStatus('idle')"
-                        >
-                          <i class="peer-dot peer-dot-idle"></i>空闲
-                        </button>
-                        <button
-                          type="button"
-                          class="seg-btn"
-                          :class="{ active: userStatus === 'dnd' }"
-                          @click="setUserStatus('dnd')"
-                        >
-                          <i class="peer-dot peer-dot-dnd"></i>勿扰
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        class="status-trigger-btn"
+                        :class="{ open: statusPickerOpen }"
+                        :title="statusNote ? `${selfDisplayLabel} · ${statusNote}` : `当前状态：${selfDisplayLabel}`"
+                        @click="toggleStatusPicker"
+                      >
+                        <i class="peer-dot" :class="`peer-dot-${selfDisplayTone}`"></i>
+                        <span class="status-trigger-label">{{ selfDisplayLabel }}</span>
+                        <span v-if="statusNote" class="status-trigger-note">· {{ statusNote }}</span>
+                        <span class="status-trigger-caret">{{ statusPickerOpen ? '▴' : '▾' }}</span>
+                      </button>
                       <button
                         type="button"
                         class="mute-btn"
@@ -2363,6 +2636,45 @@ onBeforeUnmount(() => {
                       >
                         {{ muted ? '🔇 静音' : '🔔 音效' }}
                       </button>
+                    </div>
+
+                    <div v-if="statusPickerOpen" class="status-picker-panel" @keydown="onStatusPopoverKeydown">
+                      <div class="status-opt-grid">
+                        <button
+                          v-for="opt in MANUAL_PRESENCE_OPTIONS"
+                          :key="opt.key || 'idle'"
+                          type="button"
+                          class="status-opt-btn"
+                          :class="{ active: manualActivity === opt.key }"
+                          :title="opt.hint"
+                          @click="setManualActivity(opt.key)"
+                        >
+                          <i class="peer-dot" :class="`peer-dot-${opt.tone}`"></i>
+                          <span>{{ opt.label }}</span>
+                        </button>
+                      </div>
+                      <form class="status-note-row" @submit.prevent="saveStatusNote">
+                        <input
+                          ref="statusNoteInputRef"
+                          v-model="statusNoteDraft"
+                          type="text"
+                          class="ide-input status-note-input"
+                          :maxlength="MAX_STATUS_NOTE_CHARS"
+                          placeholder="短签名（≤12字，如 差一人麻将）"
+                        />
+                        <button type="submit" class="ide-btn mini-btn ide-btn-primary">保存</button>
+                        <button
+                          v-if="statusNote"
+                          type="button"
+                          class="ide-btn mini-btn"
+                          @click="clearStatusNote"
+                        >
+                          清空
+                        </button>
+                      </form>
+                      <div class="status-picker-tip">
+                        开会/干饭/勿扰自动屏蔽邀请弹窗；切屏 20s 或静置 5 分钟自动暂离，后台常驻会在关闭主窗时尽力同步。
+                      </div>
                     </div>
 
                     <label class="bg-reside-row">
@@ -2540,31 +2852,39 @@ onBeforeUnmount(() => {
                     </div>
 
                     <div class="lobby-list online-peer-list">
-                      <div v-if="!remotePeers.length" class="lobby-empty">
+                      <div v-if="!remotePeerEntries.length" class="lobby-empty">
                         暂未发现同网段其他玩家，可点击刷新或下方手动 IP 探测。
                       </div>
-                      <div v-for="peer in remotePeers" :key="peer.peerId" class="lobby-item peer-card">
+                      <div
+                        v-for="entry in remotePeerEntries"
+                        :key="entry.peer.peerId"
+                        class="lobby-item peer-card"
+                        :class="{ 'peer-is-lfg': entry.presence.tone === 'lfg' }"
+                      >
                         <div class="lobby-item-info">
                           <div class="lobby-item-top">
-                            <i class="peer-dot" :class="`peer-dot-${peer.status}`"></i>
-                            <span class="peer-nick">{{ peer.nickname }}</span>
-                            <span class="peer-state-tag" :class="`st-${peer.status}`">{{ presenceLabel(peer.status) }}</span>
+                            <i class="peer-dot" :class="`peer-dot-${entry.presence.tone}`"></i>
+                            <span class="peer-nick">{{ entry.peer.nickname }}</span>
+                            <span class="peer-state-tag" :class="`st-${entry.presence.tone}`">{{ entry.presence.label }}</span>
                           </div>
                           <div class="lobby-item-sub">
-                            {{ peer.deviceName }} · {{ peer.ip }}
-                            <template v-if="peer.gameKey"> · {{ peerGameShort(peer.gameKey) }}</template>
-                            <template v-if="peer.manual"> · 手动</template>
+                            {{ entry.peer.deviceName }} · {{ entry.peer.ip }}
+                            <template v-if="entry.presence.gameKey"> · {{ peerGameShort(entry.presence.gameKey) }}</template>
+                            <template v-if="entry.peer.manual"> · 手动</template>
+                          </div>
+                          <div v-if="entry.presence.note" class="peer-note-line" :title="entry.presence.note">
+                            “{{ entry.presence.note }}”
                           </div>
                         </div>
                         <button
                           type="button"
                           class="ide-btn lobby-join-btn"
-                          :class="{ 'ide-btn-primary': !getInviteDisabledReason(peer) }"
-                          :disabled="Boolean(getInviteDisabledReason(peer))"
-                          :title="getInviteDisabledReason(peer) || `邀请 ${peer.nickname} 加入房间`"
-                          @click="handleInvitePeer(peer.peerId)"
+                          :class="{ 'ide-btn-primary': !getInviteDisabledReason(entry.peer, entry.presence) }"
+                          :disabled="Boolean(getInviteDisabledReason(entry.peer, entry.presence))"
+                          :title="getInviteDisabledReason(entry.peer, entry.presence) || `邀请 ${entry.peer.nickname} 加入房间`"
+                          @click="handleInvitePeer(entry.peer.peerId)"
                         >
-                          {{ getInviteDisabledReason(peer) || '邀请' }}
+                          {{ getInviteDisabledReason(entry.peer, entry.presence) || '邀请' }}
                         </button>
                       </div>
                     </div>
@@ -2638,7 +2958,7 @@ onBeforeUnmount(() => {
             <!-- 视图 4：插件说明 -->
             <div class="side-view" :class="{ active: activeSide === 'info' }">
               <div class="guide-doc">
-                <h4>// 云舵摸鱼游戏中心 (v1.2.0)</h4>
+                <h4>// 云舵摸鱼游戏中心 (v1.3.0)</h4>
                 <p>内置 <strong>19 款</strong>经典休闲与棋牌游戏，支持单机 AI、本地双人同屏、<strong>原生局域网联机</strong>以及全游戏通用聊天与快捷挑衅（含 6 人「开发研讨室」闲聊大厅与双端限流防刷）。</p>
                 <h4>// 局域网自动发现与邀请</h4>
                 <p>自动发现同网段在线同事，支持手动输入 <code>IP</code> 或 <code>IP:端口</code> 探测（适应企业 Wi-Fi 隔离）。房主可建房、查看实时邀请回执、开启 AI 补位（斗地主/麻将/泡泡堂等）。</p>
@@ -2890,7 +3210,7 @@ onBeforeUnmount(() => {
                   </div>
                 </div>
 
-                <div v-show="!isRoomLobbyView" ref="stageRef" class="stage-container" id="stage-container"></div>
+                <div v-show="!isRoomLobbyView" ref="stageRef" class="stage-container" id="stage-container" @pointerdown="markSoloActive"></div>
 
                 <ChatOverlay
                   v-if="!isLoungeRoom"
@@ -3075,7 +3395,7 @@ onBeforeUnmount(() => {
             </span>
           </div>
           <div class="status-right">
-            <span>v1.1.0</span>
+            <span>v1.3.0</span>
             <span>UTF-8</span>
             <span>{{ brand.lang }}</span>
             <span class="only-idea">512 / 2048M</span>
