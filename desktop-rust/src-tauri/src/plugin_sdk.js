@@ -35,6 +35,7 @@
       startGame: value => call('lan.startGame', value || {}),
       sendAction: value => call('lan.sendAction', value || {}),
       endGame: value => call('lan.endGame', value || {}),
+      resyncRound: value => call('lan.resyncRound', value || {}),
       setBackgroundEnabled: value => call('lan.setBackgroundEnabled', value || {}),
       dismissFirewallHint: () => call('lan.dismissFirewallHint', {}),
       getInvite: () => call('lan.getInvite', {}),

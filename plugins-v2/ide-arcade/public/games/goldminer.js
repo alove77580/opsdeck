@@ -113,20 +113,33 @@ window.Games.createGoldMiner = function (ctx) {
 
   function launchHook(m, broadcast = true, fromRemote = false) {
     // 暂停时仅放行远程回放指令，且禁止向外广播
-    if ((paused && !fromRemote) || destroyed || !m || state !== "playing" || m.mode !== "swing") return;
+    if ((paused && !fromRemote) || destroyed || !m || state !== "playing") return false;
+    if (m.mode !== "swing") {
+      // 暂停回放期间物理未推进回收，钩子已处于伸出/回收中时视作幂等成功
+      return Boolean(fromRemote && paused);
+    }
     m.mode = "extend";
     if (isOnline && broadcast && m.idx === myIdx) ctx.sendAction({ idx: myIdx, angle: m.angle }, "gm_launch");
+    return true;
   }
 
   function useBomb(m, broadcast = true, fromRemote = false) {
-    if ((paused && !fromRemote) || destroyed || !m || state !== "playing" || m.mode !== "retract" || !m.grab || m.bombs <= 0) return;
+    if ((paused && !fromRemote) || destroyed || !m || state !== "playing" || m.bombs <= 0) return false;
+    // 暂停回放期间物理冻结导致钩子停留在 extend 且未抓取目标，绕过阶段限制以正确扣减炸药并产生爆炸
+    const bypassPhase = fromRemote && paused;
+    if (!bypassPhase && (m.mode !== "retract" || !m.grab)) return false;
     m.bombs--;
     const hx = m.x + Math.sin(m.angle) * m.len, hy = m.y + Math.cos(m.angle) * m.len;
     spawnBoom(hx, hy);
     floatTexts.push({ x: hx, y: hy, text: "BOOM! 🧨", color: "#fb923c", life: 0.9 });
     m.grab = null;
+    if (bypassPhase) {
+      m.mode = "swing";
+      m.len = 38;
+    }
     if (isOnline && broadcast && m.idx === myIdx) ctx.sendAction({ idx: myIdx }, "gm_bomb");
     updateHud();
+    return true;
   }
 
   function spawnBoom(x, y) {
@@ -460,27 +473,39 @@ window.Games.createGoldMiner = function (ctx) {
       }
     },
     onRemoteAction(payload, type) {
-      if (destroyed || !payload) return;
-      if (type === "gm_launch" && Number.isInteger(payload.idx) && miners[payload.idx] && payload.idx !== myIdx) {
+      if (destroyed || !payload) return false;
+      if (type === "gm_launch") {
+        if (!Number.isInteger(payload.idx) || !miners[payload.idx]) return false;
+        if (payload.idx === myIdx) return true;
         if (Number.isFinite(payload.angle)) {
           miners[payload.idx].angle = Math.max(-1.24, Math.min(1.24, payload.angle));
         }
-        launchHook(miners[payload.idx], false, true);
+        const applied = launchHook(miners[payload.idx], false, true);
         if (paused) draw();
-      } else if (type === "gm_bomb" && Number.isInteger(payload.idx) && miners[payload.idx] && payload.idx !== myIdx) {
-        useBomb(miners[payload.idx], false, true);
+        return applied;
+      }
+      if (type === "gm_bomb") {
+        if (!Number.isInteger(payload.idx) || !miners[payload.idx]) return false;
+        if (payload.idx === myIdx) return true;
+        const applied = useBomb(miners[payload.idx], false, true);
         if (paused) draw();
-      } else if (type === "gm_next") {
+        return applied;
+      }
+      if (type === "gm_next") {
         const lv = Number.isInteger(payload.lv) && payload.lv >= 1 ? payload.lv : level + 1;
         const seed = Number.isFinite(payload.seed) ? payload.seed : lv * 7919 + 4399;
         setupLevel(lv, seed);
         if (!paused) startLoop();
         else draw();
-      } else if (type === "gm_reset") {
+        return true;
+      }
+      if (type === "gm_reset") {
         initGame(Number.isFinite(payload.seed) ? payload.seed : 439901);
         if (!paused) startLoop();
         else draw();
+        return true;
       }
+      return false;
     },
     destroy() {
       destroyed = true;

@@ -11,6 +11,7 @@
 // 未启用时不挂载 canvas 且零 RAF 开销；窗口隐藏、性能模式或系统减少动效时自动暂停。
 import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { isPerformanceMode, onPerformanceModeChange } from './performanceMode'
+import { isBackgroundInactive, onBackgroundActivityChange } from './backgroundActivity'
 import type { FxPreset } from './holidayRegistry'
 
 const props = defineProps<{
@@ -45,6 +46,7 @@ let height = 0
 let dpr = 1
 let particles: Particle[] = []
 let stopPerfWatch: (() => void) | undefined
+let stopBackgroundWatch: (() => void) | undefined
 
 function currentPreset(): FxPreset {
   switch (props.preset) {
@@ -68,7 +70,7 @@ function prefersReducedMotion(): boolean {
 }
 
 function shouldRun(): boolean {
-  return props.active && props.preset !== 'off' && !document.hidden && !isPerformanceMode() && !prefersReducedMotion()
+  return props.active && props.preset !== 'off' && !isBackgroundInactive() && !isPerformanceMode() && !prefersReducedMotion()
 }
 
 function hexWithAlpha(hex: string, alpha: number): string {
@@ -270,7 +272,7 @@ function syncLoop(): void {
     return
   }
   void nextTick(() => {
-    if (!canvasRef.value) return
+    if (!shouldRun() || !canvasRef.value) return
     resizeCanvas()
     if (rafId === null) rafId = requestAnimationFrame(drawFrame)
   })
@@ -280,7 +282,7 @@ watch(() => [props.active, props.dark, props.preset], syncLoop)
 
 onMounted(() => {
   window.addEventListener('resize', resizeCanvas)
-  document.addEventListener('visibilitychange', syncLoop)
+  stopBackgroundWatch = onBackgroundActivityChange(syncLoop)
   stopPerfWatch = onPerformanceModeChange(syncLoop)
   syncLoop()
 })
@@ -288,7 +290,7 @@ onMounted(() => {
 onUnmounted(() => {
   stopLoop()
   window.removeEventListener('resize', resizeCanvas)
-  document.removeEventListener('visibilitychange', syncLoop)
+  stopBackgroundWatch?.()
   stopPerfWatch?.()
 })
 </script>

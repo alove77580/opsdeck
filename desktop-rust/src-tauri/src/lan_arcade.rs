@@ -25,7 +25,7 @@ use std::{
 use tauri::Manager;
 use tokio::{
     net::{TcpListener, UdpSocket},
-    sync::{broadcast, mpsc, watch, Mutex},
+    sync::{broadcast, mpsc, oneshot, watch, Mutex},
     task::JoinHandle,
 };
 use tokio_tungstenite::tungstenite::Message as WsClientMessage;
@@ -294,8 +294,9 @@ struct LoggedGameAction {
 
 struct RoomState {
     snapshot: RoomSnapshot,
-    // 房主维护每位在线成员的 WS 下行通道与连接代际，用于 25s 断线宽限精准判定。
+    // 房主维护每位在线成员的 WS 下行通道、即时断线信号与连接代际，用于拥堵强断与 25s 断线宽限精准判定。
     member_senders: HashMap<String, mpsc::Sender<String>>,
+    member_disconnect: HashMap<String, oneshot::Sender<()>>,
     member_conn_gen: HashMap<String, u64>,
     // 房主为每位已获准入座的真人访客颁发独立 WS 凭证并绑定来源 IP，严禁远端冒用房主或其他成员。
     member_auth: HashMap<String, MemberAuth>,
@@ -310,6 +311,7 @@ struct RoomState {
     action_log: VecDeque<LoggedGameAction>,
     action_log_bytes: usize,
     action_log_truncated: bool,
+    force_full_resync: bool,
     // 访客端 WS 客户端上行发送通道与后台任务句柄。
     guest_tx: Option<mpsc::Sender<String>>,
     guest_task: Option<JoinHandle<()>>,
@@ -322,6 +324,7 @@ impl RoomState {
         Self {
             snapshot,
             member_senders: HashMap::new(),
+            member_disconnect: HashMap::new(),
             member_conn_gen: HashMap::new(),
             member_auth: HashMap::new(),
             invite_targets: HashMap::new(),
@@ -333,6 +336,7 @@ impl RoomState {
             action_log: VecDeque::new(),
             action_log_bytes: 0,
             action_log_truncated: false,
+            force_full_resync: false,
             guest_tx: None,
             guest_task: None,
             next_conn_gen: 1,
@@ -344,6 +348,7 @@ impl RoomState {
         Self {
             snapshot,
             member_senders: HashMap::new(),
+            member_disconnect: HashMap::new(),
             member_conn_gen: HashMap::new(),
             member_auth: HashMap::new(),
             invite_targets: HashMap::new(),
@@ -355,6 +360,7 @@ impl RoomState {
             action_log: VecDeque::new(),
             action_log_bytes: 0,
             action_log_truncated: false,
+            force_full_resync: false,
             guest_tx: None,
             guest_task: None,
             next_conn_gen: 1,
@@ -369,6 +375,7 @@ impl RoomState {
         self.action_log.clear();
         self.action_log_bytes = 0;
         self.action_log_truncated = false;
+        self.force_full_resync = false;
         self.snapshot.boss_control = None;
     }
 
@@ -1029,6 +1036,7 @@ impl LanArcade {
             "lan.startGame" => self.cmd_start_game(value).await,
             "lan.sendAction" => self.cmd_send_action(value).await,
             "lan.endGame" => self.cmd_end_game(value).await,
+            "lan.resyncRound" => self.cmd_resync_round(value).await,
             "lan.setBackgroundEnabled" => self.cmd_set_background_enabled(value).await,
             "lan.dismissFirewallHint" => self.cmd_dismiss_firewall_hint().await,
             _ => Err(format!("不支持的局域网方法：{method}")),
@@ -2132,7 +2140,19 @@ impl LanArcade {
                     st.room
                         .as_ref()
                         .filter(|r| r.snapshot.room_id == expected_room_id)
-                        .map(|r| (r.snapshot.my_seat, r.snapshot.round_id, r.last_received_seq))
+                        .map(|r| {
+                            let req_round = if r.force_full_resync {
+                                0
+                            } else {
+                                r.snapshot.round_id
+                            };
+                            let req_seq = if r.force_full_resync {
+                                0
+                            } else {
+                                r.last_received_seq
+                            };
+                            (r.snapshot.my_seat, req_round, req_seq)
+                        })
                 };
                 let Some((my_seat, round_id, last_seq)) = resume_opt else {
                     break;
@@ -2469,6 +2489,7 @@ impl LanArcade {
                             viewer.phase = "playing".to_owned();
                             viewer.round_id = next_round_id;
                             room.round_id = next_round_id;
+                            room.force_full_resync = false;
                             room.active_init_data = Some(init_data.clone());
                             room.active_start_ts = ts.as_u64();
                             room.snapshot = viewer.clone();
@@ -2817,6 +2838,24 @@ impl LanArcade {
                     .get("paused")
                     .and_then(Value::as_bool)
                     .ok_or_else(|| "缺少有效的 paused 布尔值".to_owned())?;
+                // 在同一状态锁内严格校验房间与回合上下文，防止过期全员伪装请求误改状态或推进动作序号（作者：Lethe，2026-12-30）。
+                let req_room_id = payload
+                    .get("roomId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty());
+                match req_room_id {
+                    Some(rid) if rid == room.snapshot.room_id => {}
+                    _ => {
+                        return Err("房间上下文已变更，忽略过期全员伪装请求".to_owned());
+                    }
+                }
+                let req_round_id = payload.get("roundId").and_then(Value::as_u64);
+                match req_round_id {
+                    Some(r) if r == room.round_id => {}
+                    _ => {
+                        return Err("回合上下文已变更，忽略过期全员伪装请求".to_owned());
+                    }
+                }
                 let ts = now_ms();
                 let prev_boss_control = room.snapshot.boss_control.clone();
                 let ctrl = room.next_boss_control(paused, ts);
@@ -2901,34 +2940,22 @@ impl LanArcade {
             }
         };
 
-        // 队列拥堵时释放锁后异步补发最新 room_state（含最新 bossControl），避免静默丢包与旧值覆盖。
+        // 队列拥堵时释放锁后先预留通道容量，再持锁复核并同步补发最新 room_state；超时或通道关闭则摘除通道强制重连同步。
         if let Some((expected_room_id, expected_round_id)) = retry_ctx {
             for (pid, tx, expected_gen) in retry_targets {
                 let inner = self.0.clone();
                 let expected_room_id = expected_room_id.clone();
                 tokio::spawn(async move {
-                    let msg_opt = {
-                        let st = inner.state.lock().await;
-                        st.room.as_ref().and_then(|room| {
-                            if room.snapshot.room_id != expected_room_id
-                                || room.round_id != expected_round_id
-                                || room.snapshot.phase != "playing"
-                            {
-                                return None;
-                            }
-                            if let Some(conn_gen) = expected_gen {
-                                if room.member_conn_gen.get(&pid) != Some(&conn_gen) {
-                                    return None;
-                                }
-                            }
-                            let viewer = viewer_room_snapshot(&room.snapshot, &pid);
-                            Some(json!({ "type": "room_state", "room": viewer }).to_string())
-                        })
-                    };
-                    if let Some(state_msg) = msg_opt {
-                        let _ =
-                            tokio::time::timeout(Duration::from_secs(2), tx.send(state_msg)).await;
-                    }
+                    retry_boss_control_state_or_evict(
+                        inner,
+                        pid,
+                        tx,
+                        expected_room_id,
+                        expected_round_id,
+                        expected_gen,
+                        Duration::from_secs(2),
+                    )
+                    .await;
                 });
             }
         }
@@ -2944,6 +2971,154 @@ impl LanArcade {
                 .map_err(|_| "房间通道拥堵，请稍后再试".to_owned())?;
         }
         Ok(json!({ "ok": true }))
+    }
+
+    /// 主动请求当前局完整恢复（含 initData 与动作历史）。
+    /// 房主本机直接重发 recovered game_start/game_action/room_state；访客强断并按 roundId=0/lastSeq=0 重连触发宿主权威补发。
+    /// 作者：Lethe；创建日期：2026-12-30。
+    async fn cmd_resync_round(&self, value: &Value) -> Result<Value, String> {
+        let req_room_id = value
+            .get("roomId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "缺少有效的 roomId".to_owned())?;
+        let req_round_id = value
+            .get("roundId")
+            .and_then(Value::as_u64)
+            .filter(|r| *r > 0)
+            .ok_or_else(|| "缺少有效的 roundId".to_owned())?;
+
+        enum ResyncPlan {
+            HostEmit {
+                start_val: Value,
+                actions: Vec<Value>,
+                sentinel_room: RoomSnapshot,
+            },
+            HostAbort {
+                room_snap: RoomSnapshot,
+                end_payload: Value,
+                packet: DiscoveryPacket,
+            },
+            GuestReconnect {
+                host_ip: String,
+                host_port: u16,
+                room_id: String,
+                room_token: String,
+                peer_id: String,
+                nickname: String,
+                device_name: String,
+            },
+        }
+
+        let plan = {
+            let mut st = self.0.state.lock().await;
+            let my_id = st.profile.peer_id.clone();
+            let my_nick = st.profile.nickname.clone();
+            let my_device = st.device_name.clone();
+            let room = st
+                .room
+                .as_mut()
+                .ok_or_else(|| "当前不在房间内".to_owned())?;
+            if room.snapshot.room_id != req_room_id || room.round_id != req_round_id {
+                return Err("房间或回合上下文已变更，忽略过期重同步请求".to_owned());
+            }
+            if room.snapshot.phase != "playing" || room.snapshot.game_key == "lounge" {
+                return Err("当前不处于可恢复的对局中".to_owned());
+            }
+            if room.snapshot.my_role == "host" {
+                if !room.action_log_truncated {
+                    let start_val: Value =
+                        serde_json::from_str(&room.build_game_start_for_peer(&my_id, true))
+                            .map_err(|e| format!("序列化恢复开局帧失败：{e}"))?;
+                    let mut actions = Vec::new();
+                    for raw in room.collect_replay_after(0) {
+                        if let Ok(mut parsed) = serde_json::from_str::<Value>(&raw) {
+                            if let Some(obj) = parsed.as_object_mut() {
+                                obj.insert("replayed".to_owned(), json!(true));
+                            }
+                            actions.push(parsed);
+                        }
+                    }
+                    ResyncPlan::HostEmit {
+                        start_val,
+                        actions,
+                        sentinel_room: room.snapshot.clone(),
+                    }
+                } else {
+                    let ts = now_ms();
+                    let (aborted_snap, end_payload) =
+                        room.abort_unrecoverable_round("resync_failed", ts, None);
+                    if st.status == "in_game" {
+                        st.status = "idle".to_owned();
+                    }
+                    ResyncPlan::HostAbort {
+                        room_snap: aborted_snap,
+                        end_payload,
+                        packet: build_self_packet(&st, "announce"),
+                    }
+                }
+            } else {
+                room.force_full_resync = true;
+                room.last_received_seq = 0;
+                room.abort_guest();
+                ResyncPlan::GuestReconnect {
+                    host_ip: room.snapshot.host_ip.clone(),
+                    host_port: room.snapshot.host_port,
+                    room_id: room.snapshot.room_id.clone(),
+                    room_token: room.snapshot.room_token.clone(),
+                    peer_id: my_id,
+                    nickname: my_nick,
+                    device_name: my_device,
+                }
+            }
+        };
+
+        match plan {
+            ResyncPlan::HostEmit {
+                start_val,
+                actions,
+                sentinel_room,
+            } => {
+                self.emit("game_start", start_val);
+                for act in actions {
+                    self.emit("game_action", act);
+                }
+                self.emit("room_state", json!({ "room": sentinel_room }));
+                Ok(json!({ "ok": true, "mode": "host_emit" }))
+            }
+            ResyncPlan::HostAbort {
+                room_snap,
+                end_payload,
+                packet,
+            } => {
+                self.send_udp_packet(&packet).await;
+                self.emit("game_end", end_payload);
+                self.emit("room_state", json!({ "room": room_snap }));
+                self.notify_tray_changed();
+                Ok(json!({ "ok": false, "mode": "aborted", "reason": "resync_failed" }))
+            }
+            ResyncPlan::GuestReconnect {
+                host_ip,
+                host_port,
+                room_id,
+                room_token,
+                peer_id,
+                nickname,
+                device_name,
+            } => {
+                self.start_guest_ws_client(
+                    host_ip,
+                    host_port,
+                    room_id,
+                    room_token,
+                    peer_id,
+                    nickname,
+                    device_name,
+                )
+                .await;
+                Ok(json!({ "ok": true, "mode": "guest_reconnect" }))
+            }
+        }
     }
 
     async fn cmd_end_game(&self, value: &Value) -> Result<Value, String> {
@@ -3522,6 +3697,7 @@ async fn http_lan_room_ws(
     }
 
     let (tx, rx) = mpsc::channel::<String>(WS_OUTBOX_CAPACITY);
+    let (disconnect_tx, disconnect_rx) = oneshot::channel::<()>();
     let validation = {
         let mut st = engine.0.state.lock().await;
         let Some(room) = &mut st.room else {
@@ -3566,6 +3742,8 @@ async fn http_lan_room_ws(
         let gen = room.next_conn_gen;
         room.next_conn_gen += 1;
         room.member_senders.insert(query.peer_id.clone(), tx);
+        room.member_disconnect
+            .insert(query.peer_id.clone(), disconnect_tx);
         room.member_conn_gen.insert(query.peer_id.clone(), gen);
 
         // 在同一临界区内原子生成恢复帧序列（或中止无法恢复的对局），保证严格有序无漏步。
@@ -3651,6 +3829,7 @@ async fn http_lan_room_ws(
                 engine,
                 socket,
                 rx,
+                disconnect_rx,
                 room_id,
                 peer_id,
                 member_seat,
@@ -3661,11 +3840,170 @@ async fn http_lan_room_ws(
         .into_response()
 }
 
+/// 拥堵补发辅助：先等待下行通道空出容量（`reserve`），再在同一状态锁内复核房间、回合与连接代际，
+/// 序列化最新 `room_state` 并同步调用 `permit.send` 入队；若等待超时或通道已关闭，
+/// 则摘除发送通道、触发旧 WS 立即断开并推进连接代际，促使访客重连后走权威状态同步（作者：Lethe，2026-12-30）。
+async fn retry_boss_control_state_or_evict(
+    inner: Arc<Inner>,
+    pid: String,
+    tx: mpsc::Sender<String>,
+    expected_room_id: String,
+    expected_round_id: u64,
+    expected_gen: Option<u64>,
+    wait_timeout: Duration,
+) -> bool {
+    match tokio::time::timeout(wait_timeout, tx.reserve()).await {
+        Ok(Ok(permit)) => {
+            let st = inner.state.lock().await;
+            let msg_opt = st.room.as_ref().and_then(|room| {
+                if room.snapshot.room_id != expected_room_id
+                    || room.round_id != expected_round_id
+                    || room.snapshot.phase != "playing"
+                    || !room.member_senders.contains_key(&pid)
+                {
+                    return None;
+                }
+                if let Some(conn_gen) = expected_gen {
+                    if room.member_conn_gen.get(&pid) != Some(&conn_gen) {
+                        return None;
+                    }
+                }
+                let viewer = viewer_room_snapshot(&room.snapshot, &pid);
+                Some(json!({ "type": "room_state", "room": viewer }).to_string())
+            });
+            return if let Some(state_msg) = msg_opt {
+                // 持锁期间同步调用非阻塞 permit.send，避免校验与入队之间出现竞态窗口。
+                permit.send(state_msg);
+                true
+            } else {
+                drop(permit);
+                false
+            };
+        }
+        Err(_) | Ok(Err(_)) => {}
+    }
+
+    // 立即释放本任务持有的 Sender 克隆，保证摘除 member_senders 后接收端能立刻观察到关闭。
+    drop(tx);
+    let grace_info = {
+        let mut st = inner.state.lock().await;
+        if let Some(room) = &mut st.room {
+            let gen_matches = match expected_gen {
+                Some(conn_gen) => room.member_conn_gen.get(&pid).copied() == Some(conn_gen),
+                None => true,
+            };
+            if room.snapshot.room_id == expected_room_id
+                && room.round_id == expected_round_id
+                && gen_matches
+            {
+                let had_sender = room.member_senders.remove(&pid).is_some();
+                room.member_disconnect.remove(&pid);
+                if had_sender {
+                    // 推进连接代际，使旧 WS 协程退出时跳过重复的 grace 通知与定时器。
+                    let next_gen = room.next_conn_gen;
+                    room.next_conn_gen = room.next_conn_gen.saturating_add(1);
+                    room.member_conn_gen.insert(pid.clone(), next_gen);
+                    if let Some(m) = room
+                        .snapshot
+                        .members
+                        .iter_mut()
+                        .find(|m| m.peer_id == pid)
+                    {
+                        m.connected = false;
+                        let seat = m.seat;
+                        let snap = room.snapshot.clone();
+                        let left_msg = json!({
+                            "type": "peer_left",
+                            "roomId": expected_room_id,
+                            "peerId": pid,
+                            "seat": seat,
+                            "grace": true,
+                        });
+                        room.broadcast_raw(&left_msg.to_string(), Some(&pid));
+                        room.broadcast_room_state(Some(&pid));
+                        Some((left_msg, snap, seat, next_gen))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    if let Some((left_msg, snap, seat, next_gen)) = grace_info {
+        let engine = LanArcade(inner);
+        engine.emit("peer_left", left_msg);
+        engine.emit("room_state", json!({ "room": snap }));
+        spawn_disconnect_grace_timer(engine, expected_room_id, pid, seat, next_gen);
+    }
+    false
+}
+
+/// 启动成员断线宽限回收定时器：宽限期届满且代际未更新、仍离线时回收座位（作者：Lethe，2026-12-30）。
+fn spawn_disconnect_grace_timer(
+    engine: LanArcade,
+    room_id: String,
+    peer_id: String,
+    seat: u8,
+    conn_gen: u64,
+) {
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(DISCONNECT_GRACE_SECS)).await;
+        let evicted = {
+            let mut st = engine.0.state.lock().await;
+            if let Some(room) = &mut st.room {
+                if room.snapshot.room_id == room_id
+                    && room.member_conn_gen.get(&peer_id).copied() == Some(conn_gen)
+                {
+                    let still_offline = room
+                        .snapshot
+                        .members
+                        .iter()
+                        .any(|m| m.peer_id == peer_id && !m.connected);
+                    if still_offline {
+                        room.snapshot.members.retain(|m| m.peer_id != peer_id);
+                        room.member_conn_gen.remove(&peer_id);
+                        room.member_auth.remove(&peer_id);
+                        room.member_disconnect.remove(&peer_id);
+                        let snap = room.snapshot.clone();
+                        let left_msg = json!({
+                            "type": "peer_left",
+                            "roomId": room_id,
+                            "peerId": peer_id,
+                            "seat": seat,
+                            "grace": false,
+                        });
+                        room.broadcast_raw(&left_msg.to_string(), None);
+                        room.broadcast_room_state(None);
+                        Some((left_msg, snap))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        if let Some((left_msg, snap)) = evicted {
+            engine.emit("peer_left", left_msg);
+            engine.emit("room_state", json!({ "room": snap }));
+        }
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_host_ws_socket(
     engine: LanArcade,
     socket: WebSocket,
     mut rx: mpsc::Receiver<String>,
+    mut disconnect_rx: oneshot::Receiver<()>,
     room_id: String,
     peer_id: String,
     seat: u8,
@@ -3675,19 +4013,33 @@ async fn handle_host_ws_socket(
     let (mut writer, mut reader) = socket.split();
     let mut initial_failed = false;
     for text in initial_messages {
-        if writer.send(Message::Text(text.into())).await.is_err() {
-            initial_failed = true;
-            break;
+        tokio::select! {
+            _ = &mut disconnect_rx => {
+                initial_failed = true;
+                break;
+            }
+            res = writer.send(Message::Text(text.into())) => {
+                if res.is_err() {
+                    initial_failed = true;
+                    break;
+                }
+            }
         }
     }
     if !initial_failed {
         loop {
             tokio::select! {
+                _ = &mut disconnect_rx => break,
                 outgoing = rx.recv() => {
                     match outgoing {
                         Some(text) => {
-                            if writer.send(Message::Text(text.into())).await.is_err() {
-                                break;
+                            tokio::select! {
+                                _ = &mut disconnect_rx => break,
+                                res = writer.send(Message::Text(text.into())) => {
+                                    if res.is_err() {
+                                        break;
+                                    }
+                                }
                             }
                         }
                         None => break,
@@ -3706,7 +4058,14 @@ async fn handle_host_ws_socket(
                             handle_host_incoming_ws_msg(&engine, &room_id, &peer_id, seat, msg).await;
                         }
                         Some(Ok(Message::Ping(bytes))) => {
-                            let _ = writer.send(Message::Pong(bytes)).await;
+                            tokio::select! {
+                                _ = &mut disconnect_rx => break,
+                                res = writer.send(Message::Pong(bytes)) => {
+                                    if res.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
                         }
                         Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                         _ => {}
@@ -3724,6 +4083,7 @@ async fn handle_host_ws_socket(
                 && room.member_conn_gen.get(&peer_id).copied() == Some(conn_gen)
             {
                 room.member_senders.remove(&peer_id);
+                room.member_disconnect.remove(&peer_id);
                 if let Some(m) = room
                     .snapshot
                     .members
@@ -3754,49 +4114,7 @@ async fn handle_host_ws_socket(
     if let Some((left_msg, snap)) = grace_info {
         engine.emit("peer_left", left_msg);
         engine.emit("room_state", json!({ "room": snap }));
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(DISCONNECT_GRACE_SECS)).await;
-            let evicted = {
-                let mut st = engine.0.state.lock().await;
-                if let Some(room) = &mut st.room {
-                    if room.snapshot.room_id == room_id
-                        && room.member_conn_gen.get(&peer_id).copied() == Some(conn_gen)
-                    {
-                        let still_offline = room
-                            .snapshot
-                            .members
-                            .iter()
-                            .any(|m| m.peer_id == peer_id && !m.connected);
-                        if still_offline {
-                            room.snapshot.members.retain(|m| m.peer_id != peer_id);
-                            room.member_conn_gen.remove(&peer_id);
-                            room.member_auth.remove(&peer_id);
-                            let snap = room.snapshot.clone();
-                            let left_msg = json!({
-                                "type": "peer_left",
-                                "roomId": room_id,
-                                "peerId": peer_id,
-                                "seat": seat,
-                                "grace": false,
-                            });
-                            room.broadcast_raw(&left_msg.to_string(), None);
-                            room.broadcast_room_state(None);
-                            Some((left_msg, snap))
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            };
-            if let Some((left_msg, snap)) = evicted {
-                engine.emit("peer_left", left_msg);
-                engine.emit("room_state", json!({ "room": snap }));
-            }
-        });
+        spawn_disconnect_grace_timer(engine, room_id, peer_id, seat, conn_gen);
     }
 }
 
@@ -5475,6 +5793,7 @@ mod tests {
             .await
             .unwrap();
         assert!(created["room"].get("bossControl").is_none());
+        let room_id = created["room"]["roomId"].as_str().unwrap().to_owned();
 
         // 兼容旧版不包含 bossControl 字段的 RoomSnapshot JSON。
         let parsed_legacy: RoomSnapshot = serde_json::from_value(created["room"].clone()).unwrap();
@@ -5507,13 +5826,18 @@ mod tests {
             .unwrap_err();
         assert_eq!(bad_payload, "缺少有效的 paused 布尔值");
 
-        // 连续两次控制应生成严格递增 controlSeq，且不采信前端伪造序号。
+        // 连续两次控制应生成严格递增 controlSeq，且不采信前端伪造 controlSeq（roomId/roundId 须严格匹配当前上下文）。
         let r1 = host
             .handle_host_call(
                 "lan.sendAction",
                 &json!({
                     "actionType": "boss_stealth",
-                    "payload": { "paused": true, "controlSeq": 999, "roundId": 999 }
+                    "payload": {
+                        "paused": true,
+                        "roomId": room_id,
+                        "roundId": 1,
+                        "controlSeq": 999
+                    }
                 }),
                 false,
             )
@@ -5527,7 +5851,10 @@ mod tests {
         let r2 = host
             .handle_host_call(
                 "lan.sendAction",
-                &json!({ "actionType": "boss_stealth", "payload": { "paused": false } }),
+                &json!({
+                    "actionType": "boss_stealth",
+                    "payload": { "paused": false, "roomId": room_id, "roundId": 1 }
+                }),
                 false,
             )
             .await
@@ -5563,7 +5890,10 @@ mod tests {
         let r3 = host
             .handle_host_call(
                 "lan.sendAction",
-                &json!({ "actionType": "boss_stealth", "payload": { "paused": true } }),
+                &json!({
+                    "actionType": "boss_stealth",
+                    "payload": { "paused": true, "roomId": room_id, "roundId": 2 }
+                }),
                 false,
             )
             .await
@@ -5666,11 +5996,48 @@ mod tests {
             assert_ne!(ev["data"]["actionType"], "boss_stealth");
         }
 
+        // 房主缺失/过期 roomId 或 roundId 的 boss_stealth 均应被拒绝，且不得修改 boss_control 或 next_action_seq。
+        for (payload, expected_err) in [
+            (
+                json!({ "paused": true, "roundId": 1 }),
+                "房间上下文已变更，忽略过期全员伪装请求",
+            ),
+            (
+                json!({ "paused": true, "roomId": "stale-room", "roundId": 1 }),
+                "房间上下文已变更，忽略过期全员伪装请求",
+            ),
+            (
+                json!({ "paused": true, "roomId": room_id }),
+                "回合上下文已变更，忽略过期全员伪装请求",
+            ),
+            (
+                json!({ "paused": true, "roomId": room_id, "roundId": 999 }),
+                "回合上下文已变更，忽略过期全员伪装请求",
+            ),
+        ] {
+            let err = host
+                .handle_host_call(
+                    "lan.sendAction",
+                    &json!({ "actionType": "boss_stealth", "payload": payload }),
+                    false,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(err, expected_err);
+            let st = host.0.state.lock().await;
+            let room = st.room.as_ref().unwrap();
+            assert!(room.snapshot.boss_control.is_none());
+            assert_eq!(room.next_action_seq, 1);
+        }
+
         // 房主发出 boss_stealth；因访客队列已满，释放占位帧后应收到异步补发的 room_state。
         let res = host
             .handle_host_call(
                 "lan.sendAction",
-                &json!({ "actionType": "boss_stealth", "payload": { "paused": true } }),
+                &json!({
+                    "actionType": "boss_stealth",
+                    "payload": { "paused": true, "roomId": room_id, "roundId": 1 }
+                }),
                 false,
             )
             .await
@@ -5779,6 +6146,310 @@ mod tests {
             )
             .await;
         assert!(guest.snapshot().await["room"].get("bossControl").is_none());
+
+        let _ = fs::remove_dir_all(dir_h);
+        let _ = fs::remove_dir_all(dir_g);
+    }
+
+    #[tokio::test]
+    async fn test_boss_stealth_retry_reserve_latest_cancel_and_timeout_evict() {
+        let dir = temp_dir("boss-retry-evict");
+        let host = LanArcade::new_for_test(dir.clone(), "房主");
+        let mut host_events = host.subscribe();
+        let guest_id = "guest-retry-peer".to_owned();
+
+        let created = host
+            .handle_host_call(
+                "lan.createRoom",
+                &json!({ "gameKey": "gomoku", "gameTitle": "五子棋", "maxPlayers": 2 }),
+                false,
+            )
+            .await
+            .unwrap();
+        let room_id = created["room"]["roomId"].as_str().unwrap().to_owned();
+
+        // a) 拥堵期间状态更新：reserve() 等待释放后应补发最新 room_state，而不是旧快照。
+        let (tx_a, mut rx_a) = mpsc::channel::<String>(1);
+        tx_a.try_send(json!({ "type": "pong" }).to_string()).unwrap();
+        {
+            let mut st = host.0.state.lock().await;
+            let room = st.room.as_mut().unwrap();
+            room.snapshot.members.push(RoomMember {
+                peer_id: guest_id.clone(),
+                nickname: "访客".to_owned(),
+                device_name: "PC-G".to_owned(),
+                seat: 1,
+                role: "guest".to_owned(),
+                connected: true,
+                is_ai: None,
+                ready: Some(true),
+            });
+            room.member_senders.insert(guest_id.clone(), tx_a.clone());
+            room.member_conn_gen.insert(guest_id.clone(), 1);
+            room.next_conn_gen = 2;
+            room.round_id = 1;
+            room.snapshot.round_id = 1;
+            room.snapshot.phase = "playing".to_owned();
+            room.next_boss_control(true, 100);
+        }
+        let task_a = tokio::spawn(retry_boss_control_state_or_evict(
+            host.0.clone(),
+            guest_id.clone(),
+            tx_a,
+            room_id.clone(),
+            1,
+            Some(1),
+            Duration::from_secs(2),
+        ));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        {
+            let mut st = host.0.state.lock().await;
+            st.room.as_mut().unwrap().next_boss_control(false, 200);
+        }
+        let placeholder = rx_a.recv().await.unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&placeholder).unwrap()["type"],
+            "pong"
+        );
+        assert!(task_a.await.unwrap());
+        let latest_raw = tokio::time::timeout(Duration::from_secs(1), rx_a.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let latest: Value = serde_json::from_str(&latest_raw).unwrap();
+        assert_eq!(latest["type"], "room_state");
+        assert_eq!(latest["room"]["bossControl"]["controlSeq"], 2);
+        assert_eq!(latest["room"]["bossControl"]["paused"], false);
+
+        // b) reserve() 等待期间回合结束：持锁复核失败后应丢弃 permit 且不发送旧帧。
+        let (tx_b, mut rx_b) = mpsc::channel::<String>(1);
+        tx_b.try_send(json!({ "type": "pong" }).to_string()).unwrap();
+        {
+            let mut st = host.0.state.lock().await;
+            let room = st.room.as_mut().unwrap();
+            room.member_senders.insert(guest_id.clone(), tx_b.clone());
+            room.member_conn_gen.insert(guest_id.clone(), 2);
+            room.next_conn_gen = 3;
+        }
+        let task_b = tokio::spawn(retry_boss_control_state_or_evict(
+            host.0.clone(),
+            guest_id.clone(),
+            tx_b,
+            room_id.clone(),
+            1,
+            Some(2),
+            Duration::from_secs(2),
+        ));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        {
+            let mut st = host.0.state.lock().await;
+            let room = st.room.as_mut().unwrap();
+            room.snapshot.phase = "lobby".to_owned();
+            room.reset_round_buffer();
+        }
+        let _ = rx_b.recv().await.unwrap();
+        assert!(!task_b.await.unwrap());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(120), rx_b.recv())
+                .await
+                .is_err()
+        );
+
+        // c) 队列持续拥堵超时：应摘除发送通道、关闭断线信号、推进代际并标记离线发送 grace 事件。
+        let (tx_c, mut rx_c) = mpsc::channel::<String>(1);
+        let (disconnect_tx, mut disconnect_rx) = oneshot::channel::<()>();
+        tx_c.try_send(json!({ "type": "pong" }).to_string()).unwrap();
+        {
+            let mut st = host.0.state.lock().await;
+            let room = st.room.as_mut().unwrap();
+            room.snapshot.phase = "playing".to_owned();
+            room.round_id = 2;
+            room.snapshot.round_id = 2;
+            room.member_senders.insert(guest_id.clone(), tx_c.clone());
+            room.member_disconnect.insert(guest_id.clone(), disconnect_tx);
+            room.member_conn_gen.insert(guest_id.clone(), 3);
+            room.next_conn_gen = 4;
+        }
+        while host_events.try_recv().is_ok() {}
+        let ok = retry_boss_control_state_or_evict(
+            host.0.clone(),
+            guest_id.clone(),
+            tx_c,
+            room_id.clone(),
+            2,
+            Some(3),
+            Duration::from_millis(80),
+        )
+        .await;
+        assert!(!ok);
+        {
+            let st = host.0.state.lock().await;
+            let room = st.room.as_ref().unwrap();
+            assert!(!room.member_senders.contains_key(&guest_id));
+            assert!(!room.member_disconnect.contains_key(&guest_id));
+            assert_eq!(room.member_conn_gen.get(&guest_id).copied(), Some(4));
+            assert!(room
+                .snapshot
+                .members
+                .iter()
+                .any(|m| m.peer_id == guest_id && !m.connected));
+        }
+        assert!(matches!(
+            disconnect_rx.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+        assert_eq!(
+            serde_json::from_str::<Value>(&rx_c.recv().await.unwrap()).unwrap()["type"],
+            "pong"
+        );
+        assert!(rx_c.recv().await.is_none());
+
+        let mut saw_peer_left_grace = false;
+        let mut saw_offline_room_state = false;
+        while let Ok(ev) = host_events.try_recv() {
+            if ev["event"] == "peer_left"
+                && ev["data"]["peerId"] == guest_id
+                && ev["data"]["grace"] == true
+            {
+                saw_peer_left_grace = true;
+            }
+            if ev["event"] == "room_state" {
+                if let Some(members) = ev["data"]["room"]["members"].as_array() {
+                    if members
+                        .iter()
+                        .any(|m| m["peerId"] == guest_id && m["connected"] == false)
+                    {
+                        saw_offline_room_state = true;
+                    }
+                }
+            }
+        }
+        assert!(saw_peer_left_grace);
+        assert!(saw_offline_room_state);
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn test_resync_round_host_emit_truncated_abort_and_context_reject() {
+        let dir_h = temp_dir("resync-cmd-h");
+        let dir_g = temp_dir("resync-cmd-g");
+        let host = LanArcade::new_for_test(dir_h.clone(), "房主");
+        let guest = LanArcade::new_for_test(dir_g.clone(), "访客");
+        let mut host_events = host.subscribe();
+
+        let created = host
+            .handle_host_call(
+                "lan.createRoom",
+                &json!({ "gameKey": "tankbattle", "gameTitle": "坦克大战", "maxPlayers": 2 }),
+                false,
+            )
+            .await
+            .unwrap();
+        let room_id = created["room"]["roomId"].as_str().unwrap().to_owned();
+        host.handle_host_call("lan.fillWithAi", &json!({ "fill": true }), false)
+            .await
+            .unwrap();
+        host.handle_host_call("lan.startGame", &json!({ "initData": { "seed": 77 } }), false)
+            .await
+            .unwrap();
+        host.handle_host_call(
+            "lan.sendAction",
+            &json!({ "actionType": "tk_fire", "payload": { "idx": 0, "x": 10, "y": 20, "dir": 0 } }),
+            false,
+        )
+        .await
+        .unwrap();
+        while host_events.try_recv().is_ok() {}
+
+        // 过期 roomId / roundId 必须拒绝。
+        assert!(host
+            .handle_host_call(
+                "lan.resyncRound",
+                &json!({ "roomId": "stale-room", "roundId": 1 }),
+                false,
+            )
+            .await
+            .is_err());
+        assert!(host
+            .handle_host_call(
+                "lan.resyncRound",
+                &json!({ "roomId": room_id, "roundId": 2 }),
+                false,
+            )
+            .await
+            .is_err());
+
+        // 房主主动重同步应有序发射 recovered game_start -> replayed game_action -> room_state 尾哨兵。
+        let res = host
+            .handle_host_call(
+                "lan.resyncRound",
+                &json!({ "roomId": room_id, "roundId": 1 }),
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["mode"], "host_emit");
+        let ev1 = host_events.try_recv().unwrap();
+        let ev2 = host_events.try_recv().unwrap();
+        let ev3 = host_events.try_recv().unwrap();
+        assert_eq!(ev1["event"], "game_start");
+        assert_eq!(ev1["data"]["recovered"], true);
+        assert_eq!(ev1["data"]["initData"]["seed"], 77);
+        assert_eq!(ev2["event"], "game_action");
+        assert_eq!(ev2["data"]["replayed"], true);
+        assert_eq!(ev2["data"]["actionType"], "tk_fire");
+        assert_eq!(ev3["event"], "room_state");
+
+        // 缓冲截断时，房主重同步必须中止本局并回到大厅。
+        {
+            let mut st = host.0.state.lock().await;
+            st.room.as_mut().unwrap().action_log_truncated = true;
+        }
+        let aborted = host
+            .handle_host_call(
+                "lan.resyncRound",
+                &json!({ "roomId": room_id, "roundId": 1 }),
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(aborted["ok"], false);
+        assert_eq!(aborted["reason"], "resync_failed");
+        assert_eq!(host.snapshot().await["room"]["phase"], "lobby");
+
+        // 访客端调用 resyncRound 会标记 force_full_resync 并清零 last_received_seq 以触发 roundId=0/lastSeq=0 全量补发。
+        let mut guest_room: RoomSnapshot =
+            serde_json::from_value(host.snapshot().await["room"].clone()).unwrap();
+        guest_room.my_role = "guest".to_owned();
+        guest_room.my_seat = 1;
+        guest_room.phase = "playing".to_owned();
+        guest_room.round_id = 3;
+        {
+            let mut st = guest.0.state.lock().await;
+            let mut rs = RoomState::new_guest(guest_room);
+            rs.round_id = 3;
+            rs.last_received_seq = 12;
+            st.room = Some(rs);
+        }
+        let g_res = guest
+            .handle_host_call(
+                "lan.resyncRound",
+                &json!({ "roomId": room_id, "roundId": 3 }),
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(g_res["ok"], true);
+        assert_eq!(g_res["mode"], "guest_reconnect");
+        {
+            let st = guest.0.state.lock().await;
+            let rs = st.room.as_ref().unwrap();
+            assert!(rs.force_full_resync);
+            assert_eq!(rs.last_received_seq, 0);
+            rs.abort_guest();
+        }
 
         let _ = fs::remove_dir_all(dir_h);
         let _ = fs::remove_dir_all(dir_g);

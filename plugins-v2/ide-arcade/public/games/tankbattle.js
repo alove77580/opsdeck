@@ -101,9 +101,14 @@ window.Games.createTankBattle = function (ctx) {
     return false;
   }
 
-  function fireTank(t, isPlayer, broadcast = true) {
-    if (!t.alive || t.fireCd > 0) return;
-    t.fireCd = isPlayer ? Math.max(0.24, 0.44 - t.tier * 0.06) : 0.95;
+  function fireTank(t, isPlayer, broadcast = true, fromRemote = false) {
+    if (!t || !t.alive) return false;
+    // 暂停回放期间物理计时冻结，绕过冷却限制且不写入 fireCd 以免阻塞后续历史开炮
+    const bypassCd = fromRemote && paused;
+    if (!bypassCd && t.fireCd > 0) return false;
+    if (!bypassCd) {
+      t.fireCd = isPlayer ? Math.max(0.24, 0.44 - t.tier * 0.06) : 0.95;
+    }
     const dirs = [[0, -1], [1, 0], [0, 1], [-1, 0]];
     const [dx, dy] = dirs[t.dir];
     const spd = isPlayer ? (330 + t.tier * 45) : 260;
@@ -115,6 +120,7 @@ window.Games.createTankBattle = function (ctx) {
     if (isOnline && isPlayer && broadcast && t.idx === myIdx) {
       ctx.sendAction({ idx: myIdx, x: Math.round(t.x), y: Math.round(t.y), dir: t.dir }, "tk_fire");
     }
+    return true;
   }
 
   function spawnEnemy() {
@@ -494,7 +500,7 @@ window.Games.createTankBattle = function (ctx) {
       }
     },
     onRemoteAction(payload, type) {
-      if (destroyed || !payload) return;
+      if (destroyed || !payload) return false;
       if (type === "tk_reset") {
         // 暂停回放期间仍重置战场，但保持循环与同步停止直到恢复
         initStage(1, false);
@@ -506,9 +512,11 @@ window.Games.createTankBattle = function (ctx) {
         } else {
           draw();
         }
-        return;
+        return true;
       }
-      if (!Number.isInteger(payload.idx) || !players[payload.idx] || payload.idx === myIdx) return;
+      if (type !== "pvp_state" && type !== "tk_fire") return false;
+      if (!Number.isInteger(payload.idx) || !players[payload.idx]) return false;
+      if (payload.idx === myIdx) return true;
       const target = players[payload.idx];
       if (type === "pvp_state") {
         if (Number.isFinite(payload.x)) target.x = Math.max(0, Math.min(W - target.w, payload.x));
@@ -517,13 +525,14 @@ window.Games.createTankBattle = function (ctx) {
         if (typeof payload.alive === "boolean") target.alive = payload.alive;
         updateHud();
         if (paused) draw();
-      } else if (type === "tk_fire") {
-        if (Number.isFinite(payload.x)) target.x = Math.max(0, Math.min(W - target.w, payload.x));
-        if (Number.isFinite(payload.y)) target.y = Math.max(0, Math.min(H - target.h, payload.y));
-        if (Number.isInteger(payload.dir) && payload.dir >= 0 && payload.dir <= 3) target.dir = payload.dir;
-        fireTank(target, true, false);
-        if (paused) draw();
+        return true;
       }
+      if (Number.isFinite(payload.x)) target.x = Math.max(0, Math.min(W - target.w, payload.x));
+      if (Number.isFinite(payload.y)) target.y = Math.max(0, Math.min(H - target.h, payload.y));
+      if (Number.isInteger(payload.dir) && payload.dir >= 0 && payload.dir <= 3) target.dir = payload.dir;
+      const fired = fireTank(target, true, false, true);
+      if (paused) draw();
+      return fired;
     },
     destroy() {
       destroyed = true;

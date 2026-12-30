@@ -8,6 +8,7 @@
 // - 窗口隐藏、性能模式或系统减少动效时自动暂停，保持零后台开销。
 import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { isPerformanceMode, onPerformanceModeChange } from './performanceMode'
+import { isBackgroundInactive, onBackgroundActivityChange } from './backgroundActivity'
 
 const props = defineProps<{
   active: boolean
@@ -56,6 +57,7 @@ let dpr = 1
 let flakes: Flake[] = []
 let atlas: SpriteAtlas | null = null
 let stopPerfWatch: (() => void) | undefined
+let stopBackgroundWatch: (() => void) | undefined
 
 function prefersReducedMotion(): boolean {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -64,7 +66,7 @@ function prefersReducedMotion(): boolean {
 }
 
 function shouldRun(): boolean {
-  return props.active && !document.hidden && !isPerformanceMode() && !prefersReducedMotion()
+  return props.active && !isBackgroundInactive() && !isPerformanceMode() && !prefersReducedMotion()
 }
 
 function makeCanvas(size: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
@@ -532,7 +534,7 @@ watch(() => props.dark, () => {
 
 onMounted(() => {
   window.addEventListener('resize', resize, { passive: true })
-  document.addEventListener('visibilitychange', syncLoop)
+  stopBackgroundWatch = onBackgroundActivityChange(syncLoop)
   stopPerfWatch = onPerformanceModeChange(syncLoop)
   syncLoop()
 })
@@ -540,7 +542,7 @@ onMounted(() => {
 onUnmounted(() => {
   stop()
   window.removeEventListener('resize', resize)
-  document.removeEventListener('visibilitychange', syncLoop)
+  stopBackgroundWatch?.()
   stopPerfWatch?.()
 })
 </script>

@@ -21,6 +21,7 @@ declare interface OpsdeckPluginLanApi {
   startGame(value: { initData?: unknown }): Promise<unknown>;
   sendAction(value: { actionType: string; payload: unknown }): Promise<{ ok: boolean }>;
   endGame(value?: { reason?: string }): Promise<unknown>;
+  resyncRound?(value: { roomId: string; roundId: number }): Promise<unknown>;
   setBackgroundEnabled(value: { enabled: boolean }): Promise<{ ok: true; enabled: boolean }>;
   dismissFirewallHint(): Promise<{ ok: true }>;
   getInvite(): Promise<unknown>;

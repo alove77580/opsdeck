@@ -2,7 +2,8 @@
 // 作者：Lethe；创建日期：2026-12-24（2026-12-26 扩展为多节日阻尼轻摆挂饰）。
 // 仅在启用/窗口重新显示/切换节日时触发一次阻尼轻摆，平时零空闲重绘。
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { isPerformanceMode } from './performanceMode'
+import { isPerformanceMode, onPerformanceModeChange } from './performanceMode'
+import { isBackgroundInactive, onBackgroundActivityChange } from './backgroundActivity'
 import { getHolidayById } from './holidayRegistry'
 
 const props = defineProps<{
@@ -17,6 +18,9 @@ const ornamentSrc = computed(() => {
 
 const swaying = ref(false)
 let resetTimer: ReturnType<typeof setTimeout> | undefined
+let swayFrame: number | undefined
+let stopBackgroundWatch: (() => void) | undefined
+let stopPerfWatch: (() => void) | undefined
 
 function prefersReducedMotion(): boolean {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -24,11 +28,23 @@ function prefersReducedMotion(): boolean {
     : false
 }
 
-function triggerSway() {
-  if (!props.visible || isPerformanceMode() || prefersReducedMotion()) return
+function shouldSway() {
+  return props.visible && !isBackgroundInactive() && !isPerformanceMode() && !prefersReducedMotion()
+}
+
+function stopSway() {
   clearTimeout(resetTimer)
+  if (swayFrame !== undefined) cancelAnimationFrame(swayFrame)
+  swayFrame = undefined
   swaying.value = false
-  requestAnimationFrame(() => {
+}
+
+function triggerSway() {
+  stopSway()
+  if (!shouldSway()) return
+  swayFrame = requestAnimationFrame(() => {
+    swayFrame = undefined
+    if (!shouldSway()) return
     swaying.value = true
     resetTimer = setTimeout(() => {
       swaying.value = false
@@ -36,22 +52,18 @@ function triggerSway() {
   })
 }
 
-function onVisibilityChange() {
-  if (!document.hidden) triggerSway()
-}
-
-watch(() => [props.visible, props.holidayId], ([next]) => {
-  if (next) triggerSway()
-})
+watch(() => [props.visible, props.holidayId], triggerSway)
 
 onMounted(() => {
-  if (props.visible) triggerSway()
-  document.addEventListener('visibilitychange', onVisibilityChange)
+  stopBackgroundWatch = onBackgroundActivityChange(triggerSway)
+  stopPerfWatch = onPerformanceModeChange(triggerSway)
+  triggerSway()
 })
 
 onUnmounted(() => {
-  clearTimeout(resetTimer)
-  document.removeEventListener('visibilitychange', onVisibilityChange)
+  stopSway()
+  stopBackgroundWatch?.()
+  stopPerfWatch?.()
 })
 </script>
 

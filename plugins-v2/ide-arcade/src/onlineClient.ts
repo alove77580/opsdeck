@@ -150,7 +150,7 @@ export interface LanEventMap {
   invite_status: { inviteId: string; peerId: string; status: InviteStatus; reason?: string }
   room_state: { room: RoomSnapshot | null }
   game_start: { room: RoomSnapshot; initData: unknown; roundId?: number; recovered?: boolean; ts?: number }
-  game_action: { fromPeerId: string; fromSeat: number; actionType: string; payload: unknown; roundId?: number; seq?: number; ts?: number }
+  game_action: { fromPeerId: string; fromSeat: number; actionType: string; payload: unknown; roundId?: number; seq?: number; ts?: number; replayed?: boolean }
   game_end: { room?: RoomSnapshot | null; reason?: string; roundId?: number }
   peer_left: { peerId: string; seat: number; grace: boolean }
   room_closed: { reason: string }
@@ -505,6 +505,21 @@ export class OnlineLanClient {
 
   async endGame(reason?: string): Promise<{ room: RoomSnapshot }> {
     return (await this.requireLan().endGame(reason ? { reason } : {})) as { room: RoomSnapshot }
+  }
+
+  async resyncRound(
+    roomId: string,
+    roundId: number
+  ): Promise<{ ok: boolean; mode?: 'host_emit' | 'guest_reconnect' | 'aborted'; reason?: string }> {
+    const lan = this.requireLan()
+    if (typeof lan.resyncRound !== 'function') {
+      return { ok: false, reason: 'unsupported' }
+    }
+    return (await lan.resyncRound({ roomId, roundId })) as {
+      ok: boolean
+      mode?: 'host_emit' | 'guest_reconnect' | 'aborted'
+      reason?: string
+    }
   }
 
   async setBackgroundEnabled(enabled: boolean): Promise<{ ok: true; enabled: boolean }> {

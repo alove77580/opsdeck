@@ -171,7 +171,11 @@ const currentTheme = ref<ThemeKey>(readInitialTheme())
 const currentGameKey = ref<string>('gomoku')
 const currentMode = ref<GameMode>('ai')
 const personalStealth = ref(false)
-const hostBossPaused = ref(false)
+const confirmedHostBossPaused = ref(false)
+const optimisticBossPause = ref<boolean | null>(null)
+const hostBossPaused = computed(() =>
+  optimisticBossPause.value !== null ? optimisticBossPause.value : confirmedHostBossPaused.value
+)
 const guestDismissedHostStealth = ref(false)
 const mountedGameSupportsPause = ref(false)
 const stealthMode = computed(() =>
@@ -283,7 +287,8 @@ let recoveredPendingToastText: string | null = null
 let recoveredFinishTimer: number | null = null
 let hadLanWsConnected = false
 let desiredBossPaused: boolean | null = null
-let bossSubmitInFlight = false
+let bossQueueEpoch = 0
+let activeBossSubmitEpoch: number | null = null
 let bossRetryCount = 0
 let bossRetryTimer: number | null = null
 const BOSS_RETRY_DELAYS_MS = [250, 600, 1200]
@@ -317,6 +322,7 @@ let mountingOnlineMeta: OnlineMeta | null = null
 let lastOnlineInitData: unknown = null
 let mountingOnlineRoundId: number | null = null
 let appliedActionSeq = 0
+let blockedFailedActionSeq: number | null = null
 let pendingReplayActions: Array<{ roundId: number; seq: number; payload: unknown; actionType: string }> = []
 let roundAppliedActions: Array<{ roundId: number; seq: number; payload: unknown; actionType: string }> = []
 let roundAppliedTruncated = false
@@ -327,6 +333,7 @@ function resetOnlineRoundTracking(): void {
   mountingOnlineRoundId = null
   mountingOnlineMeta = null
   appliedActionSeq = 0
+  blockedFailedActionSeq = null
   pendingReplayActions = []
   roundAppliedActions = []
   roundAppliedTruncated = false
@@ -341,13 +348,18 @@ function recordAppliedAction(roundId: number, seq: number, payload: unknown, act
   roundAppliedActions.push({ roundId, seq, payload, actionType })
 }
 
-function shouldApplyIncomingRoomSnapshot(current: RoomSnapshot | null, incoming: RoomSnapshot): boolean {
+function shouldApplyIncomingRoomSnapshot(
+  current: RoomSnapshot | null,
+  incoming: RoomSnapshot,
+  trustedAuthoritative = false
+): boolean {
   if (!current || current.roomId !== incoming.roomId) return true
   const curRound = current.roundId ?? 0
   const nextRound = incoming.roundId ?? 0
   if (nextRound > curRound) return true
   if (nextRound < curRound) return false
-  if (current.phase === 'playing' && incoming.phase === 'lobby') return false
+  // 主动拉取或 state 推送属于可信权威快照，允许同局 playing -> lobby 正常结束状态。
+  if (!trustedAuthoritative && current.phase === 'playing' && incoming.phase === 'lobby') return false
   return true
 }
 
@@ -841,17 +853,23 @@ function clearBossRetry(): void {
   bossRetryCount = 0
 }
 
-// 仅清空房主暂停控制元数据，不触发 setPaused(false)，防止离房/结束异步窗口内恢复旧循环。
+function hasPendingBossCommand(): boolean {
+  return desiredBossPaused !== null || optimisticBossPause.value !== null || activeBossSubmitEpoch !== null
+}
+
+// 仅清空房主暂停控制元数据并推进队列代次，不触发 setPaused(false)，防止离房/结束异步窗口内恢复旧循环。
 function clearBossMetadata(): void {
+  bossQueueEpoch += 1
   clearBossRetry()
   bossTracker.reset()
-  hostBossPaused.value = false
+  optimisticBossPause.value = null
+  confirmedHostBossPaused.value = false
   guestDismissedHostStealth.value = false
 }
 
 function applyCommittedHostBossPaused(nextPaused: boolean, isExplicitNewCommand = false): void {
-  const wasHostPaused = hostBossPaused.value
-  hostBossPaused.value = nextPaused
+  const wasHostPaused = confirmedHostBossPaused.value
+  confirmedHostBossPaused.value = nextPaused
   if (!nextPaused) {
     guestDismissedHostStealth.value = false
   } else if (isExplicitNewCommand || !wasHostPaused) {
@@ -860,16 +878,20 @@ function applyCommittedHostBossPaused(nextPaused: boolean, isExplicitNewCommand 
   syncActiveGamePaused()
 }
 
-function reconcileBossControlFromRoom(r: RoomSnapshot | null, deferCommit = false): void {
+function reconcileBossControlFromRoom(r: RoomSnapshot | null, deferCommit = false, trustedAuthoritative = false): void {
   if (!r || r.phase !== 'playing' || r.gameKey === LOUNGE_GAME_KEY) return
   const roundId = r.roundId ?? 0
   bossTracker.bindRound(roundId)
   if (!r.bossControl) return
-  const result = bossTracker.reconcileSnapshot(r.bossControl, roundId)
+  const allowSameSeq = trustedAuthoritative && !hasPendingBossCommand()
+  const result = bossTracker.reconcileSnapshot(r.bossControl, roundId, allowSameSeq)
   if (!result.accepted) return
   if (deferCommit || inRecoveredReplay) return
-  // 房主若刚发起更急迫的相反目标，先保留本机显示直到串行提交队列收敛。
+  // 若房主仍有待提交的相反目标，先保留乐观显示，待提交队列收敛后再对齐。
   if (desiredBossPaused !== null && desiredBossPaused !== result.paused) return
+  if (optimisticBossPause.value !== null && optimisticBossPause.value === result.paused && activeBossSubmitEpoch === null) {
+    optimisticBossPause.value = null
+  }
   applyCommittedHostBossPaused(result.paused, false)
 }
 
@@ -885,8 +907,110 @@ function abortRecoveredReplay(): void {
   }
 }
 
-function finalizeRecoveredReplay(): void {
+function requestAuthoritativeResync(
+  expectedRoomId: string | null,
+  expectedRoundId: number,
+  capturedEpoch: number
+): void {
+  if (!onlineClient.supported) return
+  const fallbackGetState = (): void => {
+    void onlineClient.getState().then((st) => {
+      // 校验生命周期代次、房间号与回合号，避免迟到的重同步快照覆盖新房间或新回合。
+      if (capturedEpoch !== joinEpoch) return
+      if ((room.value?.roomId ?? null) !== expectedRoomId) return
+      if (expectedRoomId && expectedRoundId > 0 && (room.value?.roundId ?? 0) !== expectedRoundId) return
+      if (st.selfPeer?.peerId) selfPeerId.value = st.selfPeer.peerId
+      if (Array.isArray(st.peers)) peers.value = st.peers
+      if (st.room !== undefined) {
+        const nextRoom = normalizeRoomPerspective(st.room)
+        if (nextRoom && expectedRoomId && (nextRoom.roomId !== expectedRoomId || (nextRoom.roundId ?? 0) < expectedRoundId)) {
+          return
+        }
+        applyAuthoritativeRoomSnapshot(nextRoom, { source: 'resync', trusted: true })
+      }
+    }).catch(() => { /* ignore */ })
+  }
+  if (!expectedRoomId || expectedRoundId <= 0) {
+    fallbackGetState()
+    return
+  }
+  void onlineClient.resyncRound(expectedRoomId, expectedRoundId).then((res) => {
+    if (capturedEpoch !== joinEpoch) return
+    if ((room.value?.roomId ?? null) !== expectedRoomId) return
+    if ((room.value?.roundId ?? 0) !== expectedRoundId) return
+    if (res?.ok) {
+      addLog(`lan.resync.ok -> mode=${res.mode || 'unknown'} room=${expectedRoomId} round=${expectedRoundId}`, 'info')
+      return
+    }
+    if (res?.reason === 'resync_failed') {
+      // 宿主已广播并回到大厅，此处无需再回退覆盖。
+      return
+    }
+    fallbackGetState()
+  }).catch(() => {
+    if (capturedEpoch !== joinEpoch) return
+    fallbackGetState()
+  })
+}
+
+function handleReplayFailure(reason: string, actionSeq: number, capturedMountSeq?: number): void {
+  if (typeof capturedMountSeq === 'number' && capturedMountSeq !== mountSeq) return
+  const capturedEpoch = joinEpoch
+  const expectedRoomId = room.value?.roomId ?? null
+  const expectedRoundId = room.value?.roundId ?? 0
+  abortRecoveredReplay()
+  destroyActiveGame(true)
+  clearBossMetadata()
+  lastOnlineInitData = null
+  resetOnlineRoundTracking()
+  statusBanner.value = room.value ? `房间 ${room.value.roomCode} · 历史动作回放失败，正在重新同步…` : '历史动作回放失败，正在重新同步…'
+  addLog(`lan.action.replay.abort -> seq=${actionSeq}: ${reason}`, 'err')
+  if (!stealthMode.value) {
+    showToast('历史动作回放异常，正在重新同步对局', 'warn')
+  }
+  requestAuthoritativeResync(expectedRoomId, expectedRoundId, capturedEpoch)
+}
+
+function handleRecoveredReplayTimeout(): void {
   if (!inRecoveredReplay) return
+  const capturedEpoch = joinEpoch
+  const expectedRoomId = recoveredReplayRoomId ?? room.value?.roomId ?? null
+  const expectedRoundId = recoveredReplayRoundId ?? room.value?.roundId ?? 0
+  const wasMounted = recoveredReplayMounted
+  const sawSentinel = recoveredSentinelArrived
+  abortRecoveredReplay()
+  destroyActiveGame(true)
+  clearBossRetry()
+  optimisticBossPause.value = null
+  lastOnlineInitData = null
+  resetOnlineRoundTracking()
+  statusBanner.value = room.value ? `房间 ${room.value.roomCode} · 对局恢复超时，正在等待重同步…` : '对局恢复超时，正在等待重同步…'
+  addLog(
+    `lan.game.recover.timeout -> room=${expectedRoomId || '-'} round=${expectedRoundId} mounted=${wasMounted} sentinel=${sawSentinel}`,
+    'warn'
+  )
+  if (!stealthMode.value) {
+    showToast('对局恢复超时，正在重新同步…', 'warn')
+  }
+  requestAuthoritativeResync(expectedRoomId, expectedRoundId, capturedEpoch)
+}
+
+function finalizeRecoveredReplay(): void {
+  // 严格校验挂载完成、尾哨兵到达、实例存在及恢复上下文一致，禁止绕过双条件提前收尾。
+  if (
+    !inRecoveredReplay ||
+    !recoveredReplayMounted ||
+    !recoveredSentinelArrived ||
+    !activeInstance ||
+    !room.value ||
+    room.value.phase !== 'playing' ||
+    room.value.roomId !== recoveredReplayRoomId ||
+    (room.value.roundId ?? 0) !== recoveredReplayRoundId ||
+    mountedOnlineMeta?.roomId !== recoveredReplayRoomId ||
+    mountedOnlineMeta?.roundId !== recoveredReplayRoundId
+  ) {
+    return
+  }
   const toastText = recoveredPendingToastText
   inRecoveredReplay = false
   recoveredReplayMounted = false
@@ -896,11 +1020,11 @@ function finalizeRecoveredReplay(): void {
     window.clearTimeout(recoveredFinishTimer)
     recoveredFinishTimer = null
   }
-  if (room.value && room.value.phase === 'playing' && !isLoungeRoom.value) {
-    const roundId = mountedOnlineMeta?.roundId ?? room.value.roundId ?? 0
+  if (!isLoungeRoom.value) {
+    const roundId = mountedOnlineMeta.roundId
     bossTracker.bindRound(roundId)
     if (room.value.bossControl) {
-      bossTracker.reconcileSnapshot(room.value.bossControl, roundId)
+      bossTracker.reconcileSnapshot(room.value.bossControl, roundId, !hasPendingBossCommand())
     }
     applyCommittedHostBossPaused(bossTracker.isPaused, false)
   } else {
@@ -913,19 +1037,169 @@ function finalizeRecoveredReplay(): void {
   }
 }
 
-async function flushBossStealthQueue(): Promise<void> {
-  if (bossSubmitInFlight) return
-  bossSubmitInFlight = true
+function applyAuthoritativeRoomSnapshot(
+  nextRoom: RoomSnapshot | null,
+  opts: { source: 'state' | 'reconnect' | 'boot' | 'room_state' | 'resync'; trusted?: boolean }
+): boolean {
+  const trusted = Boolean(opts.trusted)
+  if (nextRoom && room.value && !shouldApplyIncomingRoomSnapshot(room.value, nextRoom, trusted)) {
+    return false
+  }
+  const prevRoomId = room.value?.roomId ?? null
+  const prevPhase = room.value?.phase
+  const prevRoundId = room.value?.roundId ?? 0
+  const roomChanged = (nextRoom?.roomId ?? null) !== prevRoomId
+
+  if (roomChanged) {
+    joinEpoch++
+    abortRecoveredReplay()
+    if (activeInstance !== null || mountingOnlineRoundId !== null) {
+      destroyActiveGame(true)
+    }
+    clearBossMetadata()
+    lastOnlineInitData = null
+    resetOnlineRoundTracking()
+  }
+
+  let reachedRecoveredSentinel = false
+  if (opts.source === 'room_state' && recoveredRoomStatesLeft > 0) {
+    const matchesRecovered = Boolean(
+      nextRoom &&
+      nextRoom.roomId === recoveredReplayRoomId &&
+      nextRoom.phase === 'playing' &&
+      (nextRoom.roundId ?? 0) === recoveredReplayRoundId
+    )
+    if (!matchesRecovered) {
+      abortRecoveredReplay()
+    } else {
+      recoveredRoomStatesLeft -= 1
+      if (recoveredRoomStatesLeft <= 0) {
+        clearRecoveredReplaySuppression()
+        reachedRecoveredSentinel = true
+      }
+    }
+  }
+
+  room.value = nextRoom
+  if (!nextRoom) {
+    if (currentGameKey.value === LOUNGE_GAME_KEY) currentGameKey.value = 'gomoku'
+    if (prevRoomId && currentMode.value === 'online') {
+      statusBanner.value = '当前不在房间内'
+    }
+    return true
+  }
+
+  if (nextRoom.phase === 'lobby') {
+    if (prevPhase === 'playing' || activeInstance !== null || mountingOnlineRoundId !== null || inRecoveredReplay) {
+      abortRecoveredReplay()
+      destroyActiveGame(true)
+      clearBossMetadata()
+      lastOnlineInitData = null
+      resetOnlineRoundTracking()
+      if (currentMode.value === 'online' || opts.source === 'state' || opts.source === 'reconnect' || opts.source === 'resync') {
+        currentGameKey.value = nextRoom.gameKey
+        statusBanner.value = `房间 ${nextRoom.roomCode} 等待开始`
+      }
+    } else if (currentMode.value === 'online') {
+      currentGameKey.value = nextRoom.gameKey
+    }
+    return true
+  }
+
+  // playing 状态：跨回合或上下文偏离时先清理旧恢复态与旧实例，再对齐权威控制快照。
+  const nextRoundId = nextRoom.roundId ?? 0
+  if (inRecoveredReplay && opts.source !== 'room_state') {
+    const matchesRecovered =
+      nextRoom.roomId === recoveredReplayRoomId &&
+      nextRoundId === recoveredReplayRoundId
+    if (!matchesRecovered) {
+      abortRecoveredReplay()
+    }
+  }
+  if (!roomChanged && prevRoundId > 0 && nextRoundId !== prevRoundId) {
+    abortRecoveredReplay()
+    clearBossMetadata()
+    lastOnlineInitData = null
+    resetOnlineRoundTracking()
+  }
+  if (currentMode.value === 'online' || opts.source === 'room_state') {
+    currentGameKey.value = nextRoom.gameKey
+  }
+  reconcileBossControlFromRoom(nextRoom, inRecoveredReplay, trusted)
+
+  if (currentMode.value === 'online' && (opts.source === 'room_state' || opts.source === 'state' || opts.source === 'reconnect' || opts.source === 'resync')) {
+    const activeMeta = mountedOnlineMeta ?? mountingOnlineMeta
+    const sameRound = Boolean(
+      activeMeta &&
+      activeMeta.roomId === nextRoom.roomId &&
+      activeMeta.gameKey === nextRoom.gameKey &&
+      activeMeta.roundId === nextRoundId
+    )
+    if (sameRound && activeMeta) {
+      if (opts.source === 'room_state' && (activeMeta.role !== nextRoom.myRole || activeMeta.seat !== nextRoom.mySeat)) {
+        // 同局席位/角色变更：仅在尚无本机动作且远端历史完整时重建重放，避免丢失或乱序本机动作。
+        if (lastOnlineInitData !== null && !roundAppliedTruncated && !roundHasLocalAction) {
+          const replayList = [
+            ...roundAppliedActions.filter((item) => item.roundId === 0 || nextRoundId === 0 || item.roundId === nextRoundId),
+            ...pendingReplayActions.filter((item) => item.roundId === 0 || nextRoundId === 0 || item.roundId === nextRoundId)
+          ]
+          roundAppliedActions = []
+          appliedActionSeq = 0
+          pendingReplayActions = replayList
+          addLog(
+            `lan.room.sync -> 修正席位视角并重放 ${replayList.length} 条动作 role=${nextRoom.myRole}, seat=${nextRoom.mySeat}（原 ${activeMeta.role}/${activeMeta.seat}）`,
+            'warn'
+          )
+          void mountGame(nextRoom.gameKey, {
+            mode: 'online',
+            roomSnapshot: nextRoom,
+            initData: lastOnlineInitData
+          })
+        } else {
+          destroyActiveGame(true)
+          lastOnlineInitData = null
+          resetOnlineRoundTracking()
+          statusBanner.value = `房间 ${nextRoom.roomCode} · 正在等待房主同步当前对局…`
+        }
+      }
+    } else if (opts.source === 'room_state' || activeMeta !== null) {
+      const keptActions = nextRoundId > 0
+        ? pendingReplayActions.filter((item) => item.roundId === nextRoundId)
+        : []
+      destroyActiveGame(true)
+      lastOnlineInitData = null
+      resetOnlineRoundTracking()
+      pendingReplayActions = keptActions
+      statusBanner.value = `房间 ${nextRoom.roomCode} · 正在等待房主同步当前对局…`
+      addLog(`lan.room.sync -> 缺少局号 ${nextRoundId} 初始化数据，等待房主同步`, 'warn')
+    }
+  }
+
+  if (reachedRecoveredSentinel && inRecoveredReplay) {
+    recoveredSentinelArrived = true
+    if (recoveredReplayMounted) {
+      finalizeRecoveredReplay()
+    }
+  }
+  return true
+}
+
+async function flushBossStealthQueue(queueEpoch: number): Promise<void> {
+  if (queueEpoch !== bossQueueEpoch || activeBossSubmitEpoch === queueEpoch) return
+  activeBossSubmitEpoch = queueEpoch
   try {
-    while (desiredBossPaused !== null) {
+    while (queueEpoch === bossQueueEpoch && desiredBossPaused !== null) {
       if (!canBossStealth.value || !room.value) {
         clearBossRetry()
+        optimisticBossPause.value = null
+        syncActiveGamePaused()
         return
       }
       const target = desiredBossPaused
       const capturedRoomId = room.value.roomId
       const roundId = mountedOnlineMeta?.roundId ?? room.value.roundId ?? 0
       const payload = {
+        roomId: capturedRoomId,
         paused: target,
         controlSeq: Math.min(MAX_CONTROL_SEQ, bossTracker.latestControlSeq + 1),
         roundId,
@@ -933,25 +1207,29 @@ async function flushBossStealthQueue(): Promise<void> {
       }
       try {
         const res = await onlineClient.sendAction(BOSS_STEALTH_ACTION_TYPE, payload)
+        if (queueEpoch !== bossQueueEpoch) return
         if (!room.value || room.value.roomId !== capturedRoomId || (room.value.roundId ?? 0) !== roundId || room.value.phase !== 'playing') {
           return
         }
         if (res?.ok) {
           // 优先采用新版宿主分配的权威控制快照；旧版 0.2.46 宿主则回退按本端 payload 对齐。
           const snapshotToApply = res.bossControl ?? payload
-          bossTracker.reconcileSnapshot(snapshotToApply, roundId)
+          bossTracker.reconcileSnapshot(snapshotToApply, roundId, true)
           addLog(`lan.boss_stealth -> broadcast paused=${target} seq=${snapshotToApply.controlSeq}`, 'info')
           if (desiredBossPaused === target) {
             desiredBossPaused = null
             bossRetryCount = 0
+            optimisticBossPause.value = null
             applyCommittedHostBossPaused(snapshotToApply.paused, true)
             return
           }
-          // 请求在途期间房主切换了新目标，继续循环提交最新 desiredBossPaused。
+          // 请求在途期间房主切换了新目标：先更新已确认状态，继续循环提交最新目标。
+          confirmedHostBossPaused.value = snapshotToApply.paused
           continue
         }
         throw new Error('sendAction rejected')
       } catch (err) {
+        if (queueEpoch !== bossQueueEpoch) return
         if (!room.value || room.value.roomId !== capturedRoomId || (room.value.roundId ?? 0) !== roundId || room.value.phase !== 'playing') {
           return
         }
@@ -961,21 +1239,33 @@ async function flushBossStealthQueue(): Promise<void> {
           addLog(`lan.boss_stealth.retry -> paused=${target} attempt=${bossRetryCount} in ${delay}ms (${msg})`, 'warn')
           bossRetryTimer = window.setTimeout(() => {
             bossRetryTimer = null
-            void flushBossStealthQueue()
+            if (queueEpoch === bossQueueEpoch) {
+              void flushBossStealthQueue(queueEpoch)
+            }
           }, delay)
           return
         }
         addLog(`lan.boss_stealth.err -> exhausted retries paused=${target}: ${msg}`, 'warn')
-        if (!target && !stealthMode.value) {
-          showToast('恢复指令发送失败，已保持暂停防止抢跑，请重试', 'warn')
-        }
         desiredBossPaused = null
         bossRetryCount = 0
+        if (target) {
+          // 全员暂停失败后撤销乐观全员暂停态，但保留房主个人伪装保护避免意外暴露。
+          optimisticBossPause.value = null
+          confirmedHostBossPaused.value = bossTracker.isPaused
+          personalStealth.value = true
+          statusBanner.value = '全员暂停未同步成功，当前仅保留个人伪装'
+          addLog('lan.boss_stealth.err -> 全员暂停未同步成功，已为您保留个人伪装保护', 'warn')
+          syncActiveGamePaused()
+        } else if (!stealthMode.value) {
+          showToast('恢复指令发送失败，已保持暂停防止抢跑，请重试', 'warn')
+        }
         return
       }
     }
   } finally {
-    bossSubmitInFlight = false
+    if (activeBossSubmitEpoch === queueEpoch) {
+      activeBossSubmitEpoch = null
+    }
   }
 }
 
@@ -989,12 +1279,15 @@ function toggleBossStealth(forcePaused?: boolean): void {
     window.clearTimeout(bossRetryTimer)
     bossRetryTimer = null
   }
-  // 暂停方向立即本机生效，确保防社死响应；恢复方向等待宿主确认 ok 后才解除，防止房主抢跑。
+  // 暂停方向仅写入乐观状态确保零延迟防社死；恢复方向等待宿主确认 ok 后才解除，防止房主抢跑。
   if (nextPaused) {
-    applyCommittedHostBossPaused(true, true)
+    optimisticBossPause.value = true
+    guestDismissedHostStealth.value = false
+    syncActiveGamePaused()
   }
-  if (!bossSubmitInFlight) {
-    void flushBossStealthQueue()
+  const myEpoch = bossQueueEpoch
+  if (activeBossSubmitEpoch !== myEpoch) {
+    void flushBossStealthQueue(myEpoch)
   }
 }
 
@@ -1870,12 +2163,15 @@ async function mountGame(
         if (item.seq > 0 && item.seq <= appliedActionSeq) continue
         try {
           const res = activeInstance?.onRemoteAction?.(item.payload, item.actionType) as unknown
-          if (res !== false) {
-            if (item.seq > appliedActionSeq) appliedActionSeq = item.seq
-            recordAppliedAction(item.roundId, item.seq, item.payload, item.actionType)
+          if (res === false) {
+            handleReplayFailure('onRemoteAction returned false', item.seq, seq)
+            return
           }
+          if (item.seq > appliedActionSeq) appliedActionSeq = item.seq
+          recordAppliedAction(item.roundId, item.seq, item.payload, item.actionType)
         } catch (err) {
-          addLog(`lan.action.replay.err -> ${err instanceof Error ? err.message : String(err)}`, 'err')
+          handleReplayFailure(err instanceof Error ? err.message : String(err), item.seq, seq)
+          return
         }
       }
       if (inRecoveredReplay) {
@@ -2205,7 +2501,7 @@ function requestLeaveRoom(): void {
 async function doLeaveRoom(silent: boolean): Promise<void> {
   const prevCode = room.value?.roomCode
   const wasLounge = currentGameKey.value === LOUNGE_GAME_KEY
-  joinEpoch++
+  const capturedEpoch = ++joinEpoch
   abortRecoveredReplay()
   // 先冻结并销毁旧实例、清空元数据，再执行异步离房请求，防止旧循环继续向旧房间发包。
   destroyActiveGame(true)
@@ -2219,11 +2515,11 @@ async function doLeaveRoom(silent: boolean): Promise<void> {
     } catch (err) {
       addLog(`lan.room.leave.err -> ${err instanceof Error ? err.message : String(err)}`, 'warn')
       try {
-        const st = await onlineClient.getState()
-        const restored = normalizeRoomPerspective(st.room ?? null)
+        const res = await onlineClient.getState()
+        if (capturedEpoch !== joinEpoch) return
+        const restored = normalizeRoomPerspective(res.room ?? null)
         if (restored) {
-          room.value = restored
-          reconcileBossControlFromRoom(restored)
+          applyAuthoritativeRoomSnapshot(restored, { source: 'resync', trusted: true })
           if (!silent) showToast('离开房间失败，已同步当前房间状态', 'warn')
           syncProfileStatus()
           return
@@ -2374,6 +2670,8 @@ async function restartOnlineGame(): Promise<void> {
 async function handleEndGame(): Promise<void> {
   if (!onlineClient.supported || !room.value || !isHost.value) return
   const prevRoom = room.value
+  const capturedEpoch = joinEpoch
+  const capturedRoomId = prevRoom.roomId
   abortRecoveredReplay()
   // 结束请求前先冻结并销毁旧实例、清空元数据，防止 await 窗口内旧循环重启或继续发包。
   destroyActiveGame(true)
@@ -2382,23 +2680,28 @@ async function handleEndGame(): Promise<void> {
   resetOnlineRoundTracking()
   try {
     const res = await onlineClient.endGame('host_ended')
+    if (capturedEpoch !== joinEpoch) return
     room.value = normalizeRoomPerspective(res.room)
     statusBanner.value = `房间 ${res.room.roomCode} 等待开始`
     syncProfileStatus()
     showToast('已结束本局并返回房间', 'info')
     addLog(`lan.game.end -> ${res.room.roomCode}`, 'info')
   } catch (err) {
+    if (capturedEpoch !== joinEpoch || (room.value && room.value.roomId !== capturedRoomId)) return
     room.value = prevRoom
     try {
       const st = await onlineClient.getState()
+      if (capturedEpoch !== joinEpoch || (room.value && room.value.roomId !== capturedRoomId)) return
       const synced = normalizeRoomPerspective(st.room ?? null)
-      if (synced) {
-        room.value = synced
-        reconcileBossControlFromRoom(synced)
+      if (synced && synced.roomId === capturedRoomId) {
+        applyAuthoritativeRoomSnapshot(synced, { source: 'resync', trusted: true })
       }
     } catch {
-      reconcileBossControlFromRoom(prevRoom)
+      if (capturedEpoch === joinEpoch && room.value?.roomId === capturedRoomId) {
+        reconcileBossControlFromRoom(prevRoom, false, true)
+      }
     }
+    if (capturedEpoch !== joinEpoch) return
     statusBanner.value = prevRoom.phase === 'playing' ? `房间 ${prevRoom.roomCode} · 结束请求失败，请重试` : statusBanner.value
     syncProfileStatus()
     showToast(err instanceof Error ? err.message : '结束对局失败', 'warn')
@@ -2531,21 +2834,22 @@ function registerLanEvents(): void {
       lanWsConnected.value = connected
       if (connected) {
         if (hadLanWsConnected) {
-          // 本地事件通道重连后主动拉取最新权威快照，恢复控制序号与暂停状态。
+          // 本地事件通道重连后主动拉取可信权威快照，并校验代次/房间避免迟到响应覆盖新房间。
+          const capturedEpoch = joinEpoch
+          const capturedRoomId = room.value?.roomId ?? null
           void onlineClient.getState().then((st) => {
+            if (capturedEpoch !== joinEpoch) return
+            if ((room.value?.roomId ?? null) !== capturedRoomId) return
             if (st.selfPeer?.peerId) selfPeerId.value = st.selfPeer.peerId
             if (Array.isArray(st.peers)) peers.value = st.peers
             if (st.room !== undefined) {
-              const prevRoomId = room.value?.roomId ?? null
               const nextRoom = normalizeRoomPerspective(st.room)
-              if (nextRoom && (!room.value || shouldApplyIncomingRoomSnapshot(room.value, nextRoom))) {
-                if ((nextRoom.roomId ?? null) !== prevRoomId) clearBossMetadata()
-                room.value = nextRoom
-                reconcileBossControlFromRoom(nextRoom)
-              } else if (!nextRoom && prevRoomId) {
-                clearBossMetadata()
-                room.value = null
-              }
+              if (capturedRoomId && nextRoom && nextRoom.roomId !== capturedRoomId) return
+              const applied = applyAuthoritativeRoomSnapshot(nextRoom, {
+                source: 'reconnect',
+                trusted: true
+              })
+              if (applied) syncProfileStatus()
             }
           }).catch(() => { /* ignore */ })
         }
@@ -2565,13 +2869,11 @@ function registerLanEvents(): void {
       }
       if (Array.isArray(st.peers)) peers.value = st.peers
       if (st.room !== undefined) {
-        const prevRoomId = room.value?.roomId ?? null
-        const nextRoom = normalizeRoomPerspective(st.room)
-        if ((nextRoom?.roomId ?? null) !== prevRoomId) {
-          clearBossMetadata()
-        }
-        room.value = nextRoom
-        reconcileBossControlFromRoom(nextRoom)
+        const applied = applyAuthoritativeRoomSnapshot(normalizeRoomPerspective(st.room), {
+          source: 'state',
+          trusted: true
+        })
+        if (applied) syncProfileStatus()
       }
       if (typeof st.firewallHint === 'boolean') firewallHint.value = st.firewallHint
       if (typeof st.muted === 'boolean') {
@@ -2669,99 +2971,7 @@ function registerLanEvents(): void {
   unsubscribers.push(
     onlineClient.on('room_state', (data) => {
       const nextRoom = normalizeRoomPerspective(unwrapRoomPayload(data))
-      const prevRoomId = room.value?.roomId ?? null
-      const prevPhase = room.value?.phase
-      if ((nextRoom?.roomId ?? null) !== prevRoomId) {
-        joinEpoch++
-        clearBossMetadata()
-      }
-      let reachedRecoveredSentinel = false
-      if (recoveredRoomStatesLeft > 0) {
-        const matchesRecovered = Boolean(
-          nextRoom &&
-          nextRoom.roomId === recoveredReplayRoomId &&
-          nextRoom.phase === 'playing' &&
-          (nextRoom.roundId ?? 0) === recoveredReplayRoundId
-        )
-        if (!matchesRecovered) {
-          abortRecoveredReplay()
-        } else {
-          recoveredRoomStatesLeft -= 1
-          if (recoveredRoomStatesLeft <= 0) {
-            clearRecoveredReplaySuppression()
-            reachedRecoveredSentinel = true
-          }
-        }
-      }
-      room.value = nextRoom
-      if (!nextRoom && currentGameKey.value === LOUNGE_GAME_KEY) {
-        currentGameKey.value = 'gomoku'
-      }
-      if (nextRoom && currentMode.value === 'online') {
-        currentGameKey.value = nextRoom.gameKey
-        if (nextRoom.phase === 'lobby' && prevPhase === 'playing') {
-          lastOnlineInitData = null
-          resetOnlineRoundTracking()
-          destroyActiveGame(true)
-          clearBossMetadata()
-          statusBanner.value = `房间 ${nextRoom.roomCode} 等待开始`
-        } else if (nextRoom.phase === 'playing') {
-          reconcileBossControlFromRoom(nextRoom, inRecoveredReplay)
-          const nextRoundId = nextRoom.roundId ?? 0
-          const activeMeta = mountedOnlineMeta ?? mountingOnlineMeta
-          const sameRound = Boolean(
-            activeMeta &&
-            activeMeta.roomId === nextRoom.roomId &&
-            activeMeta.gameKey === nextRoom.gameKey &&
-            activeMeta.roundId === nextRoundId
-          )
-          if (sameRound && activeMeta) {
-            // 同局席位/角色变更：仅在尚无本机动作且远端历史完整时重建重放，避免丢失或乱序本机动作。
-            if (activeMeta.role !== nextRoom.myRole || activeMeta.seat !== nextRoom.mySeat) {
-              if (lastOnlineInitData !== null && !roundAppliedTruncated && !roundHasLocalAction) {
-                const replayList = [
-                  ...roundAppliedActions.filter((item) => item.roundId === 0 || nextRoundId === 0 || item.roundId === nextRoundId),
-                  ...pendingReplayActions.filter((item) => item.roundId === 0 || nextRoundId === 0 || item.roundId === nextRoundId)
-                ]
-                roundAppliedActions = []
-                appliedActionSeq = 0
-                pendingReplayActions = replayList
-                addLog(
-                  `lan.room.sync -> 修正席位视角并重放 ${replayList.length} 条动作 role=${nextRoom.myRole}, seat=${nextRoom.mySeat}（原 ${activeMeta.role}/${activeMeta.seat}）`,
-                  'warn'
-                )
-                void mountGame(nextRoom.gameKey, {
-                  mode: 'online',
-                  roomSnapshot: nextRoom,
-                  initData: lastOnlineInitData
-                })
-              } else {
-                destroyActiveGame()
-                lastOnlineInitData = null
-                resetOnlineRoundTracking()
-                statusBanner.value = `房间 ${nextRoom.roomCode} · 正在等待房主同步当前对局…`
-              }
-            }
-          } else {
-            // 仅收到 room_state(playing) 而缺少对应局的权威 initData：绝不以 null 本地随机开局，销毁旧局等待 game_start。
-            const keptActions = nextRoundId > 0
-              ? pendingReplayActions.filter((item) => item.roundId === nextRoundId)
-              : []
-            destroyActiveGame()
-            lastOnlineInitData = null
-            resetOnlineRoundTracking()
-            pendingReplayActions = keptActions
-            statusBanner.value = `房间 ${nextRoom.roomCode} · 正在等待房主同步当前对局…`
-            addLog(`lan.room.sync -> 缺少局号 ${nextRoundId} 初始化数据，等待房主同步`, 'warn')
-          }
-        }
-      }
-      if (reachedRecoveredSentinel && inRecoveredReplay) {
-        recoveredSentinelArrived = true
-        if (recoveredReplayMounted) {
-          finalizeRecoveredReplay()
-        }
-      }
+      applyAuthoritativeRoomSnapshot(nextRoom, { source: 'room_state', trusted: false })
       if (!inRecoveredReplay) {
         syncProfileStatus()
       }
@@ -2810,16 +3020,16 @@ function registerLanEvents(): void {
         if (recoveredFinishTimer !== null) window.clearTimeout(recoveredFinishTimer)
         recoveredFinishTimer = window.setTimeout(() => {
           recoveredFinishTimer = null
-          finalizeRecoveredReplay()
+          handleRecoveredReplayTimeout()
         }, RECOVERED_SUPPRESS_FALLBACK_MS)
-        reconcileBossControlFromRoom(normalizedRoom, true)
+        reconcileBossControlFromRoom(normalizedRoom, true, true)
       } else {
         abortRecoveredReplay()
         hostClockOffsetMs =
           typeof data.ts === 'number' && Number.isFinite(data.ts)
             ? (normalizedRoom.myRole === 'host' ? 0 : data.ts - Date.now())
             : null
-        reconcileBossControlFromRoom(normalizedRoom, false)
+        reconcileBossControlFromRoom(normalizedRoom, false, true)
       }
       lastOnlineInitData = data.initData
       syncBodyFlags()
@@ -2854,7 +3064,7 @@ function registerLanEvents(): void {
       if (!isSuppressingRecoveredReplay(Date.now()) && (data.seq ?? 0) > 0) {
         updateHostClockOffset(data.ts, Date.now())
       }
-      if (selfPeerId.value && data.fromPeerId === selfPeerId.value) return
+      if (!(inRecoveredReplay && data.replayed) && selfPeerId.value && data.fromPeerId === selfPeerId.value) return
       const actionRoundId = data.roundId ?? 0
       const actionSeq = data.seq ?? 0
       const activeRoundId = mountedOnlineMeta?.roundId ?? mountingOnlineRoundId ?? room.value?.roundId ?? 0
@@ -2875,12 +3085,33 @@ function registerLanEvents(): void {
       }
       try {
         const res = activeInstance?.onRemoteAction?.(data.payload, data.actionType) as unknown
-        if (res !== false && (actionRoundId === 0 || activeRoundId === 0 || actionRoundId === activeRoundId)) {
-          if (actionSeq > appliedActionSeq) appliedActionSeq = actionSeq
-          recordAppliedAction(actionRoundId, actionSeq, data.payload, data.actionType)
+        if (res === false) {
+          if (inRecoveredReplay) {
+            handleReplayFailure('onRemoteAction returned false', actionSeq)
+          } else {
+            if (actionSeq > 0 && (blockedFailedActionSeq === null || actionSeq < blockedFailedActionSeq)) {
+              blockedFailedActionSeq = actionSeq
+            }
+            addLog(`lan.action.reject -> seq=${actionSeq} type=${data.actionType}`, 'warn')
+          }
+          return
+        }
+        if (actionRoundId === 0 || activeRoundId === 0 || actionRoundId === activeRoundId) {
+          if (blockedFailedActionSeq === null || actionSeq < blockedFailedActionSeq) {
+            if (actionSeq > appliedActionSeq) appliedActionSeq = actionSeq
+            recordAppliedAction(actionRoundId, actionSeq, data.payload, data.actionType)
+          }
         }
       } catch (err) {
-        addLog(`lan.action.err -> ${err instanceof Error ? err.message : String(err)}`, 'err')
+        const msg = err instanceof Error ? err.message : String(err)
+        if (inRecoveredReplay) {
+          handleReplayFailure(msg, actionSeq)
+        } else {
+          if (actionSeq > 0 && (blockedFailedActionSeq === null || actionSeq < blockedFailedActionSeq)) {
+            blockedFailedActionSeq = actionSeq
+          }
+          addLog(`lan.action.err -> ${msg}`, 'err')
+        }
       }
     })
   )
@@ -2974,8 +3205,10 @@ async function bootLan(): Promise<void> {
     lanRunning.value = Boolean(st.running)
     if (st.selfPeer?.peerId) selfPeerId.value = st.selfPeer.peerId
     peers.value = Array.isArray(st.peers) ? st.peers : []
-    room.value = normalizeRoomPerspective(st.room ?? null)
-    reconcileBossControlFromRoom(room.value)
+    applyAuthoritativeRoomSnapshot(normalizeRoomPerspective(st.room ?? null), {
+      source: 'boot',
+      trusted: true
+    })
     firewallHint.value = Boolean(st.firewallHint)
     backgroundEnabled.value = st.backgroundEnabled !== false
     if (typeof st.muted === 'boolean') {
