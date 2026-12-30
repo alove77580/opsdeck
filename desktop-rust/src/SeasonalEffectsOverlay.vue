@@ -12,6 +12,7 @@
 import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { isPerformanceMode, onPerformanceModeChange } from './performanceMode'
 import { isBackgroundInactive, onBackgroundActivityChange } from './backgroundActivity'
+import { createSeasonalFrameClock, seasonalRenderScale } from './seasonalRendering'
 import type { FxPreset } from './holidayRegistry'
 
 const props = defineProps<{
@@ -35,11 +36,12 @@ interface Particle {
   rotSpeed: number
   alpha: number
   color: string
+  glow: HTMLCanvasElement | null
   kind: 'circle' | 'star' | 'petal' | 'leaf' | 'flake'
 }
 
 let rafId: number | null = null
-let lastTs = 0
+const frameClock = createSeasonalFrameClock()
 let elapsed = 0
 let width = 0
 let height = 0
@@ -92,9 +94,26 @@ function paletteFor(preset: FxPreset, dark: boolean): string[] {
   return dark ? ['#fff8ea', '#f5ead6', '#ffffff'] : ['#ffffff', '#eaf2f6', '#dce6ed']
 }
 
+function createGlowSprite(color: string): HTMLCanvasElement {
+  const sprite = document.createElement('canvas')
+  sprite.width = sprite.height = 96
+  const ctx = sprite.getContext('2d')
+  if (!ctx) return sprite
+  const grad = ctx.createRadialGradient(48, 48, 0, 48, 48, 48)
+  grad.addColorStop(0, hexWithAlpha(color, 0.95))
+  grad.addColorStop(0.45, hexWithAlpha(color, 0.38))
+  grad.addColorStop(1, hexWithAlpha(color, 0))
+  ctx.fillStyle = grad
+  ctx.fillRect(0, 0, 96, 96)
+  return sprite
+}
+
 function seedParticles(): void {
   const preset = currentPreset()
   const colors = paletteFor(preset, props.dark)
+  // 同色柔光只生成一次，逐帧复用位图，避免每个粒子反复创建渐变。
+  const glows = preset === 'gold_bokeh' || preset === 'lantern' || preset === 'spooky'
+    ? colors.map(createGlowSprite) : []
   const area = Math.max(1, width * height)
   const baseCount = preset === 'snow' ? 68 : preset === 'fireworks' || preset === 'gold_bokeh' ? 44 : 40
   const count = Math.max(20, Math.min(88, Math.round((area / (1280 * 800)) * baseCount)))
@@ -134,6 +153,7 @@ function seedParticles(): void {
       rotSpeed: (Math.random() - 0.5) * 0.85,
       alpha: preset === 'gold_bokeh' ? (0.12 + Math.random() * 0.2) : (0.28 + Math.random() * 0.46),
       color,
+      glow: glows[i % colors.length] ?? null,
       kind,
     })
   }
@@ -142,11 +162,11 @@ function seedParticles(): void {
 function resizeCanvas(): void {
   const c = canvasRef.value
   if (!c) return
-  dpr = Math.min(2, window.devicePixelRatio || 1)
   width = window.innerWidth
   height = window.innerHeight
-  c.width = Math.round(width * dpr)
-  c.height = Math.round(height * dpr)
+  dpr = seasonalRenderScale(width, height, window.devicePixelRatio)
+  c.width = Math.max(1, Math.floor(width * dpr))
+  c.height = Math.max(1, Math.floor(height * dpr))
   c.style.width = `${width}px`
   c.style.height = `${height}px`
   seedParticles()
@@ -185,12 +205,15 @@ function drawFrame(ts: number): void {
     stopLoop()
     return
   }
+  const dt = frameClock.step(ts)
+  if (dt === null) {
+    rafId = requestAnimationFrame(drawFrame)
+    return
+  }
   const c = canvasRef.value
   const ctx = c?.getContext('2d')
   if (!c || !ctx) return
 
-  const dt = lastTs ? Math.min(0.05, (ts - lastTs) / 1000) : 0.016
-  lastTs = ts
   elapsed += dt
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
@@ -237,16 +260,9 @@ function drawFrame(ts: number): void {
       ctx.beginPath()
       ctx.ellipse(0, 0, p.size * 0.85, p.size * 0.5, 0, 0, Math.PI * 2)
       ctx.fill()
-    } else if (preset === 'gold_bokeh' || preset === 'lantern' || preset === 'spooky') {
+    } else if (p.glow) {
       const radius = p.size * 1.55
-      const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, radius)
-      grad.addColorStop(0, hexWithAlpha(p.color, 0.95))
-      grad.addColorStop(0.45, hexWithAlpha(p.color, 0.38))
-      grad.addColorStop(1, hexWithAlpha(p.color, 0))
-      ctx.fillStyle = grad
-      ctx.beginPath()
-      ctx.arc(0, 0, radius, 0, Math.PI * 2)
-      ctx.fill()
+      ctx.drawImage(p.glow, -radius, -radius, radius * 2, radius * 2)
     } else {
       ctx.beginPath()
       ctx.arc(0, 0, p.size, 0, Math.PI * 2)
@@ -263,7 +279,7 @@ function stopLoop(): void {
     cancelAnimationFrame(rafId)
     rafId = null
   }
-  lastTs = 0
+  frameClock.reset()
 }
 
 function syncLoop(): void {

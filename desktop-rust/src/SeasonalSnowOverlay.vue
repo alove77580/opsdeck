@@ -9,6 +9,7 @@
 import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { isPerformanceMode, onPerformanceModeChange } from './performanceMode'
 import { isBackgroundInactive, onBackgroundActivityChange } from './backgroundActivity'
+import { createSeasonalFrameClock, seasonalRenderScale } from './seasonalRendering'
 
 const props = defineProps<{
   active: boolean
@@ -49,7 +50,7 @@ interface SpriteAtlas {
 }
 
 let rafId: number | null = null
-let lastTs = 0
+const frameClock = createSeasonalFrameClock()
 let elapsed = 0
 let width = 0
 let height = 0
@@ -382,11 +383,11 @@ function getSprite(a: SpriteAtlas, kind: FlakeKind): HTMLCanvasElement {
 function resize() {
   const canvas = canvasRef.value
   if (!canvas) return
-  dpr = Math.min(2, window.devicePixelRatio || 1)
   width = window.innerWidth
   height = window.innerHeight
-  canvas.width = Math.round(width * dpr)
-  canvas.height = Math.round(height * dpr)
+  dpr = seasonalRenderScale(width, height, window.devicePixelRatio)
+  canvas.width = Math.max(1, Math.floor(width * dpr))
+  canvas.height = Math.max(1, Math.floor(height * dpr))
   canvas.style.width = `${width}px`
   canvas.style.height = `${height}px`
 
@@ -417,7 +418,7 @@ function stop() {
     cancelAnimationFrame(rafId)
     rafId = null
   }
-  lastTs = 0
+  frameClock.reset()
   if (!props.active || isPerformanceMode() || prefersReducedMotion()) {
     clearCanvas()
   }
@@ -426,6 +427,11 @@ function stop() {
 function tick(ts: number) {
   if (!shouldRun()) {
     stop()
+    return
+  }
+  const dt = frameClock.step(ts)
+  if (dt === null) {
+    rafId = requestAnimationFrame(tick)
     return
   }
   const canvas = canvasRef.value
@@ -439,8 +445,6 @@ function tick(ts: number) {
     return
   }
 
-  const dt = lastTs ? Math.min(0.05, (ts - lastTs) / 1000) : 0.016
-  lastTs = ts
   elapsed += dt
 
   // 共享平滑低频风场 + 周期性柔和阵风
@@ -518,7 +522,7 @@ function syncLoop() {
     ensureAtlas()
     resize()
     if (rafId === null) {
-      lastTs = 0
+      frameClock.reset()
       rafId = requestAnimationFrame(tick)
     }
   } else {
