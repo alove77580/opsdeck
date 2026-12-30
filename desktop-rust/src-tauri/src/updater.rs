@@ -100,29 +100,56 @@ impl Default for UpdateProgress {
     }
 }
 
+const DOWNLOAD_HEADER_TIMEOUT: Duration = Duration::from_secs(15);
+const DOWNLOAD_CHUNK_TIMEOUT: Duration = Duration::from_secs(20);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ActiveDownload {
+    id: u64,
+    channel: String,
+    generation: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExistingDownloadAction {
+    Attach,
+    Restart,
+}
+
 #[derive(Default)]
 pub struct UpdaterState {
     pub ready_file: Mutex<Option<(u64, ReleaseManifest, PathBuf)>>,
     pub generation: AtomicU64,
     pub progress: Mutex<UpdateProgress>,
-    pub active_download: Mutex<Option<u64>>,
+    active_download: Mutex<Option<ActiveDownload>>,
     pub next_download_id: AtomicU64,
     pub installing: AtomicBool,
 }
 
-fn acquire_download_slot(state: &UpdaterState) -> Option<u64> {
+fn acquire_download_slot(
+    state: &UpdaterState,
+    channel: &str,
+    generation: u64,
+    replace_stale: bool,
+) -> Option<u64> {
     let mut active = state.active_download.recover_lock();
-    if active.is_some() {
-        return None;
+    if let Some(current) = active.as_ref() {
+        if !replace_stale || (current.channel == channel && current.generation == generation) {
+            return None;
+        }
     }
     let id = state.next_download_id.fetch_add(1, Ordering::SeqCst) + 1;
-    *active = Some(id);
+    *active = Some(ActiveDownload {
+        id,
+        channel: channel.to_owned(),
+        generation,
+    });
     Some(id)
 }
 
 fn release_download_slot(state: &UpdaterState, slot_id: u64) {
     let mut active = state.active_download.recover_lock();
-    if *active == Some(slot_id) {
+    if active.as_ref().is_some_and(|item| item.id == slot_id) {
         *active = None;
     }
 }
@@ -131,8 +158,25 @@ fn clear_download_slot(state: &UpdaterState) {
     *state.active_download.recover_lock() = None;
 }
 
+#[cfg(test)]
 fn is_download_active(state: &UpdaterState) -> bool {
     state.active_download.recover_lock().is_some()
+}
+
+fn decide_existing_download_action(
+    snapshot: &UpdateProgress,
+    channel: &str,
+) -> ExistingDownloadAction {
+    if snapshot.channel == channel
+        && matches!(
+            snapshot.phase.as_str(),
+            "checking" | "downloading" | "verifying" | "ready"
+        )
+    {
+        ExistingDownloadAction::Attach
+    } else {
+        ExistingDownloadAction::Restart
+    }
 }
 
 /// 读取当前更新进度快照，供独立更新窗口初始化与状态同步使用。
@@ -206,40 +250,25 @@ impl Drop for DownloadActiveGuard {
     }
 }
 
-/// 在后台异步执行安装包下载与校验，立即返回初始进度快照；防止并发重复下载。
-pub fn start_background_download(
+/// 在独立于 HTTP 连接的后台任务中执行多源下载与校验，立即返回初始 `checking` 快照。
+/// 无论由静默下载还是手动更新窗口发起，均复用同一套状态机与槽位保护。
+#[allow(clippy::too_many_arguments)]
+fn spawn_download_task(
     app: tauri::AppHandle,
     origins: Vec<String>,
     data_dir: PathBuf,
     channel: String,
+    generation: u64,
+    slot_id: u64,
     version_hint: Option<String>,
     size_hint: Option<u64>,
-) -> Result<UpdateProgress, String> {
-    manifest_name(&channel)?;
-    let state = app
-        .try_state::<UpdaterState>()
-        .ok_or_else(|| "更新模块未初始化".to_owned())?;
-    let generation = selection(&app, &channel)?;
-    let Some(slot_id) = acquire_download_slot(&state) else {
-        if is_download_active(&state) {
-            let current_snap = progress_snapshot(&app);
-            if current_snap.channel == channel
-                && matches!(
-                    current_snap.phase.as_str(),
-                    "checking" | "downloading" | "verifying"
-                )
-            {
-                return Ok(current_snap);
-            }
-        }
-        return Ok(progress_snapshot(&app));
-    };
-
+    result_tx: Option<tokio::sync::oneshot::Sender<Result<Value, String>>>,
+) -> UpdateProgress {
     let current_version = app.package_info().version.to_string();
     let initial = UpdateProgress {
         phase: "checking".into(),
         channel: channel.clone(),
-        current_version: current_version.clone(),
+        current_version,
         target_version: version_hint.unwrap_or_default(),
         downloaded_bytes: 0,
         total_bytes: size_hint.unwrap_or(0),
@@ -263,27 +292,89 @@ pub fn start_background_download(
         let dummy_client = crate::distribution::client();
         let mut failure = "请在连接设置中配置远程更新服务地址".to_owned();
         for origin in origins {
-            if ensure_selection(&bg_app, &channel, generation).is_err() {
+            if let Err(cancelled) = ensure_selection(&bg_app, &channel, generation) {
+                if let Some(tx) = result_tx {
+                    let _ = tx.send(Err(cancelled));
+                }
                 return;
             }
-            match download_inner(&bg_app, &dummy_client, &origin, &data_dir, &channel).await {
-                Ok(_) => return,
+            match download_inner(&bg_app, &dummy_client, &origin, &data_dir, &channel, generation)
+                .await
+            {
+                Ok(val) => {
+                    if let Some(tx) = result_tx {
+                        let _ = tx.send(Ok(val));
+                    }
+                    return;
+                }
                 Err(message) => failure = message,
             }
         }
-        // 仅在未被取消/未切换通道时写入错误态，避免取消后闪烁报错。
+        // 仅在未被取消/未切换通道时写入错误态，避免取消或切通道后闪烁报错。
         if ensure_selection(&bg_app, &channel, generation).is_ok() {
             let mut failed = progress_snapshot(&bg_app);
             failed.phase = "error".into();
             failed.speed_bps = 0.0;
             failed.eta_seconds = None;
             failed.error = failure.clone();
-            failed.message = failure;
+            failed.message = failure.clone();
             emit_progress(&bg_app, failed);
+        }
+        if let Some(tx) = result_tx {
+            let _ = tx.send(Err(failure));
         }
     });
 
-    Ok(initial)
+    initial
+}
+
+/// 在后台异步执行安装包下载与校验，立即返回初始进度快照；防止并发重复下载，并无缝接管同通道活跃下载。
+pub fn start_background_download(
+    app: tauri::AppHandle,
+    origins: Vec<String>,
+    data_dir: PathBuf,
+    channel: String,
+    version_hint: Option<String>,
+    size_hint: Option<u64>,
+) -> Result<UpdateProgress, String> {
+    manifest_name(&channel)?;
+    if origins.is_empty() {
+        return Err("请在连接设置中配置远程更新服务地址".into());
+    }
+    let state = app
+        .try_state::<UpdaterState>()
+        .ok_or_else(|| "更新模块未初始化".to_owned())?;
+    let mut generation = selection(&app, &channel)?;
+    let slot_id = match acquire_download_slot(&state, &channel, generation, true) {
+        Some(id) => id,
+        None => {
+            let current_snap = progress_snapshot(&app);
+            if decide_existing_download_action(&current_snap, &channel)
+                == ExistingDownloadAction::Attach
+            {
+                return Ok(current_snap);
+            }
+            // 同通道槽位正处于 idle/error 的瞬时收尾窗口，推进代次并强制接管重启。
+            generation = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
+            ensure_selection(&app, &channel, generation)?;
+            let Some(id) = acquire_download_slot(&state, &channel, generation, true) else {
+                return Ok(progress_snapshot(&app));
+            };
+            id
+        }
+    };
+
+    Ok(spawn_download_task(
+        app,
+        origins,
+        data_dir,
+        channel,
+        generation,
+        slot_id,
+        version_hint,
+        size_hint,
+        None,
+    ))
 }
 
 fn stable_channel() -> String {
@@ -423,7 +514,17 @@ pub fn invalidate(app: &tauri::AppHandle) {
     if let Some(state) = app.try_state::<UpdaterState>() {
         state.generation.fetch_add(1, Ordering::SeqCst);
         *state.ready_file.recover_lock() = None;
+        clear_download_slot(&state);
     }
+    emit_progress(
+        app,
+        UpdateProgress {
+            phase: "idle".into(),
+            channel: crate::desktop::preferences(app).update_channel,
+            current_version: app.package_info().version.to_string(),
+            ..Default::default()
+        },
+    );
 }
 
 fn selection(app: &tauri::AppHandle, channel: &str) -> Result<u64, String> {
@@ -667,24 +768,38 @@ pub async fn check(
     }))
 }
 
-pub async fn download(
-    app: &tauri::AppHandle,
-    client: &reqwest::Client,
-    origin: &str,
-    data_dir: &Path,
-    channel: &str,
+/// 供静默下载 HTTP 接口调用：实际下载在独立后台任务中运行，
+/// 即便主窗口被独立更新窗口销毁导致连接断开，下载仍会继续推进进度并落入终态。
+pub async fn download_origins(
+    app: tauri::AppHandle,
+    origins: Vec<String>,
+    data_dir: PathBuf,
+    channel: String,
 ) -> Result<Value, String> {
+    manifest_name(&channel)?;
+    if origins.is_empty() {
+        return Err("请在连接设置中配置远程更新服务地址".into());
+    }
     let state = app
         .try_state::<UpdaterState>()
         .ok_or_else(|| "更新模块未初始化".to_owned())?;
-    let Some(slot_id) = acquire_download_slot(&state) else {
+    let generation = selection(&app, &channel)?;
+    let Some(slot_id) = acquire_download_slot(&state, &channel, generation, true) else {
         return Err("已有更新下载任务正在进行中，请稍候".into());
     };
-    let _guard = DownloadActiveGuard {
-        app: app.clone(),
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    spawn_download_task(
+        app,
+        origins,
+        data_dir,
+        channel,
+        generation,
         slot_id,
-    };
-    download_inner(app, client, origin, data_dir, channel).await
+        None,
+        None,
+        Some(tx),
+    );
+    rx.await.map_err(|_| "更新下载任务意外中断".to_owned())?
 }
 
 async fn download_inner(
@@ -693,8 +808,9 @@ async fn download_inner(
     origin: &str,
     data_dir: &Path,
     channel: &str,
+    generation: u64,
 ) -> Result<Value, String> {
-    let generation = selection(app, channel)?;
+    ensure_selection(app, channel, generation)?;
     let current = app.package_info().version.to_string();
     let client = crate::distribution::client();
     let meta_url = format!(
@@ -773,6 +889,25 @@ async fn download_inner(
             .unwrap_or(false);
 
     if !already_valid {
+        emit_progress(
+            app,
+            UpdateProgress {
+                phase: "checking".into(),
+                channel: channel.to_owned(),
+                current_version: current.clone(),
+                target_version: manifest.version.clone(),
+                downloaded_bytes: 0,
+                total_bytes: file.size,
+                speed_bps: 0.0,
+                eta_seconds: None,
+                percent: 0.0,
+                source_index: 0,
+                source_count: 0,
+                install_mode: install_mode.clone(),
+                message: "正在解析高速下载线路…".into(),
+                error: String::new(),
+            },
+        );
         let logical_path = format!(
             "/desktop-updates/{}/versions/{}/{}",
             platform_path(),
@@ -1314,12 +1449,7 @@ async fn download_candidate(
     source_index: usize,
     source_count: usize,
 ) -> Result<(), String> {
-    let mut response = client
-        .get(address)
-        .timeout(Duration::from_secs(180))
-        .send()
-        .await
-        .map_err(|_| "安装包下载失败")?;
+    let mut response = send_download_request(client, address, DOWNLOAD_HEADER_TIMEOUT).await?;
     if !response.status().is_success() || response.content_length().is_some_and(|n| n > file.size) {
         return Err("安装包不可用或大小异常".into());
     }
@@ -1335,7 +1465,7 @@ async fn download_candidate(
     let mut last_bytes = 0_u64;
     let mut smooth_speed = 0.0_f64;
 
-    while let Some(chunk) = response.chunk().await.map_err(|_| "安装包下载中断")? {
+    while let Some(chunk) = read_download_chunk(&mut response, DOWNLOAD_CHUNK_TIMEOUT).await? {
         ensure_selection(app, channel, generation)?;
         size = size
             .checked_add(chunk.len() as u64)
@@ -1428,6 +1558,29 @@ async fn download_candidate(
         .await
         .map_err(|_| "提交安装包失败")?;
     Ok(())
+}
+
+// 单独控制首包与分片超时，不设总时长硬上限：慢源能快速切换备用线路，慢网速大包也不会被误中断。
+async fn send_download_request(
+    client: &reqwest::Client,
+    address: &str,
+    header_timeout: Duration,
+) -> Result<reqwest::Response, String> {
+    tokio::time::timeout(header_timeout, client.get(address).send())
+        .await
+        .map_err(|_| "安装包下载连接超时".to_owned())?
+        .map_err(|_| "安装包下载失败".to_owned())
+}
+
+async fn read_download_chunk(
+    response: &mut reqwest::Response,
+    chunk_timeout: Duration,
+) -> Result<Option<Vec<u8>>, String> {
+    let chunk = tokio::time::timeout(chunk_timeout, response.chunk())
+        .await
+        .map_err(|_| "安装包下载响应超时".to_owned())?
+        .map_err(|_| "安装包下载中断".to_owned())?;
+    Ok(chunk.map(|bytes| bytes.to_vec()))
 }
 
 // 临时下载即使取消或失败也清理；成功重命名后原路径已不存在。
@@ -1547,23 +1700,113 @@ mod tests {
     #[test]
     fn download_slot_prevents_stale_guard_release() {
         let state = UpdaterState::default();
-        let slot_a = acquire_download_slot(&state).expect("任务 A 应抢占槽位");
-        assert!(acquire_download_slot(&state).is_none(), "并发任务必须被互斥拦截");
+        let slot_a =
+            acquire_download_slot(&state, "stable", 1, true).expect("任务 A 应抢占槽位");
+        assert!(
+            acquire_download_slot(&state, "stable", 1, true).is_none(),
+            "同通道同代次并发任务必须被互斥拦截"
+        );
         assert!(is_download_active(&state));
 
         // 模拟 cancel_download 后任务 B 立即重启抢占新槽位
         clear_download_slot(&state);
-        let slot_b = acquire_download_slot(&state).expect("取消后任务 B 应抢占新槽位");
+        let slot_b =
+            acquire_download_slot(&state, "stable", 2, true).expect("取消后任务 B 应抢占新槽位");
         assert_ne!(slot_a, slot_b);
 
         // 任务 A 收尾释放时不能清掉任务 B 的槽位
         release_download_slot(&state, slot_a);
         assert!(is_download_active(&state));
-        assert!(acquire_download_slot(&state).is_none());
+        assert!(acquire_download_slot(&state, "stable", 2, true).is_none());
 
         // 只有任务 B 自己收尾才能释放槽位
         release_download_slot(&state, slot_b);
         assert!(!is_download_active(&state));
-        assert!(acquire_download_slot(&state).is_some());
+        assert!(acquire_download_slot(&state, "stable", 2, true).is_some());
+    }
+
+    #[test]
+    fn download_slot_replaces_stale_channel_and_generation() {
+        let state = UpdaterState::default();
+        let old_slot =
+            acquire_download_slot(&state, "stable", 1, true).expect("旧通道应占住槽位");
+
+        // 同通道同代次仍互斥
+        assert!(acquire_download_slot(&state, "stable", 1, true).is_none());
+
+        // 不同通道或新代次可原子替换陈旧槽位，避免切通道后卡死在旧下载上
+        let beta_slot =
+            acquire_download_slot(&state, "beta", 1, true).expect("切换通道应原子替换旧槽位");
+        assert_ne!(old_slot, beta_slot);
+
+        let newer_gen_slot =
+            acquire_download_slot(&state, "beta", 2, true).expect("新代次应原子替换旧槽位");
+        assert_ne!(beta_slot, newer_gen_slot);
+
+        // 旧任务收尾不会误释放新任务槽位
+        release_download_slot(&state, old_slot);
+        release_download_slot(&state, beta_slot);
+        assert!(acquire_download_slot(&state, "beta", 2, true).is_none());
+
+        release_download_slot(&state, newer_gen_slot);
+        assert!(!is_download_active(&state));
+    }
+
+    #[test]
+    fn existing_download_action_attaches_only_for_same_channel_non_terminal_progress() {
+        for phase in ["checking", "downloading", "verifying", "ready"] {
+            let snap = UpdateProgress {
+                phase: phase.into(),
+                channel: "stable".into(),
+                ..Default::default()
+            };
+            assert_eq!(
+                decide_existing_download_action(&snap, "stable"),
+                ExistingDownloadAction::Attach,
+                "同通道 {phase} 状态应无缝接管"
+            );
+            assert_eq!(
+                decide_existing_download_action(&snap, "beta"),
+                ExistingDownloadAction::Restart,
+                "跨通道 {phase} 状态应重启下载"
+            );
+        }
+        for phase in ["idle", "error"] {
+            let snap = UpdateProgress {
+                phase: phase.into(),
+                channel: "stable".into(),
+                ..Default::default()
+            };
+            assert_eq!(
+                decide_existing_download_action(&snap, "stable"),
+                ExistingDownloadAction::Restart,
+                "同通道 {phase} 状态不应卡住，必须重启"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn download_chunk_timeout_fails_fast_on_stalled_stream() {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1024\r\n\r\n")
+                .await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        });
+
+        let client = reqwest::Client::new();
+        let url = format!("http://{addr}/stall.exe");
+        let mut resp = send_download_request(&client, &url, Duration::from_secs(2))
+            .await
+            .expect("响应头应正常返回");
+        let err = read_download_chunk(&mut resp, Duration::from_millis(120))
+            .await
+            .expect_err("停流响应必须在单分片超时内快速失败");
+        assert!(err.contains("超时"), "实际错误为: {err}");
+        server.abort();
     }
 }

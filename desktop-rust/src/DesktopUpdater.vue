@@ -297,9 +297,9 @@ onMounted(() => {
     }
   }
   void fetchSnapshot()
-  // 低频兜底轮询，防止极端情况下丢事件
+  // 低频兜底轮询，防止极端情况下丢事件或初始短暂处于 idle
   pollTimer = setInterval(() => {
-    if (isActiveTransfer.value) void fetchSnapshot()
+    if (!isReady.value && !isError.value && !isInstalling.value) void fetchSnapshot()
   }, 1500)
 })
 

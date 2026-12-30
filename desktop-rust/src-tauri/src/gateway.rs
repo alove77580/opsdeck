@@ -1423,22 +1423,24 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("."));
             let config = state.config.read().await.clone();
-            let mut failure = "请在连接设置中配置远程更新服务地址".to_owned();
-            for origin in release_origins(&config, target.as_ref()) {
-                match crate::updater::download(
-                    &state.app,
-                    &state.client,
-                    &origin,
-                    &data_dir,
-                    &update_channel,
-                )
-                .await
-                {
-                    Ok(val) => return axum::Json(val).into_response(),
-                    Err(message) => failure = message,
-                }
+            let origins = release_origins(&config, target.as_ref());
+            if origins.is_empty() {
+                return error(
+                    StatusCode::BAD_GATEWAY,
+                    "请在连接设置中配置远程更新服务地址",
+                );
             }
-            return error(StatusCode::BAD_GATEWAY, &failure);
+            return match crate::updater::download_origins(
+                state.app.clone(),
+                origins,
+                data_dir,
+                update_channel,
+            )
+            .await
+            {
+                Ok(val) => axum::Json(val).into_response(),
+                Err(message) => error(StatusCode::BAD_GATEWAY, &message),
+            };
         }
         if action == "update-start" || action == "update-retry" {
             let target = state.target.read().await.clone();
