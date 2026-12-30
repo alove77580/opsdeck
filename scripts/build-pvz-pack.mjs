@@ -376,7 +376,7 @@ export function showPwa() {
     fs.writeFileSync(pwaPath, pwaStub, 'utf8');
   }
 
-  // 4. 移除指向 /pvz2/ 的跳转入口，确保离线包仅包含 PVZ1。
+  // 4. 移除指向 /pvz2/ 的跳转入口，确保离线包仅包含 PVZ1；同时注入 pixi.js/unsafe-eval 以兼容宿主严格 CSP。
   const mainPath = path.join(stageDir, 'src', 'main.ts');
   if (fs.existsSync(mainPath)) {
     let main = fs.readFileSync(mainPath, 'utf8');
@@ -386,7 +386,19 @@ export function showPwa() {
     if (main !== before) {
       console.log('[info] 已从 src/main.ts 移除 PVZ2 跳转链接');
     }
+    if (!main.includes('pixi.js/unsafe-eval')) {
+      main = `import 'pixi.js/unsafe-eval';\n${main}`;
+      console.log('[info] 已在 src/main.ts 注入 pixi.js/unsafe-eval（兼容严格 CSP）');
+    }
     fs.writeFileSync(mainPath, main, 'utf8');
+  }
+  const scenePath = path.join(stageDir, 'src', 'rendering', 'scene.ts');
+  if (fs.existsSync(scenePath)) {
+    const scene = fs.readFileSync(scenePath, 'utf8');
+    if (!scene.includes('pixi.js/unsafe-eval')) {
+      fs.writeFileSync(scenePath, `import 'pixi.js/unsafe-eval';\n${scene}`, 'utf8');
+      console.log('[info] 已在 src/rendering/scene.ts 注入 pixi.js/unsafe-eval（兼容严格 CSP）');
+    }
   }
 }
 
