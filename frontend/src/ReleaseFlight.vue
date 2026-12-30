@@ -1621,6 +1621,7 @@ onUnmounted(() => {
   font-weight: 600;
   padding: 2px 7px;
   border-radius: 999px;
+  white-space: nowrap;
   background: rgba(56, 189, 248, 0.2);
   color: #7dd3fc;
   border: 1px solid rgba(125, 211, 252, 0.35);

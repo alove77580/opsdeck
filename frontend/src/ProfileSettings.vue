@@ -158,7 +158,7 @@ const kindLabels: Record<string, string> = { bark: 'Bark', webhook: 'Webhook', w
 .pf-profile h3{margin:12px 0 2px;font-size:17px;font-weight:600}
 .pf-username{margin:0;font-size:12px;color:var(--text-3)}
 .pf-roles{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;margin:12px 0 0}
-.pf-role{font-size:12px;padding:2px 10px;border-radius:999px;background:var(--violet-bg);color:var(--violet)}
+.pf-role{font-size:12px;padding:2px 10px;border-radius:999px;white-space:nowrap;flex-shrink:0;background:var(--violet-bg);color:var(--violet)}
 .pf-role.muted{background:var(--surface-2);color:var(--text-3)}
 .pf-stats{display:grid;grid-template-columns:1fr 1fr;margin:18px 0 0;border-top:1px solid var(--border);border-bottom:1px solid var(--border)}
 .pf-stats div{padding:12px 0}
@@ -207,7 +207,7 @@ const kindLabels: Record<string, string> = { bark: 'Bark', webhook: 'Webhook', w
 .pf-event-group{display:grid;grid-template-columns:110px minmax(0,1fr);gap:12px;padding:6px 0;align-items:start}
 .pf-event-label{font-size:12px;color:var(--text-3);padding-top:5px}
 .pf-chips{display:flex;flex-wrap:wrap;gap:6px}
-.pf-chip{display:inline-flex;align-items:center;gap:4px;min-height:0;height:26px;padding:0 10px;border-radius:999px;border:1px solid var(--border-strong);background:var(--surface);color:var(--text-2);font-size:12px}
+.pf-chip{display:inline-flex;align-items:center;gap:4px;min-height:0;height:26px;padding:0 10px;border-radius:999px;border:1px solid var(--border-strong);background:var(--surface);color:var(--text-2);font-size:12px;white-space:nowrap;flex-shrink:0}
 .pf-chip:hover:not(:disabled){border-color:var(--accent);color:var(--accent)}
 .pf-chip[aria-pressed=true]{background:var(--accent-soft);border-color:var(--accent);color:var(--accent);font-weight:500}
 .pf-add{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:4px 0 0}

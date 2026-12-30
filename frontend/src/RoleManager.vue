@@ -312,7 +312,7 @@ const routePagination = usePagination(filteredRoutes, () => `${routeQuery.value}
 .rm-head h3{margin:0;font-size:16px;font-weight:600;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .rm-head p{margin:4px 0 0;font-size:12px;color:var(--text-3)}
 .rm-head code{font-size:12px;background:var(--surface-2);padding:1px 6px;border-radius:4px}
-.rm-chip{font-size:11px;font-weight:400;padding:1px 8px;border-radius:999px;background:var(--surface-2);color:var(--text-3)}
+.rm-chip{display:inline-flex;align-items:center;font-size:11px;font-weight:400;padding:1px 8px;border-radius:999px;white-space:nowrap;flex-shrink:0;background:var(--surface-2);color:var(--text-3)}
 .rm-chip.warn{background:var(--warn-bg);color:var(--warn)}
 .rm-chip.muted{background:var(--surface-3)}
 .rm-notice{display:flex;gap:8px;align-items:flex-start;margin:12px 20px 0;padding:10px 12px;border-radius:var(--radius);background:var(--surface-2);color:var(--text-2);font-size:12px;line-height:1.6}
@@ -334,7 +334,7 @@ const routePagination = usePagination(filteredRoutes, () => `${routeQuery.value}
 .rm-tabs{display:flex;gap:24px;padding:0 20px;margin-top:12px;border-bottom:1px solid var(--border)}
 .rm-tabs button{position:relative;border:0;border-radius:0;background:none;padding:10px 0;min-height:0;height:auto;color:var(--text-3);font-size:13px;display:inline-flex;align-items:center;gap:6px;border-bottom:2px solid transparent;margin-bottom:-1px}
 .rm-tabs button[aria-selected=true]{color:var(--text-1);font-weight:500;border-bottom-color:var(--accent)}
-.rm-badge{font-size:11px;min-width:20px;padding:0 6px;border-radius:999px;background:var(--surface-2);color:var(--text-3);font-weight:400}
+.rm-badge{font-size:11px;min-width:20px;padding:0 6px;border-radius:999px;white-space:nowrap;flex-shrink:0;background:var(--surface-2);color:var(--text-3);font-weight:400}
 .rm-tabs button[aria-selected=true] .rm-badge{background:var(--accent-soft);color:var(--accent)}
 .rm-dot{width:6px;height:6px;border-radius:50%;background:var(--warn)}
 .rm-pane{padding:16px 20px}
@@ -342,7 +342,7 @@ const routePagination = usePagination(filteredRoutes, () => `${routeQuery.value}
 .rm-toolbar .rm-search{width:260px;margin:0}
 .rm-check{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-2);margin:0;white-space:nowrap;cursor:pointer}
 .rm-legend{margin-left:auto;font-size:12px;color:var(--text-4);display:inline-flex;align-items:center;gap:6px}
-.rm-tag{display:inline-block;font-size:10px;line-height:16px;padding:0 5px;border-radius:3px;margin-right:6px;vertical-align:1px;font-weight:500}
+.rm-tag{display:inline-block;font-size:10px;line-height:16px;padding:0 5px;border-radius:3px;margin-right:6px;vertical-align:1px;font-weight:500;white-space:nowrap;flex-shrink:0}
 .rm-tag.page{background:var(--info-bg);color:var(--info)}
 .rm-tag.action{background:var(--violet-bg);color:var(--violet)}
 .rm-legend .rm-tag{margin:0 0 0 6px}
