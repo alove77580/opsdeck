@@ -71,7 +71,9 @@ body.stealth-mode #terminal-log,
 body.stealth-mode #term-conn-info,
 body.stealth-mode #online-sidebar-box,
 body.stealth-mode .act-badge,
-body.stealth-mode .mode-mini-pill {
+body.stealth-mode .mode-mini-pill,
+body.stealth-mode .chat-overlay-root,
+body.stealth-mode .chat-toolbar-group {
   display: none !important;
 }
 
@@ -3538,6 +3540,101 @@ body[data-theme="jsdesign"] .mode-mini-pill {
   display: flex;
   gap: 6px;
   flex-shrink: 0;
+}
+
+.stage-overlay-host {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.chat-toolbar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.chat-unread-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  margin-left: 3px;
+  border-radius: 999px;
+  background: #ef4444;
+  color: #fff;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.lounge-quick-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lounge-quick-card strong {
+  font-size: 12px;
+  color: var(--text-main);
+}
+
+.lounge-quick-card small {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.lobby-stage-card.is-lounge-card {
+  width: min(860px, 100%);
+  height: min(100%, 640px);
+  padding: 16px;
+  gap: 10px;
+}
+
+.lounge-member-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.lounge-member-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-editor);
+  font-size: 11px;
+  color: var(--text-main);
+}
+
+.lounge-member-pill em {
+  font-style: normal;
+  font-size: 10px;
+  color: var(--tok-blue);
+}
+
+.lounge-member-pill.offline {
+  opacity: 0.6;
+}
+
+.lounge-switch-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.lounge-switch-label {
+  font-size: 11px;
+  color: var(--text-muted);
 }
 
 /* 联机大厅主舞台等待卡 */

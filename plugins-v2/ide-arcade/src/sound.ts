@@ -91,6 +91,41 @@ export function playInviteAcceptedSound(muted = false): void {
   }
 }
 
+/**
+ * 收到房间聊天消息时的轻柔气泡音（单音 G5，极轻不打扰办公）。
+ */
+export function playChatPopSound(muted = false): void {
+  if (muted) return
+  try {
+    const ctx = getAudioContext()
+    if (!ctx) return
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => { /* ignore */ })
+    }
+    scheduleTone(ctx, 783.99, 0, 0.085, 0.055, 'sine')
+  } catch {
+    /* ignore audio errors */
+  }
+}
+
+/**
+ * 收到搞笑挑衅语录时的俏皮双音（E5 -> B5，轻快短促）。
+ */
+export function playTauntSound(muted = false): void {
+  if (muted) return
+  try {
+    const ctx = getAudioContext()
+    if (!ctx) return
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => { /* ignore */ })
+    }
+    scheduleTone(ctx, 659.25, 0, 0.09, 0.065, 'triangle')
+    scheduleTone(ctx, 987.77, 0.07, 0.13, 0.06, 'sine')
+  } catch {
+    /* ignore audio errors */
+  }
+}
+
 export function disposeAudio(): void {
   if (!sharedCtx) return
   const ctx = sharedCtx

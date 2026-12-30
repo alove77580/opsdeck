@@ -219,6 +219,7 @@ export function getOnlineGroupKey(gameKey: string): OnlineGroupKey {
 }
 
 export function getPlayerRangeLabel(gameKey: string): string {
+  if (gameKey === "lounge") return "2–6 人";
   const meta = GAMES_BY_KEY[gameKey];
   if (!meta || meta.soloOnly || meta.maxPlayers <= 1) return "单人";
   if (meta.maxPlayers === 2) return "2 人";
@@ -226,6 +227,7 @@ export function getPlayerRangeLabel(gameKey: string): string {
 }
 
 export function getOnlineGroupLabel(gameKey: string): string {
+  if (gameKey === "lounge") return "闲聊大厅";
   const meta = GAMES_BY_KEY[gameKey];
   if (!meta || meta.soloOnly || meta.maxPlayers < 2) return "纯单机";
   if (meta.maxPlayers === 2) return "双人对战";

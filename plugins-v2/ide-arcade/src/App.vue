@@ -1,6 +1,32 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import PluginWindowChrome from '../../shared/PluginWindowChrome.vue'
+import ChatOverlay from './ChatOverlay.vue'
+import {
+  CHAT_ACTION_TYPE,
+  ChatGuard,
+  DANMAKU_DURATION_MS,
+  generateChatMsgId,
+  loadCustomPhrasesFromStorage,
+  MAX_CUSTOM_PHRASE_CHARS,
+  MAX_CUSTOM_PHRASES,
+  MAX_DANMAKU_ITEMS,
+  MAX_HISTORY_MESSAGES,
+  parseIncomingChatPayload,
+  pickAiReply,
+  sanitizeChatText,
+  saveCustomPhrasesToStorage,
+  type ChatKind,
+  type ChatMessage,
+  type ChatPayload
+} from './chatEngine'
+import {
+  LOUNGE_GAME_KEY,
+  LOUNGE_GAME_TITLE,
+  LOUNGE_MAX_PLAYERS,
+  TAUNTS_BY_ID,
+  type TauntCategoryKey
+} from './chatPresets'
 import {
   GAMES_BY_KEY,
   GAMES_MANIFEST,
@@ -24,7 +50,7 @@ import {
   type PresenceStatus,
   type RoomSnapshot
 } from './onlineClient'
-import { disposeAudio, playInviteAcceptedSound, unlockAudio } from './sound'
+import { disposeAudio, playChatPopSound, playInviteAcceptedSound, playTauntSound, unlockAudio } from './sound'
 import {
   clearLocalStats,
   loadLocalStats,
@@ -36,6 +62,9 @@ import { STEALTH_JAVA_CODE, STEALTH_TS_CODE, THEME_BRAND } from './themes'
 const THEME_KEY = 'ide_arcade_theme_v1'
 const NICK_KEY = 'ide_arcade_nickname_v1'
 const MUTED_KEY = 'ide_arcade_muted_v1'
+const CHAT_CUSTOM_KEY = 'ide_arcade_chat_custom_v1'
+const CHAT_PREFS_KEY = 'ide_arcade_chat_prefs_v1'
+const LOUNGE_QUICK_GAMES = ['gomoku', 'doudizhu', 'mahjong', 'bomberman', 'drawguess'] as const
 
 type GameMode = 'ai' | 'local' | 'solo' | 'online'
 type SideTab = 'explorer' | 'online' | 'stats' | 'info'
@@ -82,6 +111,20 @@ function readInitialMuted(): boolean {
   }
 }
 
+function readInitialChatPrefs(): { danmaku: boolean; logStyle: boolean } {
+  try {
+    const raw = window.localStorage.getItem(CHAT_PREFS_KEY)
+    if (!raw) return { danmaku: true, logStyle: false }
+    const parsed = JSON.parse(raw) as Partial<{ danmaku: boolean; logStyle: boolean }>
+    return {
+      danmaku: parsed.danmaku !== false,
+      logStyle: Boolean(parsed.logStyle)
+    }
+  } catch {
+    return { danmaku: true, logStyle: false }
+  }
+}
+
 const onlineClient = new OnlineLanClient()
 
 const currentTheme = ref<ThemeKey>(readInitialTheme())
@@ -121,6 +164,36 @@ const unsubscribers: Array<() => void> = []
 const stageRef = ref<HTMLDivElement | null>(null)
 const editorTabsRef = ref<HTMLDivElement | null>(null)
 const terminalLogRef = ref<HTMLDivElement | null>(null)
+const chatOverlayRef = ref<InstanceType<typeof ChatOverlay> | null>(null)
+const loungeChatRef = ref<InstanceType<typeof ChatOverlay> | null>(null)
+
+// 通用聊天与快捷挑衅状态（方案 B：纯插件层实现，双端限流保护重放日志）
+const initialChatPrefs = readInitialChatPrefs()
+const chatGuard = new ChatGuard()
+const chatMessages = ref<ChatMessage[]>([])
+const danmakuItems = ref<Array<{ id: string; fromName: string; text: string; kind: ChatKind; self?: boolean; ai?: boolean }>>([])
+const chatDrawerOpen = ref(false)
+const chatTauntOpen = ref(false)
+const chatDanmakuEnabled = ref(initialChatPrefs.danmaku)
+const chatLogStyle = ref(initialChatPrefs.logStyle)
+const chatUnreadCount = ref(0)
+const chatCustomPhrases = ref<string[]>(loadCustomPhrasesFromStorage(CHAT_CUSTOM_KEY))
+const chatTauntRemainMs = ref(0)
+const chatTextRemainMs = ref(0)
+const chatQuotaUsed = ref(0)
+
+let chatSending = false
+let recoveredReplayRoomId: string | null = null
+let recoveredReplayRoundId: number | null = null
+let recoveredRoomStatesLeft = 0
+let suppressReplayChatUntilMs = 0
+let hostClockOffsetMs: number | null = null
+const STALE_CHAT_AGE_MS = 2500
+const RECOVERED_SUPPRESS_FALLBACK_MS = 5000
+let lastChatContextKey: string | null = null
+let aiReplyTimer: number | null = null
+let chatCooldownTimer: number | null = null
+const danmakuTimers = new Map<string, number>()
 
 let activeInstance: LegacyGameInstance | null = null
 let extraBtnHandler: (() => void) | null = null
@@ -197,8 +270,17 @@ const isSoloOnly = computed(() => Boolean(currentMeta.value.soloOnly))
 const currentOnlineSupported = computed(() => isOnlineSupported(currentGameKey.value))
 const isDesignTheme = computed(() => currentTheme.value === 'design' || currentTheme.value === 'jsdesign')
 const isHost = computed(() => room.value?.myRole === 'host')
+const isLoungeRoom = computed(() => Boolean(room.value && room.value.gameKey === LOUNGE_GAME_KEY))
+const isPlayingRoomRound = computed(() => Boolean(room.value && room.value.phase === 'playing' && !isLoungeRoom.value))
 const isRoomLobbyView = computed(() => currentMode.value === 'online' && Boolean(room.value && room.value.phase === 'lobby'))
 const isRoomPlaying = computed(() => currentMode.value === 'online' && Boolean(room.value && room.value.phase === 'playing'))
+const chatChannelLabel = computed(() => {
+  if (isLoungeRoom.value && room.value) return `${LOUNGE_GAME_TITLE} #${room.value.roomCode}`
+  if (room.value) return `房间 #${room.value.roomCode}`
+  return '单机嘴炮'
+})
+const chatSoloHint = computed(() => (room.value ? '' : '当前未在房间内；发挑衅可触发 AI 回击'))
+const chatTauntRemainSec = computed(() => Math.ceil(chatTauntRemainMs.value / 1000))
 const sortedMembers = computed(() =>
   room.value ? [...room.value.members].sort((a, b) => a.seat - b.seat) : []
 )
@@ -207,6 +289,7 @@ const onlinePeerCount = computed(() => remotePeers.value.length)
 const roomFull = computed(() => Boolean(room.value && room.value.members.length >= room.value.maxPlayers))
 
 const modeBadgeText = computed(() => {
+  if (isLoungeRoom.value && room.value) return `MODE: ROOM · ${room.value.roomCode}`
   if (currentMeta.value.standaloneWindow) return 'MODE: 3D WINDOW'
   if (currentMode.value === 'online') {
     if (room.value) return `MODE: LAN · ${room.value.roomCode}`
@@ -225,6 +308,7 @@ const sidebarTitle = computed(() => {
 })
 
 const crumbText = computed(() => {
+  if (isLoungeRoom.value) return `${brand.value.crumbPrefix}dev-room`
   return brand.value.crumbPrefix + (brand.value.files[currentGameKey.value] || currentMeta.value.themeFiles.vscode)
 })
 
@@ -234,13 +318,14 @@ const windowSubtitleText = computed(() => (stealthMode.value ? brand.value.steal
 
 const titlebarFileText = computed(() => {
   if (stealthMode.value) return `${brand.value.project} — ${brand.value.stealthTab}`
+  if (isLoungeRoom.value) return `${brand.value.project} — dev-room`
   return `${brand.value.project} — ${brand.value.files[currentGameKey.value] || currentMeta.value.themeFiles.vscode}`
 })
 
 const stealthCode = computed(() => (currentTheme.value === 'idea' ? STEALTH_JAVA_CODE : STEALTH_TS_CODE))
 
 const canStartGame = computed(() => {
-  if (!room.value || !isHost.value || room.value.phase !== 'lobby') return false
+  if (!room.value || !isHost.value || room.value.phase !== 'lobby' || isLoungeRoom.value) return false
   return room.value.fillWithAi || room.value.members.length >= 2
 })
 
@@ -376,6 +461,12 @@ function toggleStealth(force?: boolean): void {
   if (next) {
     prevSideBeforeStealth = activeSide.value
     activeSide.value = 'explorer'
+    chatDrawerOpen.value = false
+    chatTauntOpen.value = false
+    clearDanmaku()
+    clearAiReplyTimer()
+    chatOverlayRef.value?.blurInputs()
+    loungeChatRef.value?.blurInputs()
   } else {
     activeSide.value = prevSideBeforeStealth
   }
@@ -387,6 +478,381 @@ function toggleStealth(force?: boolean): void {
     syncProfileStatus()
   }
 }
+
+// ================= 通用聊天、快捷挑衅与弹幕 =================
+function persistChatPrefs(): void {
+  try {
+    window.localStorage.setItem(
+      CHAT_PREFS_KEY,
+      JSON.stringify({ danmaku: chatDanmakuEnabled.value, logStyle: chatLogStyle.value })
+    )
+  } catch { /* ignore */ }
+}
+
+function clearAiReplyTimer(): void {
+  if (aiReplyTimer !== null) {
+    window.clearTimeout(aiReplyTimer)
+    aiReplyTimer = null
+  }
+}
+
+function stopCooldownTicker(): void {
+  if (chatCooldownTimer !== null) {
+    window.clearInterval(chatCooldownTimer)
+    chatCooldownTimer = null
+  }
+}
+
+function refreshCooldownState(): void {
+  const now = Date.now()
+  const tRemain = chatGuard.getTauntRemainingMs(now)
+  const xRemain = chatGuard.getTextRemainingMs(now)
+  chatTauntRemainMs.value = tRemain
+  chatTextRemainMs.value = xRemain
+  chatQuotaUsed.value = chatGuard.getRoundQuotaUsed()
+  if (tRemain <= 0 && xRemain <= 0) {
+    stopCooldownTicker()
+  }
+}
+
+function ensureCooldownTicker(): void {
+  refreshCooldownState()
+  if (chatCooldownTimer === null && (chatTauntRemainMs.value > 0 || chatTextRemainMs.value > 0)) {
+    chatCooldownTimer = window.setInterval(refreshCooldownState, 250)
+  }
+}
+
+function clearDanmaku(): void {
+  for (const timer of danmakuTimers.values()) {
+    window.clearTimeout(timer)
+  }
+  danmakuTimers.clear()
+  danmakuItems.value = []
+}
+
+function pushDanmaku(msg: ChatMessage): void {
+  if (!chatDanmakuEnabled.value || stealthMode.value || isLoungeRoom.value) return
+  const id = `${msg.msgId}_${Math.random().toString(36).slice(2, 5)}`
+  const next = [
+    ...danmakuItems.value,
+    { id, fromName: msg.fromName, text: msg.text, kind: msg.kind, self: msg.self, ai: msg.ai }
+  ]
+  while (next.length > MAX_DANMAKU_ITEMS) {
+    const removed = next.shift()
+    if (removed) {
+      const oldTimer = danmakuTimers.get(removed.id)
+      if (oldTimer !== undefined) {
+        window.clearTimeout(oldTimer)
+        danmakuTimers.delete(removed.id)
+      }
+    }
+  }
+  danmakuItems.value = next
+  const timer = window.setTimeout(() => {
+    danmakuTimers.delete(id)
+    danmakuItems.value = danmakuItems.value.filter((item) => item.id !== id)
+  }, DANMAKU_DURATION_MS)
+  danmakuTimers.set(id, timer)
+}
+
+function appendChatMessage(msg: ChatMessage): void {
+  const next = [...chatMessages.value, msg]
+  if (next.length > MAX_HISTORY_MESSAGES) {
+    next.splice(0, next.length - MAX_HISTORY_MESSAGES)
+  }
+  chatMessages.value = next
+  if (chatLogStyle.value) {
+    addLog(`chat.${msg.self ? 'me' : msg.fromName}: ${msg.text}`, msg.kind === 'taunt' ? 'warn' : 'info')
+  }
+  pushDanmaku(msg)
+  if (!msg.self) {
+    if (!chatDrawerOpen.value && !isLoungeRoom.value) {
+      chatUnreadCount.value = Math.min(99, chatUnreadCount.value + 1)
+    }
+    if (!muted.value && !stealthMode.value && (!chatDrawerOpen.value || msg.kind === 'taunt')) {
+      if (msg.kind === 'taunt') playTauntSound(false)
+      else playChatPopSound(false)
+    }
+  }
+}
+
+function clearRecoveredReplaySuppression(): void {
+  recoveredReplayRoomId = null
+  recoveredReplayRoundId = null
+  recoveredRoomStatesLeft = 0
+  suppressReplayChatUntilMs = 0
+}
+
+function isSuppressingRecoveredReplay(now = Date.now()): boolean {
+  if (recoveredRoomStatesLeft <= 0) return false
+  if (now >= suppressReplayChatUntilMs) {
+    clearRecoveredReplaySuppression()
+    return false
+  }
+  return true
+}
+
+function syncChatRoomContext(nextContextKey: string): void {
+  if (nextContextKey === lastChatContextKey) return
+  lastChatContextKey = nextContextKey
+  clearRecoveredReplaySuppression()
+  hostClockOffsetMs = null
+  clearAiReplyTimer()
+  clearDanmaku()
+  chatMessages.value = []
+  chatUnreadCount.value = 0
+  chatDrawerOpen.value = false
+  chatTauntOpen.value = false
+  chatGuard.resetAll()
+  refreshCooldownState()
+}
+
+function updateHostClockOffset(hostTs: number | undefined, localNow = Date.now()): void {
+  if (typeof hostTs !== 'number' || !Number.isFinite(hostTs)) return
+  if (room.value?.myRole === 'host') {
+    hostClockOffsetMs = 0
+    return
+  }
+  const candidate = hostTs - localNow
+  // 仅向更大的偏移单调校准：历史重放消息的 hostTs 更小，不会拉低真实时钟偏移。
+  if (hostClockOffsetMs === null || candidate > hostClockOffsetMs) {
+    hostClockOffsetMs = candidate
+  }
+}
+
+function isStaleHostTimestamp(hostTs: number | undefined, localNow = Date.now()): boolean {
+  if (typeof hostTs !== 'number' || !Number.isFinite(hostTs)) return false
+  const offset = room.value?.myRole === 'host' ? 0 : hostClockOffsetMs
+  if (offset === null) return false
+  const estimatedAgeMs = (localNow + offset) - hostTs
+  return estimatedAgeMs > STALE_CHAT_AGE_MS
+}
+
+function onChatToolbarKeydown(e: KeyboardEvent): void {
+  if (e.code === 'Escape' || e.key === 'Escape') return
+  e.stopPropagation()
+}
+
+function toggleChatDrawer(): void {
+  unlockAudio()
+  const next = !chatDrawerOpen.value
+  chatDrawerOpen.value = next
+  if (next) {
+    chatTauntOpen.value = false
+    chatUnreadCount.value = 0
+  }
+}
+
+function toggleTauntPopover(): void {
+  unlockAudio()
+  const next = !chatTauntOpen.value
+  chatTauntOpen.value = next
+  if (next) {
+    chatDrawerOpen.value = false
+  }
+}
+
+function toggleChatDanmaku(): void {
+  chatDanmakuEnabled.value = !chatDanmakuEnabled.value
+  if (!chatDanmakuEnabled.value) clearDanmaku()
+  persistChatPrefs()
+  showToast(chatDanmakuEnabled.value ? '已开启顶部弹幕' : '已关闭顶部弹幕', 'info')
+}
+
+function toggleChatLogStyle(): void {
+  chatLogStyle.value = !chatLogStyle.value
+  persistChatPrefs()
+  showToast(chatLogStyle.value ? '已切换为日志风（同步写入终端）' : '已切换为气泡风', 'info')
+}
+
+function handleAddCustomPhrase(raw: string): void {
+  const clean = sanitizeChatText(raw, MAX_CUSTOM_PHRASE_CHARS, 120)
+  if (!clean) return
+  if (chatCustomPhrases.value.length >= MAX_CUSTOM_PHRASES) {
+    showToast(`最多添加 ${MAX_CUSTOM_PHRASES} 条自定义语录`, 'warn')
+    return
+  }
+  if (chatCustomPhrases.value.includes(clean)) {
+    showToast('已存在相同语录', 'info')
+    return
+  }
+  chatCustomPhrases.value = [...chatCustomPhrases.value, clean]
+  saveCustomPhrasesToStorage(CHAT_CUSTOM_KEY, chatCustomPhrases.value)
+  showToast('已保存自定义语录', 'ok')
+}
+
+function handleRemoveCustomPhrase(index: number): void {
+  if (index < 0 || index >= chatCustomPhrases.value.length) return
+  const next = [...chatCustomPhrases.value]
+  next.splice(index, 1)
+  chatCustomPhrases.value = next
+  saveCustomPhrasesToStorage(CHAT_CUSTOM_KEY, next)
+}
+
+function scheduleSoloAiReply(category: TauntCategoryKey | 'custom' | 'text'): void {
+  clearAiReplyTimer()
+  const delay = 650 + Math.floor(Math.random() * 320)
+  aiReplyTimer = window.setTimeout(() => {
+    aiReplyTimer = null
+    if (stealthMode.value || room.value) return
+    const replyText = pickAiReply(category)
+    appendChatMessage({
+      msgId: generateChatMsgId('ai'),
+      fromPeerId: '__local_ai__',
+      fromName: 'AI 选手',
+      fromSeat: -1,
+      kind: 'taunt',
+      text: replyText,
+      ts: Date.now(),
+      ai: true,
+      scope: 'solo'
+    })
+  }, delay)
+}
+
+async function dispatchChat(
+  kind: ChatKind,
+  rawText: string,
+  meta?: { quickId?: string; category?: TauntCategoryKey | 'custom' }
+): Promise<void> {
+  unlockAudio()
+  if (chatSending) return
+  const inRoom = Boolean(room.value && onlineClient.supported)
+  const playingRound = isPlayingRoomRound.value
+  const check = chatGuard.checkSend(kind, rawText, { isPlayingRound: playingRound })
+  if (!check.ok || !check.text) {
+    if (check.message) showToast(check.message, 'warn')
+    ensureCooldownTicker()
+    return
+  }
+  const msgId = generateChatMsgId(kind === 'taunt' ? 'tq' : 'cm')
+  const now = Date.now()
+  const payload: ChatPayload = {
+    msgId,
+    kind,
+    text: check.text,
+    ...(meta?.quickId ? { quickId: meta.quickId } : {}),
+    fromName: sanitizeChatText(nickname.value, 16, 48) || '我',
+    ts: now
+  }
+
+  if (inRoom && room.value) {
+    const capturedRoomId = room.value.roomId
+    const capturedSeat = room.value.mySeat
+    const capturedScope: 'room' | 'lounge' = isLoungeRoom.value ? 'lounge' : 'room'
+    chatSending = true
+    try {
+      const res = await onlineClient.sendAction(CHAT_ACTION_TYPE, payload)
+      // 若发送期间已切房或离房，丢弃旧房间回显，防止污染新会话。
+      if (!room.value || room.value.roomId !== capturedRoomId) return
+      if (res?.throttled) {
+        showToast('发送太快啦，请稍后再试', 'warn')
+        return
+      }
+      chatGuard.commitSend(kind, check.text, msgId, { isPlayingRound: playingRound, now })
+      ensureCooldownTicker()
+      appendChatMessage({
+        msgId,
+        fromPeerId: selfPeerId.value || 'me',
+        fromName: payload.fromName || '我',
+        fromSeat: capturedSeat,
+        kind,
+        text: check.text,
+        quickId: meta?.quickId,
+        ts: now,
+        self: true,
+        scope: capturedScope
+      })
+    } catch (err) {
+      if (room.value && room.value.roomId === capturedRoomId) {
+        showToast(err instanceof Error ? err.message : '发送失败', 'warn')
+      }
+    } finally {
+      chatSending = false
+    }
+    return
+  }
+
+  chatGuard.commitSend(kind, check.text, msgId, { isPlayingRound: false, now })
+  ensureCooldownTicker()
+  appendChatMessage({
+    msgId,
+    fromPeerId: 'me',
+    fromName: payload.fromName || '我',
+    fromSeat: 0,
+    kind,
+    text: check.text,
+    quickId: meta?.quickId,
+    ts: now,
+    self: true,
+    scope: 'solo'
+  })
+  if (kind === 'taunt' && !stealthMode.value) {
+    const replyCat = meta?.category || (meta?.quickId ? TAUNTS_BY_ID[meta.quickId]?.category : undefined) || 'custom'
+    scheduleSoloAiReply(replyCat)
+  }
+}
+
+function handleSendChatText(text: string): void {
+  void dispatchChat('text', text)
+}
+
+function handleSendChatTaunt(payload: { text: string; quickId?: string; category: TauntCategoryKey | 'custom' }): void {
+  void dispatchChat('taunt', payload.text, { quickId: payload.quickId, category: payload.category })
+}
+
+function handleIncomingChatAction(data: { fromPeerId: string; fromSeat: number; payload: unknown; seq?: number; ts?: number }): void {
+  if (selfPeerId.value && data.fromPeerId === selfPeerId.value) return
+  const member = room.value?.members.find((m) => m.peerId === data.fromPeerId)
+  const fallbackName = member?.nickname || `席位 ${data.fromSeat + 1}`
+  const parsed = parseIncomingChatPayload(data.payload, fallbackName)
+  if (!parsed) return
+  const seq = data.seq ?? 0
+  const now = Date.now()
+  // 跨局 recovered 重放（访客端会先收到 game_start 本地附带的 room_state，再在补发结束收到宿主尾部哨兵 room_state）
+  // 及同局离线补发（基于宿主时钟偏移判旧）均只标记已见，避免弹幕/提示音轰炸。
+  if (seq > 0 && isSuppressingRecoveredReplay(now)) {
+    chatGuard.markSeen(parsed.msgId)
+    return
+  }
+  if (seq > 0 && isStaleHostTimestamp(data.ts, now)) {
+    chatGuard.markSeen(parsed.msgId)
+    return
+  }
+  if (seq > 0) {
+    updateHostClockOffset(data.ts, now)
+  }
+  if (!chatGuard.acceptIncoming(data.fromPeerId, parsed.msgId, now)) return
+  appendChatMessage({
+    msgId: parsed.msgId,
+    fromPeerId: data.fromPeerId,
+    fromName: member?.nickname || parsed.fromName || fallbackName,
+    fromSeat: data.fromSeat,
+    kind: parsed.kind,
+    text: parsed.text,
+    quickId: parsed.quickId,
+    ts: parsed.ts,
+    scope: isLoungeRoom.value ? 'lounge' : 'room'
+  })
+}
+
+watch(
+  () => (room.value ? `room:${room.value.roomId}` : `solo:${currentGameKey.value}`),
+  (nextKey) => {
+    syncChatRoomContext(nextKey)
+  },
+  { flush: 'sync' }
+)
+
+watch(
+  () => room.value?.phase ?? null,
+  (nextPhase, prevPhase) => {
+    if (nextPhase !== prevPhase) {
+      chatGuard.resetRoundQuota()
+      refreshCooldownState()
+    }
+  }
+)
 
 function setExtraButton(label: string | null, handler?: () => void): void {
   extraBtnLabel.value = label
@@ -677,6 +1143,7 @@ async function buildStartInitData(gameKey: string): Promise<unknown> {
 
 async function handleRestart(): Promise<void> {
   unlockAudio()
+  if (isLoungeRoom.value) return
   if (currentMode.value === 'online' && room.value) {
     if (!isHost.value) {
       showToast('联机模式仅房主可重开本局', 'info')
@@ -815,6 +1282,36 @@ async function handleCreateRoom(): Promise<void> {
   }
 }
 
+async function handleCreateLounge(): Promise<void> {
+  unlockAudio()
+  if (!onlineClient.supported || roomBusy.value) return
+  if (isLoungeRoom.value) {
+    stealthMode.value = false
+    activeSide.value = 'online'
+    syncBodyFlags()
+    return
+  }
+  roomBusy.value = true
+  try {
+    const res = await onlineClient.createRoom(LOUNGE_GAME_KEY, LOUNGE_GAME_TITLE, LOUNGE_MAX_PLAYERS)
+    room.value = res.room
+    currentGameKey.value = LOUNGE_GAME_KEY
+    currentMode.value = 'online'
+    activeSide.value = 'online'
+    stealthMode.value = false
+    destroyActiveGame()
+    statusBanner.value = `${LOUNGE_GAME_TITLE} #${res.room.roomCode} · 畅聊中`
+    syncBodyFlags()
+    syncProfileStatus()
+    showToast(`已开启${LOUNGE_GAME_TITLE} #${res.room.roomCode}，最多 6 人同聊`, 'ok')
+    addLog(`lan.lounge.create -> ${res.room.roomCode} (max=${LOUNGE_MAX_PLAYERS})`, 'ok')
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '创建研讨室失败', 'warn')
+  } finally {
+    roomBusy.value = false
+  }
+}
+
 function requestLeaveRoom(): void {
   if (!confirmLeaveRoom.value) {
     confirmLeaveRoom.value = true
@@ -835,6 +1332,7 @@ function requestLeaveRoom(): void {
 
 async function doLeaveRoom(silent: boolean): Promise<void> {
   const prevCode = room.value?.roomCode
+  const wasLounge = currentGameKey.value === LOUNGE_GAME_KEY
   room.value = null
   if (onlineClient.supported) {
     try {
@@ -842,6 +1340,7 @@ async function doLeaveRoom(silent: boolean): Promise<void> {
     } catch { /* ignore */ }
   }
   if (!silent) {
+    if (wasLounge) currentGameKey.value = 'gomoku'
     const fallbackMode: GameMode = isSoloOnly.value ? 'solo' : 'ai'
     currentMode.value = fallbackMode
     statusBanner.value = '已离开房间'
@@ -972,10 +1471,12 @@ async function dispatchStartOnlineGame(allowRestart: boolean): Promise<void> {
 }
 
 async function handleStartGame(): Promise<void> {
+  if (isLoungeRoom.value) return
   await dispatchStartOnlineGame(false)
 }
 
 async function restartOnlineGame(): Promise<void> {
+  if (isLoungeRoom.value) return
   await dispatchStartOnlineGame(true)
 }
 
@@ -1230,7 +1731,26 @@ function registerLanEvents(): void {
       if ((nextRoom?.roomId ?? null) !== prevRoomId) {
         joinEpoch++
       }
+      if (recoveredRoomStatesLeft > 0) {
+        const matchesRecovered = Boolean(
+          nextRoom &&
+          nextRoom.roomId === recoveredReplayRoomId &&
+          nextRoom.phase === 'playing' &&
+          (nextRoom.roundId ?? 0) === recoveredReplayRoundId
+        )
+        if (!matchesRecovered) {
+          clearRecoveredReplaySuppression()
+        } else {
+          recoveredRoomStatesLeft -= 1
+          if (recoveredRoomStatesLeft <= 0) {
+            clearRecoveredReplaySuppression()
+          }
+        }
+      }
       room.value = nextRoom
+      if (!nextRoom && currentGameKey.value === LOUNGE_GAME_KEY) {
+        currentGameKey.value = 'gomoku'
+      }
       if (nextRoom && currentMode.value === 'online') {
         currentGameKey.value = nextRoom.gameKey
         if (nextRoom.phase === 'lobby' && prevPhase === 'playing') {
@@ -1311,6 +1831,21 @@ function registerLanEvents(): void {
       stealthMode.value = false
       if ((prevRound !== null && prevRound !== nextRoundId) || (prevRoomRound !== 0 && prevRoomRound !== nextRoundId)) {
         resetOnlineRoundTracking()
+        chatGuard.resetRoundQuota()
+        refreshCooldownState()
+      }
+      if (data.recovered) {
+        recoveredReplayRoomId = normalizedRoom.roomId
+        recoveredReplayRoundId = nextRoundId
+        // 访客端 lan_arcade.rs 处理 game_start 时会先本地补发一次 room_state，随后在动作补发完毕再转发宿主尾部哨兵 room_state。
+        recoveredRoomStatesLeft = normalizedRoom.myRole === 'guest' ? 2 : 1
+        suppressReplayChatUntilMs = Date.now() + RECOVERED_SUPPRESS_FALLBACK_MS
+      } else {
+        clearRecoveredReplaySuppression()
+        hostClockOffsetMs =
+          typeof data.ts === 'number' && Number.isFinite(data.ts)
+            ? (normalizedRoom.myRole === 'host' ? 0 : data.ts - Date.now())
+            : null
       }
       lastOnlineInitData = data.initData
       syncBodyFlags()
@@ -1331,6 +1866,14 @@ function registerLanEvents(): void {
   unsubscribers.push(
     onlineClient.on('game_action', (data) => {
       if (!data) return
+      // 聊天/挑衅消息独立拦截：绝不进入游戏引擎、pendingReplayActions、roundAppliedActions 或推进 appliedActionSeq。
+      if (data.actionType === CHAT_ACTION_TYPE) {
+        handleIncomingChatAction(data)
+        return
+      }
+      if (!isSuppressingRecoveredReplay(Date.now()) && (data.seq ?? 0) > 0) {
+        updateHostClockOffset(data.ts, Date.now())
+      }
       if (selfPeerId.value && data.fromPeerId === selfPeerId.value) return
       const actionRoundId = data.roundId ?? 0
       const actionSeq = data.seq ?? 0
@@ -1365,6 +1908,7 @@ function registerLanEvents(): void {
   unsubscribers.push(
     onlineClient.on('game_end', (data) => {
       const nextRoom = data?.room ? normalizeRoomPerspective(data.room) : null
+      clearRecoveredReplaySuppression()
       if (nextRoom) {
         room.value = nextRoom
       } else if (room.value) {
@@ -1401,11 +1945,14 @@ function registerLanEvents(): void {
   unsubscribers.push(
     onlineClient.on('room_closed', (data) => {
       const reason = data?.reason ? `（${data.reason}）` : ''
+      const wasLounge = currentGameKey.value === LOUNGE_GAME_KEY
       joinEpoch++
+      clearRecoveredReplaySuppression()
       room.value = null
       lastOnlineInitData = null
       resetOnlineRoundTracking()
       destroyActiveGame()
+      if (wasLounge) currentGameKey.value = 'gomoku'
       const fallbackMode: GameMode = isSoloOnly.value ? 'solo' : 'ai'
       currentMode.value = fallbackMode
       statusBanner.value = `房间已关闭${reason}`
@@ -1520,6 +2067,9 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('pointerdown', unlockAudio)
+  clearAiReplyTimer()
+  stopCooldownTicker()
+  clearDanmaku()
   if (leaveConfirmTimer !== null) {
     window.clearTimeout(leaveConfirmTimer)
     leaveConfirmTimer = null
@@ -1906,7 +2456,7 @@ onBeforeUnmount(() => {
                     <!-- 房间操作按钮 -->
                     <div class="room-actions-stack">
                       <button
-                        v-if="isHost && room.phase === 'lobby' && (room.maxPlayers >= 3 || room.members.length < room.maxPlayers)"
+                        v-if="isHost && room.phase === 'lobby' && !isLoungeRoom && (room.maxPlayers >= 3 || room.members.length < room.maxPlayers)"
                         type="button"
                         class="ide-btn full-w"
                         @click="handleToggleFillAi"
@@ -1914,7 +2464,7 @@ onBeforeUnmount(() => {
                         {{ room.fillWithAi ? '✓ 已开启 AI 补齐空位' : '+ 开启 AI 补齐空位' }}
                       </button>
                       <button
-                        v-if="isHost && room.phase === 'lobby'"
+                        v-if="isHost && room.phase === 'lobby' && !isLoungeRoom"
                         type="button"
                         class="ide-btn ide-btn-primary full-w"
                         :disabled="!canStartGame || roomBusy"
@@ -1924,7 +2474,7 @@ onBeforeUnmount(() => {
                         {{ roomBusy ? '启动中…' : '开始对局' }}
                       </button>
                       <button
-                        v-if="isHost && room.phase === 'playing'"
+                        v-if="isHost && room.phase === 'playing' && !isLoungeRoom"
                         type="button"
                         class="ide-btn full-w"
                         @click="handleEndGame"
@@ -1937,13 +2487,25 @@ onBeforeUnmount(() => {
                         :class="{ 'btn-danger-confirm': confirmLeaveRoom }"
                         @click="requestLeaveRoom"
                       >
-                        {{ confirmLeaveRoom ? (isHost ? '再点一次确认解散' : '再点一次确认离开') : (isHost ? '解散房间' : '离开房间') }}
+                        {{ confirmLeaveRoom ? (isHost ? '再点一次确认解散' : '再点一次确认离开') : (isHost ? (isLoungeRoom ? '解散研讨室' : '解散房间') : (isLoungeRoom ? '离开研讨室' : '离开房间')) }}
                       </button>
                     </div>
                   </div>
 
                   <!-- 未建房入口 -->
                   <div v-else class="online-card">
+                    <div class="lounge-quick-card">
+                      <strong>{{ LOUNGE_GAME_TITLE }}（6 人大厅）</strong>
+                      <small>无需开局即可群聊与互丢挑衅语录，lobby 阶段不占对局日志。</small>
+                      <button
+                        type="button"
+                        class="ide-btn full-w"
+                        :disabled="roomBusy"
+                        @click="handleCreateLounge"
+                      >
+                        {{ roomBusy ? '创建中…' : `进入${LOUNGE_GAME_TITLE}（最多 6 人）` }}
+                      </button>
+                    </div>
                     <div v-if="currentOnlineSupported" class="create-room-box">
                       <div class="create-room-info">
                         <strong>{{ currentMeta.short }}</strong>
@@ -2076,8 +2638,8 @@ onBeforeUnmount(() => {
             <!-- 视图 4：插件说明 -->
             <div class="side-view" :class="{ active: activeSide === 'info' }">
               <div class="guide-doc">
-                <h4>// 云舵摸鱼游戏中心 (v1.1.1)</h4>
-                <p>内置 <strong>19 款</strong>经典休闲与棋牌游戏，支持单机 AI、本地双人同屏以及 <strong>原生局域网联机</strong>。</p>
+                <h4>// 云舵摸鱼游戏中心 (v1.2.0)</h4>
+                <p>内置 <strong>19 款</strong>经典休闲与棋牌游戏，支持单机 AI、本地双人同屏、<strong>原生局域网联机</strong>以及全游戏通用聊天与快捷挑衅（含 6 人「开发研讨室」闲聊大厅与双端限流防刷）。</p>
                 <h4>// 局域网自动发现与邀请</h4>
                 <p>自动发现同网段在线同事，支持手动输入 <code>IP</code> 或 <code>IP:端口</code> 探测（适应企业 Wi-Fi 隔离）。房主可建房、查看实时邀请回执、开启 AI 补位（斗地主/麻将/泡泡堂等）。</p>
                 <p>纯单机游戏（消消乐、蜘蛛纸牌、天天酷跑、植物大战僵尸、CS 枪击 3A）不支持联机。</p>
@@ -2117,8 +2679,36 @@ onBeforeUnmount(() => {
                 <span>{{ crumbText }}</span>
                 <div class="game-toolbar">
                   <span class="status-banner">{{ statusBanner }}</span>
+                  <div v-if="!isLoungeRoom" class="chat-toolbar-group" @keydown="onChatToolbarKeydown">
+                    <button
+                      type="button"
+                      class="ide-btn"
+                      :class="{ 'ide-btn-primary': chatDrawerOpen }"
+                      title="打开聊天面板"
+                      @click="toggleChatDrawer"
+                    >
+                      💬<span v-if="chatUnreadCount > 0" class="chat-unread-dot">{{ chatUnreadCount > 9 ? '9+' : chatUnreadCount }}</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="ide-btn"
+                      :class="{ 'ide-btn-primary': chatTauntOpen }"
+                      title="快捷挑衅语录"
+                      @click="toggleTauntPopover"
+                    >
+                      ⚡{{ chatTauntRemainSec > 0 ? ` ${chatTauntRemainSec}s` : '' }}
+                    </button>
+                    <button
+                      type="button"
+                      class="ide-btn"
+                      :title="chatDanmakuEnabled ? '点击关闭顶部弹幕' : '点击开启顶部弹幕'"
+                      @click="toggleChatDanmaku"
+                    >
+                      {{ chatDanmakuEnabled ? '弹幕' : '静默' }}
+                    </button>
+                  </div>
                   <button
-                    v-if="extraBtnLabel"
+                    v-if="extraBtnLabel && !isLoungeRoom"
                     type="button"
                     class="ide-btn"
                     @click="triggerExtraButton"
@@ -2126,6 +2716,7 @@ onBeforeUnmount(() => {
                     {{ extraBtnLabel }}
                   </button>
                   <button
+                    v-if="!isLoungeRoom"
                     type="button"
                     class="ide-btn"
                     :disabled="Boolean(currentMeta.standaloneWindow) || isRoomPlaying"
@@ -2135,6 +2726,7 @@ onBeforeUnmount(() => {
                     ↩ 悔棋
                   </button>
                   <button
+                    v-if="!isLoungeRoom"
                     type="button"
                     class="ide-btn ide-btn-primary"
                     :disabled="currentMode === 'online' && Boolean(room) && !isHost"
@@ -2148,83 +2740,185 @@ onBeforeUnmount(() => {
 
               <!-- 切游戏离开房间内联确认条（无原生 confirm） -->
               <div v-if="pendingSwitchGameKey" class="switch-confirm-bar">
-                <span>当前正在联机房间 #{{ room?.roomCode }} 中，切换至「{{ GAMES_BY_KEY[pendingSwitchGameKey]?.short }}」将离开房间：</span>
+                <span>当前正在{{ isLoungeRoom ? LOUNGE_GAME_TITLE : '联机房间' }} #{{ room?.roomCode }} 中，切换至「{{ GAMES_BY_KEY[pendingSwitchGameKey]?.short }}」将离开房间：</span>
                 <div class="switch-confirm-actions">
                   <button type="button" class="ide-btn ide-btn-primary mini-btn" @click="performSwitchGame(pendingSwitchGameKey)">离开并切换</button>
                   <button type="button" class="ide-btn mini-btn" @click="pendingSwitchGameKey = null">取消</button>
                 </div>
               </div>
 
-              <!-- 联机房间大厅等待视图 -->
-              <div v-if="isRoomLobbyView && room" class="lobby-stage-panel">
-                <div class="lobby-stage-card">
-                  <div class="lobby-stage-head">
-                    <div>
-                      <div class="lobby-stage-eyebrow">局域网联机房间 · {{ getOnlineGroupLabel(room.gameKey) }}</div>
-                      <h2>{{ room.gameTitle }}</h2>
+              <div class="stage-overlay-host">
+                <!-- 联机房间大厅 / 开发研讨室（6 人吹水大厅） -->
+                <div v-if="isRoomLobbyView && room" class="lobby-stage-panel">
+                  <div v-if="isLoungeRoom" class="lobby-stage-card is-lounge-card">
+                    <div class="lobby-stage-head">
+                      <div>
+                        <div class="lobby-stage-eyebrow">局域网闲聊大厅 · 最多 {{ room.maxPlayers }} 人 · 不占重放日志</div>
+                        <h2>{{ LOUNGE_GAME_TITLE }}</h2>
+                      </div>
+                      <button type="button" class="room-code-hero" title="点击复制房间码" @click="copyRoomCode">
+                        <small>房间码</small>
+                        <strong>{{ room.roomCode }}</strong>
+                      </button>
                     </div>
-                    <button type="button" class="room-code-hero" title="点击复制房间码" @click="copyRoomCode">
-                      <small>房间码</small>
-                      <strong>{{ room.roomCode }}</strong>
-                    </button>
-                  </div>
 
-                  <div class="lobby-seats-grid">
-                    <div
-                      v-for="slot in room.maxPlayers"
-                      :key="slot"
-                      class="lobby-seat-tile"
-                      :class="{ filled: Boolean(sortedMembers[slot - 1]), ai: Boolean(sortedMembers[slot - 1]?.isAi) }"
-                    >
-                      <template v-if="sortedMembers[slot - 1]">
-                        <span class="seat-tile-idx">席位 {{ slot }}</span>
-                        <strong>{{ sortedMembers[slot - 1].nickname }}</strong>
-                        <small>
-                          {{ sortedMembers[slot - 1].isAi ? 'AI 托管' : sortedMembers[slot - 1].role === 'host' ? '房主' : '玩家' }}
-                          · {{ sortedMembers[slot - 1].connected ? '在线' : '重连中' }}
-                        </small>
-                      </template>
-                      <template v-else>
-                        <span class="seat-tile-idx">席位 {{ slot }}</span>
-                        <span class="seat-tile-empty">{{ room.fillWithAi ? '开局自动补 AI' : '等待邀请加入' }}</span>
-                      </template>
+                    <div class="lounge-member-strip">
+                      <span
+                        v-for="m in sortedMembers"
+                        :key="`${m.peerId}-${m.seat}`"
+                        class="lounge-member-pill"
+                        :class="{ offline: !m.connected }"
+                      >
+                        <i class="peer-dot" :class="m.connected ? 'peer-dot-idle' : 'peer-dot-dnd'"></i>
+                        {{ m.nickname }}
+                        <em v-if="m.peerId === selfPeerId">(我)</em>
+                      </span>
+                      <span class="lounge-switch-label">{{ room.members.length }} / {{ room.maxPlayers }} 人在线</span>
                     </div>
-                  </div>
 
-                  <div class="lobby-stage-footer">
-                    <template v-if="isHost">
+                    <ChatOverlay
+                      ref="loungeChatRef"
+                      embedded
+                      :channel-label="chatChannelLabel"
+                      :messages="chatMessages"
+                      :danmaku-items="danmakuItems"
+                      :drawer-open="true"
+                      :taunt-open="false"
+                      :danmaku-enabled="chatDanmakuEnabled"
+                      :log-style="chatLogStyle"
+                      :is-playing-round="false"
+                      :quota-used="0"
+                      :taunt-remain-ms="chatTauntRemainMs"
+                      :text-remain-ms="chatTextRemainMs"
+                      :custom-phrases="chatCustomPhrases"
+                      @send-text="handleSendChatText"
+                      @send-taunt="handleSendChatTaunt"
+                      @add-custom="handleAddCustomPhrase"
+                      @remove-custom="handleRemoveCustomPhrase"
+                      @toggle-danmaku="toggleChatDanmaku"
+                      @toggle-log-style="toggleChatLogStyle"
+                    />
+
+                    <div class="lobby-stage-footer">
+                      <div class="lounge-switch-row">
+                        <span class="lounge-switch-label">约一局：</span>
+                        <button
+                          v-for="gk in LOUNGE_QUICK_GAMES"
+                          :key="gk"
+                          type="button"
+                          class="ide-btn mini-btn"
+                          @click="selectGame(gk)"
+                        >
+                          {{ GAMES_BY_KEY[gk]?.short }}
+                        </button>
+                      </div>
                       <button
-                        v-if="room.maxPlayers >= 3 || room.members.length < room.maxPlayers"
                         type="button"
                         class="ide-btn"
-                        @click="handleToggleFillAi"
+                        :class="{ 'btn-danger-confirm': confirmLeaveRoom }"
+                        @click="requestLeaveRoom"
                       >
-                        {{ room.fillWithAi ? '✓ AI 补齐空位' : '+ AI 补齐空位' }}
+                        {{ confirmLeaveRoom ? '确认离开' : (isHost ? '解散研讨室' : '离开研讨室') }}
                       </button>
+                    </div>
+                  </div>
+
+                  <div v-else class="lobby-stage-card">
+                    <div class="lobby-stage-head">
+                      <div>
+                        <div class="lobby-stage-eyebrow">局域网联机房间 · {{ getOnlineGroupLabel(room.gameKey) }}</div>
+                        <h2>{{ room.gameTitle }}</h2>
+                      </div>
+                      <button type="button" class="room-code-hero" title="点击复制房间码" @click="copyRoomCode">
+                        <small>房间码</small>
+                        <strong>{{ room.roomCode }}</strong>
+                      </button>
+                    </div>
+
+                    <div class="lobby-seats-grid">
+                      <div
+                        v-for="slot in room.maxPlayers"
+                        :key="slot"
+                        class="lobby-seat-tile"
+                        :class="{ filled: Boolean(sortedMembers[slot - 1]), ai: Boolean(sortedMembers[slot - 1]?.isAi) }"
+                      >
+                        <template v-if="sortedMembers[slot - 1]">
+                          <span class="seat-tile-idx">席位 {{ slot }}</span>
+                          <strong>{{ sortedMembers[slot - 1].nickname }}</strong>
+                          <small>
+                            {{ sortedMembers[slot - 1].isAi ? 'AI 托管' : sortedMembers[slot - 1].role === 'host' ? '房主' : '玩家' }}
+                            · {{ sortedMembers[slot - 1].connected ? '在线' : '重连中' }}
+                          </small>
+                        </template>
+                        <template v-else>
+                          <span class="seat-tile-idx">席位 {{ slot }}</span>
+                          <span class="seat-tile-empty">{{ room.fillWithAi ? '开局自动补 AI' : '等待邀请加入' }}</span>
+                        </template>
+                      </div>
+                    </div>
+
+                    <div class="lobby-stage-footer">
+                      <template v-if="isHost">
+                        <button
+                          v-if="room.maxPlayers >= 3 || room.members.length < room.maxPlayers"
+                          type="button"
+                          class="ide-btn"
+                          @click="handleToggleFillAi"
+                        >
+                          {{ room.fillWithAi ? '✓ AI 补齐空位' : '+ AI 补齐空位' }}
+                        </button>
+                        <button
+                          type="button"
+                          class="ide-btn ide-btn-primary"
+                          :disabled="!canStartGame || roomBusy"
+                          :title="startDisabledHint"
+                          @click="handleStartGame"
+                        >
+                          {{ roomBusy ? '启动中…' : '开始对局' }}
+                        </button>
+                      </template>
+                      <span v-else class="lobby-waiting-tip">已就绪，等待房主开始对局…</span>
                       <button
                         type="button"
-                        class="ide-btn ide-btn-primary"
-                        :disabled="!canStartGame || roomBusy"
-                        :title="startDisabledHint"
-                        @click="handleStartGame"
+                        class="ide-btn"
+                        :class="{ 'btn-danger-confirm': confirmLeaveRoom }"
+                        @click="requestLeaveRoom"
                       >
-                        {{ roomBusy ? '启动中…' : '开始对局' }}
+                        {{ confirmLeaveRoom ? '确认离开' : (isHost ? '解散房间' : '离开房间') }}
                       </button>
-                    </template>
-                    <span v-else class="lobby-waiting-tip">已就绪，等待房主开始对局…</span>
-                    <button
-                      type="button"
-                      class="ide-btn"
-                      :class="{ 'btn-danger-confirm': confirmLeaveRoom }"
-                      @click="requestLeaveRoom"
-                    >
-                      {{ confirmLeaveRoom ? '确认离开' : (isHost ? '解散房间' : '离开房间') }}
-                    </button>
+                    </div>
                   </div>
                 </div>
-              </div>
 
-              <div v-show="!isRoomLobbyView" ref="stageRef" class="stage-container" id="stage-container"></div>
+                <div v-show="!isRoomLobbyView" ref="stageRef" class="stage-container" id="stage-container"></div>
+
+                <ChatOverlay
+                  v-if="!isLoungeRoom"
+                  ref="chatOverlayRef"
+                  :channel-label="chatChannelLabel"
+                  :hint-text="chatSoloHint"
+                  :messages="chatMessages"
+                  :danmaku-items="danmakuItems"
+                  :drawer-open="chatDrawerOpen"
+                  :taunt-open="chatTauntOpen"
+                  :danmaku-enabled="chatDanmakuEnabled"
+                  :log-style="chatLogStyle"
+                  :is-playing-round="isPlayingRoomRound"
+                  :quota-used="chatQuotaUsed"
+                  :taunt-remain-ms="chatTauntRemainMs"
+                  :text-remain-ms="chatTextRemainMs"
+                  :custom-phrases="chatCustomPhrases"
+                  @update:drawer-open="(v) => { chatDrawerOpen = v; if (v) { chatTauntOpen = false; chatUnreadCount = 0 } }"
+                  @update:taunt-open="(v) => { chatTauntOpen = v; if (v) chatDrawerOpen = false }"
+                  @send-text="handleSendChatText"
+                  @send-taunt="handleSendChatTaunt"
+                  @add-custom="handleAddCustomPhrase"
+                  @remove-custom="handleRemoveCustomPhrase"
+                  @toggle-danmaku="toggleChatDanmaku"
+                  @toggle-log-style="toggleChatLogStyle"
+                  @open-lounge="handleCreateLounge"
+                />
+              </div>
             </main>
 
             <!-- Esc 伪装工作视图 -->
@@ -2365,7 +3059,7 @@ onBeforeUnmount(() => {
         <footer class="statusbar" id="statusbar">
           <div class="status-left">
             <span>⎇ main*</span>
-            <span>{{ stealthMode ? brand.stealthTab : (brand.files[currentGameKey] || currentMeta.themeFiles.vscode) }}</span>
+            <span>{{ stealthMode ? brand.stealthTab : (isLoungeRoom ? 'dev-room.log' : (brand.files[currentGameKey] || currentMeta.themeFiles.vscode)) }}</span>
             <span id="status-room-badge">
               {{
                 currentMeta.standaloneWindow

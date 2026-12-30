@@ -138,8 +138,8 @@ export interface LanEventMap {
   invite_closed: { inviteId: string; reason: string }
   invite_status: { inviteId: string; peerId: string; status: InviteStatus; reason?: string }
   room_state: { room: RoomSnapshot | null }
-  game_start: { room: RoomSnapshot; initData: unknown; roundId?: number; recovered?: boolean }
-  game_action: { fromPeerId: string; fromSeat: number; actionType: string; payload: unknown; roundId?: number; seq?: number }
+  game_start: { room: RoomSnapshot; initData: unknown; roundId?: number; recovered?: boolean; ts?: number }
+  game_action: { fromPeerId: string; fromSeat: number; actionType: string; payload: unknown; roundId?: number; seq?: number; ts?: number }
   game_end: { room?: RoomSnapshot | null; reason?: string; roundId?: number }
   peer_left: { peerId: string; seat: number; grace: boolean }
   room_closed: { reason: string }
@@ -481,8 +481,8 @@ export class OnlineLanClient {
     return (await this.requireLan().startGame({ initData })) as { room: RoomSnapshot }
   }
 
-  async sendAction(actionType: string, payload: unknown): Promise<{ ok: boolean }> {
-    return await this.requireLan().sendAction({ actionType, payload })
+  async sendAction(actionType: string, payload: unknown): Promise<{ ok: boolean; throttled?: boolean }> {
+    return (await this.requireLan().sendAction({ actionType, payload })) as { ok: boolean; throttled?: boolean }
   }
 
   async endGame(reason?: string): Promise<{ room: RoomSnapshot }> {
