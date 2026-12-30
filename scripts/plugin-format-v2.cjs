@@ -5,7 +5,7 @@ const crypto = require('node:crypto');
 const { compareVersion } = require('./update-security.cjs');
 const LIMIT = 32 * 1024 * 1024;
 const ID = /^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)+$/;
-const PERMISSIONS = ['windows', 'storage', 'http', 'session', 'secrets', 'tray', 'notifications', 'background', 'localSystem'];
+const PERMISSIONS = ['windows', 'storage', 'http', 'session', 'secrets', 'tray', 'notifications', 'background', 'localSystem', 'lan'];
 function safePath(value) {
   if (typeof value !== 'string' || value.length > 200 || !/^[a-zA-Z0-9_.\-/]+$/.test(value) || value.split('/').some(p => !p || p === '.' || p === '..' || /[. ]$/.test(p) || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(p))) throw Error('插件文件路径无效');
   return value;
@@ -29,9 +29,11 @@ function manifest(value) {
   if (!Array.isArray(windows) || windows.length > 16 || new Set(windows.map(w => w.id)).size !== windows.length || !value.permissions.includes('windows')) throw Error('插件窗口声明无效');
   for (const w of windows) {
     if (!/^[a-z][a-z0-9-]{0,39}$/.test(w.id) || typeof w.title !== 'string' || !w.page.endsWith('.html') || ['width', 'height'].some(key => !Number.isFinite(w[key]) || w[key] < (key === 'height' ? 32 : 200) || w[key] > 4000)) throw Error('插件窗口声明无效');
+    if (w.popup !== undefined && typeof w.popup !== 'boolean') throw Error('插件弹窗声明无效');
     safePath(w.page);
   }
   if (!windows.length) throw Error('插件必须声明窗口');
+  if (value.lanNativeBackground !== undefined && (typeof value.lanNativeBackground !== 'boolean' || (value.lanNativeBackground && !value.permissions.includes('lan')))) throw Error('原生局域网后台声明无效');
   if (value.background !== undefined) { safePath(value.background); if (!value.background.endsWith('.html') || !value.permissions.includes('background')) throw Error('后台入口无效'); }
   if (contributions.settings && !windows.some(w => w.id === contributions.settings)) throw Error('设置窗口不存在');
   if (value.sessionPaths && (!Array.isArray(value.sessionPaths) || value.sessionPaths.length > 20 || value.sessionPaths.some(p => !p.startsWith('/api/') || p.includes('..') || /[\\?#%]/.test(p) || p.slice(0,-1).includes('*')))) throw Error('宿主会话路径无效');

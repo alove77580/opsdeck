@@ -1,5 +1,36 @@
 [
   {
+    "version": "0.2.46",
+    "date": "2026-12-30",
+    "summary": [
+      "新增插件宿主 lan 局域网联机权限、零 WebView 原生后台常驻与无边框右下角弹窗支持",
+      "内置 Rust 局域网联机引擎（UDP 自动发现、HTTP/WS 信令、独立成员凭证绑定与带局号断线恢复）",
+      "插件 SDK 新增 window.opsdeckPlugin.lan 17 个接口与 /lan-ws 事件桥接，并完成六轮安全与竞态加固"
+    ],
+    "items": [
+      {
+        "category": "feature",
+        "title": "新增插件 lan 权限、原生后台常驻与无边框弹窗能力",
+        "description": "插件清单支持 lan 权限、lanNativeBackground 与窗口 popup 声明；原生后台模式不创建常驻隐藏 WebView，关闭或最小化到托盘后销毁主窗及子窗以释放内存与 GPU；popup 窗口自动贴合主屏工作区右下角且不抢焦点，并同步托盘状态卡片。"
+      },
+      {
+        "category": "feature",
+        "title": "内置 Rust 原生局域网联机引擎与断线恢复",
+        "description": "新增 lan_arcade.rs，提供 UDP 局域网自动发现与手动 IP 探测、房主原子锁座、AI 补位与稀疏座位支持、HTTP/WS 信令服务（显式禁用系统代理）；支持带 roundId 的有界动作重放（1024 条 / 1 MiB）与 25s 断线重连宽限，动作缺口无法恢复时自动中止回大厅。"
+      },
+      {
+        "category": "feature",
+        "title": "扩展插件 SDK 与 /lan-ws 事件桥接",
+        "description": "window.opsdeckPlugin.lan 新增 17 个 RPC 方法与 eventsUrl() 实时事件订阅，仅对声明 lan 权限的插件放开 ws://127.0.0.1 本机桥接 CSP；邀请弹窗窗口严格限制可调用接口白名单，插件市场同步显示局域网联机权限标识。"
+      },
+      {
+        "category": "fix",
+        "title": "加固成员凭证绑定、状态校验与后台保活并发控制",
+        "description": "邀请阶段不再下发房间令牌，仅在受邀人身份、来源 IP、待回应状态与有效期校验通过后颁发绑定来源 IP 的独立 wsToken，WS 入口禁止冒用房主身份并在断线回收时撤销凭证；新增 HTTP 与细分目标键的 WS 限频，串行化后台开关同步避免保活循环覆盖用户关闭操作。"
+      }
+    ]
+  },
+  {
     "version": "0.2.45",
     "date": "2026-12-29",
     "summary": [
