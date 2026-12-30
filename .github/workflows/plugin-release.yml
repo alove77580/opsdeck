@@ -9,7 +9,7 @@ on:
         options: [stable, beta]
         default: stable
       plugins:
-        description: '指定插件目录名（逗号分隔，如 ide-arcade；留空发布全部。beta 仅含所选插件，stable 更新所选插件并沿用其余已上线包）'
+        description: '指定插件目录名（逗号分隔，如 ide-arcade；留空发布全部。stable 与 beta 均仅重构建所选插件，并自动沿用对应通道其余已上线包）'
         type: string
         required: false
         default: ''

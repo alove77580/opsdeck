@@ -157,7 +157,7 @@ async function preparePlugins(output, channel = 'stable', pluginFilter = '') {
   const tools = require('./plugin-tools-v2.cjs');
   const target = safeDirectory(output), plugins = [];
   const selectedIds = new Set();
-  // beta 通道指定子集时仅包含所选插件；stable 通道指定子集时仅重构建所选插件并沿用线上其余已发布包。
+  // 指定插件子集时（stable / beta 通用）仅重构建所选插件，并沿用对应通道上一版其余已发布包。
   const candidates = selectedDirs.length > 0
     ? selectedDirs.sort((a, b) => a.localeCompare(b))
     : fs.readdirSync(path.join(root, 'plugins-v2'), { withFileTypes: true }).filter(item => item.isDirectory()).map(item => item.name).sort((a, b) => a.localeCompare(b));
@@ -174,14 +174,16 @@ async function preparePlugins(output, channel = 'stable', pluginFilter = '') {
   }
   if (!plugins.length) throw Error('未找到可发布的独立插件');
   let carriedCount = 0;
-  if (selectedDirs.length > 0 && channel === 'stable') {
-    const previous = await fetchLatestPluginRelease('stable', repo);
+  if (selectedDirs.length > 0) {
+    const channelLabel = channel === 'beta' ? '测试版' : '稳定版';
+    const catalogName = channel === 'beta' ? 'catalog-v2-beta.json' : 'catalog-v2.json';
+    const previous = await fetchLatestPluginRelease(channel, repo);
     if (previous) {
-      const catAsset = previous.assets.find(item => item.name === 'catalog-v2.json');
-      if (!catAsset) throw Error(`上一稳定版发布 ${previous.tag_name} 缺少 catalog-v2.json`);
+      const catAsset = previous.assets.find(item => item.name === catalogName);
+      if (!catAsset) throw Error(`上一${channelLabel}发布 ${previous.tag_name} 缺少 ${catalogName}`);
       const oldCatalog = fmt.verify(JSON.parse((await downloadReleaseAssetBytes(catAsset, repo)).toString('utf8')), publicKey);
-      if (oldCatalog.schemaVersion !== 1 || oldCatalog.channel !== 'stable' || !Array.isArray(oldCatalog.plugins)) {
-        throw Error('上一稳定版插件目录格式无效');
+      if (oldCatalog.schemaVersion !== 1 || oldCatalog.channel !== channel || !Array.isArray(oldCatalog.plugins)) {
+        throw Error(`上一${channelLabel}插件目录格式无效`);
       }
       for (const oldItem of oldCatalog.plugins) {
         if (selectedIds.has(oldItem.manifest.id)) continue;
@@ -194,15 +196,15 @@ async function preparePlugins(output, channel = 'stable', pluginFilter = '') {
         const assetBase = `${manifest.id}-${manifest.version}`;
         const opspAsset = previous.assets.find(item => item.name === `${assetBase}.opsp`);
         const relAsset = previous.assets.find(item => item.name === `${assetBase}.release.json`);
-        if (!opspAsset || !relAsset) throw Error(`上一稳定版缺少插件 ${assetBase} 附件，无法安全沿用`);
+        if (!opspAsset || !relAsset) throw Error(`上一${channelLabel}缺少插件 ${assetBase} 附件，无法安全沿用`);
         const opspBytes = await downloadReleaseAssetBytes(opspAsset, repo);
         if (opspBytes.length !== oldItem.size || fmt.sha256(opspBytes) !== oldItem.sha256 || JSON.stringify(fmt.unpack(opspBytes).manifest) !== JSON.stringify(manifest)) {
-          throw Error(`沿用稳定版插件 ${assetBase}.opsp 校验失败`);
+          throw Error(`沿用${channelLabel}插件 ${assetBase}.opsp 校验失败`);
         }
         const relBytes = await downloadReleaseAssetBytes(relAsset, repo);
         const relVerified = fmt.verify(JSON.parse(relBytes.toString('utf8')), publicKey);
         if (relVerified.url !== oldItem.url || relVerified.sha256 !== oldItem.sha256 || JSON.stringify(relVerified.manifest) !== JSON.stringify(manifest)) {
-          throw Error(`沿用稳定版插件 ${assetBase}.release.json 校验失败`);
+          throw Error(`沿用${channelLabel}插件 ${assetBase}.release.json 校验失败`);
         }
         fs.writeFileSync(path.join(target, `${assetBase}.opsp`), opspBytes);
         fs.writeFileSync(path.join(target, `${assetBase}.release.json`), relBytes);
@@ -210,7 +212,7 @@ async function preparePlugins(output, channel = 'stable', pluginFilter = '') {
         carriedCount++;
       }
     } else {
-      console.log('提示：当前 stable 通道尚无历史发布，将仅发布所选插件。');
+      console.log(`提示：当前 ${channel} 通道尚无历史发布，将仅发布所选插件。`);
     }
   }
   plugins.sort((a, b) => a.manifest.id.localeCompare(b.manifest.id));
@@ -223,15 +225,12 @@ async function preparePlugins(output, channel = 'stable', pluginFilter = '') {
     channel,
     repository: repo,
     revision,
-    ...(selectedDirs.length > 0 && channel === 'beta' ? { onlyPlugins: [...selectedIds].sort() } : {}),
-    ...(selectedDirs.length > 0 && channel === 'stable' ? { selectedPlugins: [...selectedIds].sort() } : {}),
+    ...(selectedDirs.length > 0 ? { selectedPlugins: [...selectedIds].sort() } : {}),
   };
   write(target, 'release-plan.json', plan);
   const modeNote = selectedDirs.length === 0
     ? '全量'
-    : channel === 'beta'
-      ? `beta 定向：${selectedDirs.join(', ')}`
-      : `stable 更新：${selectedDirs.join(', ')}，沿用线上 ${carriedCount} 款`;
+    : `${channel} 更新：${selectedDirs.join(', ')}，沿用线上 ${carriedCount} 款`;
   console.log(`已准备 ${plugins.length} 个签名开源插件（${modeNote}）：${target}`);
   return target;
 }
@@ -276,14 +275,9 @@ async function publish(directory) {
       if (!old) throw failure;
       const next = fmt.verify(json(path.join(directory,name)),fs.readFileSync(path.join(root,'scripts/plugin-public.pem')));
       if (next.revision <= old.revision || old.channel !== next.channel) throw Error('插件目录版本倒退或通道不一致');
-      const allowSubset = plan.channel === 'beta' && Array.isArray(plan.onlyPlugins) && plan.onlyPlugins.length > 0;
       for (const item of old.plugins) {
         const updated = next.plugins.find(entry => entry.manifest.id === item.manifest.id);
-        if (!updated) {
-          if (allowSubset) continue;
-          throw Error(`插件 ${item.manifest.id} 存在撤回、降级或同版本替换冲突，请增加版本或明确处理撤回目录`);
-        }
-        if (item.revoked && !updated.revoked || fmt.compareVersion(updated.manifest.version,item.manifest.version) < 0 || updated.manifest.version === item.manifest.version && updated.sha256 !== item.sha256) throw Error(`插件 ${item.manifest.id} 存在撤回、降级或同版本替换冲突，请增加版本或明确处理撤回目录`);
+        if (!updated || item.revoked && !updated.revoked || fmt.compareVersion(updated.manifest.version,item.manifest.version) < 0 || updated.manifest.version === item.manifest.version && updated.sha256 !== item.sha256) throw Error(`插件 ${item.manifest.id} 存在撤回、降级或同版本替换冲突，请增加版本或明确处理撤回目录`);
       }
     }
   }
@@ -294,10 +288,8 @@ async function publish(directory) {
     ? plan.releaseBody
     : plan.kind === 'server'
       ? (plan.extraFiles?.length ? '开源私有部署服务端发布包，包含 Linux amd64 / arm64 Docker 更新包及飞牛 fnOS 原生 .fpk 安装包（x86 / arm，当前为未签名手动安装包）。' : '开源私有部署 Docker 更新包，仅包含 Linux amd64 / arm64 后端与 Web 工作台。')
-    : plan.kind === 'plugins' && Array.isArray(plan.onlyPlugins) && plan.onlyPlugins.length > 0
-      ? `测试版通道定向发布签名插件：${plan.onlyPlugins.join('、')}。`
     : plan.kind === 'plugins' && Array.isArray(plan.selectedPlugins) && plan.selectedPlugins.length > 0
-      ? `稳定版通道更新签名插件：${plan.selectedPlugins.join('、')}（其余已上线插件沿用上一稳定版原包）。`
+      ? `${plan.channel === 'beta' ? '测试版' : '稳定版'}通道更新签名插件：${plan.selectedPlugins.join('、')}（其余已上线插件沿用上一${plan.channel === 'beta' ? '测试版' : '稳定版'}原包）。`
       : '完整签名插件目录与独立开源插件包。';
   const release = await request(`${api}/releases`, 'POST', { tag_name: plan.tag, target_commitish: process.env.GITHUB_SHA || 'main', name: plan.tag, draft: true, prerelease: plan.channel === 'beta', body });
   try {
@@ -361,11 +353,9 @@ function verifyPrepared(directory, plan = json(path.join(directory, 'release-pla
     if (plan.tag !== `plugins-v${plan.revision}${plan.channel === 'beta' ? '-beta' : ''}`) throw Error('插件发布标签无效');
     const catalog = readSigned(plan.channel === 'beta' ? 'catalog-v2-beta.json' : 'catalog-v2.json','plugin-public.pem');
     if (catalog.channel !== plan.channel || catalog.revision !== plan.revision || catalog.schemaVersion !== 1 || !catalog.plugins.length) throw Error('插件目录与发布计划不一致');
-    if (plan.onlyPlugins !== undefined) {
-      if (plan.channel !== 'beta' || !Array.isArray(plan.onlyPlugins) || !plan.onlyPlugins.length) throw Error('定向插件发布仅支持 beta 通道且列表不能为空');
-      const expectedIds = [...new Set(plan.onlyPlugins)].sort().join(',');
-      const actualIds = catalog.plugins.map(item => item.manifest.id).sort().join(',');
-      if (expectedIds !== actualIds) throw Error('插件目录与定向发布计划不一致');
+    if (plan.selectedPlugins !== undefined) {
+      if (!Array.isArray(plan.selectedPlugins) || !plan.selectedPlugins.length) throw Error('插件更新计划的 selectedPlugins 列表无效');
+      for (const id of plan.selectedPlugins) if (!catalog.plugins.some(item => item.manifest.id === id)) throw Error(`插件目录缺少计划更新的插件：${id}`);
     }
     for (const release of catalog.plugins) {
       if (release.revoked) continue;
