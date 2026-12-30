@@ -4,10 +4,12 @@
 import './project.css'
 import { computed, onMounted, reactive, ref } from 'vue'
 import Icon from './Icon.vue'
+import Pagination from './Pagination.vue'
 import SpringModal from './SpringModal.vue'
 import { api, post, putJSON } from './api'
 import { can } from './authorization'
 import type { RoleBrief } from './authorization'
+import { usePagination } from './usePagination'
 
 type Account = { id: string; username: string; name?: string; state: string; roles: RoleBrief[]; managerId?: string; legacyRole?: string; operation?: string }
 type RoleRow = RoleBrief & { description: string; memberCount: number; systemKind: string; enabled: boolean }
@@ -16,6 +18,8 @@ const emit = defineEmits<{ notify: [message: string, error?: boolean]; selfChang
 const users = ref<Account[]>([])
 const roles = ref<RoleRow[]>([])
 const query = ref('')
+const stateFilter = ref('all')
+const roleFilter = ref('all')
 const error = ref('')
 const working = ref(false)
 const stateLabels: Record<string, string> = { active: '有效', disabled: '已停用', pending: '待修复（创建未完成）', deleting: '删除中', failed: '创建失败', unmigrated: '未迁移' }
@@ -28,7 +32,19 @@ async function load() {
   } catch (e) { error.value = (e as Error).message }
 }
 onMounted(load)
-const filtered = computed(() => users.value.filter(u => (u.username + (u.name || '') + u.roles.map(r => r.name).join('')).toLowerCase().includes(query.value.toLowerCase())))
+const filtered = computed(() => {
+  const q = query.value.toLowerCase()
+  return users.value.filter(u => {
+    if (q && !(u.username + (u.name || '') + u.roles.map(r => r.name).join('')).toLowerCase().includes(q)) return false
+    if (stateFilter.value !== 'all' && u.state !== stateFilter.value) return false
+    if (roleFilter.value === '__none__' && u.roles.length > 0) return false
+    if (roleFilter.value !== 'all' && roleFilter.value !== '__none__' && !u.roles.some(r => r.id === roleFilter.value)) return false
+    return true
+  })
+})
+const hasFilter = computed(() => Boolean(query.value || stateFilter.value !== 'all' || roleFilter.value !== 'all'))
+function resetFilters() { query.value = ''; stateFilter.value = 'all'; roleFilter.value = 'all' }
+const pagination = usePagination(filtered, () => `${query.value}|${stateFilter.value}|${roleFilter.value}`)
 const canAssign = computed(() => can('system.roles.assign') || can('system.superadmin.assign'))
 
 const editOpen = ref(false)
@@ -82,14 +98,23 @@ async function remove(u: Account) {
 </script>
 
 <template>
-  <div class="section-heading"><div><h2>用户管理</h2><p>一个账号可拥有多个角色；能力与数据授权按每个角色分别生效，不会拼接成更大范围。</p></div><div class="user-head-tools"><input v-model.trim="query" class="search" placeholder="搜索用户名、姓名或角色" aria-label="搜索账号" /><button v-if="can('system.users.manage')" class="primary" @click="edit()"><Icon name="plus" />创建账号</button></div></div>
+  <div class="section-heading"><div><h2>用户管理</h2><p>一个账号可拥有多个角色；能力与数据授权按每个角色分别生效，不会拼接成更大范围。</p></div><button v-if="can('system.users.manage')" class="primary" @click="edit()"><Icon name="plus" />创建账号</button></div>
+  <div class="pj-toolbar user-head-tools">
+    <input v-model.trim="query" class="search" placeholder="搜索用户名、姓名或角色" aria-label="搜索账号" />
+    <select v-model="stateFilter" aria-label="筛选状态"><option value="all">全部状态</option><option value="active">有效</option><option value="disabled">已停用</option><option value="pending">待修复</option><option value="deleting">删除中</option><option value="failed">创建失败</option></select>
+    <select v-model="roleFilter" aria-label="筛选角色"><option value="all">全部角色</option><option value="__none__">无角色</option><option v-for="r in roles" :key="r.id" :value="r.id">{{ r.name }}</option></select>
+    <button v-if="hasFilter" type="button" class="secondary" @click="resetFilters">重置</button>
+    <span class="muted">共 {{ filtered.length }} / {{ users.length }} 个账号</span>
+  </div>
   <p v-if="error" class="pj-error" role="alert">{{ error }}</p>
   <div class="panel table-wrap"><table><thead><tr><th>用户名 / 姓名</th><th>角色</th><th>状态</th><th>操作</th></tr></thead><tbody>
-    <tr v-for="u in filtered" :key="u.id"><td>{{ u.username }}<small>{{ u.name || '未填写姓名' }}<template v-if="u.legacyRole"> · 迁移自 {{ u.legacyRole }}</template></small></td>
+    <tr v-for="u in pagination.items" :key="u.id"><td>{{ u.username }}<small>{{ u.name || '未填写姓名' }}<template v-if="u.legacyRole"> · 迁移自 {{ u.legacyRole }}</template></small></td>
       <td><span v-for="r in u.roles" :key="r.id" :class="['badge', r.systemKind === 'super' ? 'purple' : r.enabled ? 'neutral' : 'cancelled']" style="margin:0 4px 4px 0">{{ r.name }}{{ r.enabled ? '' : '（已停用）' }}</span><span v-if="!u.roles.length" class="inline-error">无角色（无业务权限）</span></td>
       <td><span :class="['badge', u.state === 'active' ? 'green' : 'cancelled']">{{ stateLabels[u.state] || u.state }}</span></td>
       <td><div class="user-actions"><button v-if="can('system.users.manage')" class="text-button" @click="edit(u)">编辑</button><button v-if="canAssign" class="text-button" @click="editRoles(u)">分配角色</button><button v-if="can('system.users.manage') && ['active','disabled'].includes(u.state) && u.id !== currentUserId" class="text-button" @click="toggle(u)">{{ u.state === 'active' ? '停用' : '启用' }}</button><button v-if="can('system.users.manage') && u.id !== currentUserId" class="text-button user-delete" @click="remove(u)">删除</button></div></td></tr>
+    <tr v-if="!filtered.length"><td colspan="4" class="muted" style="text-align:center;padding:24px">{{ hasFilter ? '没有符合筛选条件的账号' : '暂无账号记录' }}</td></tr>
   </tbody></table></div>
+  <Pagination v-if="pagination.total > 0" v-model:page="pagination.page" v-model:page-size="pagination.pageSize" :total="pagination.total" label="用户" />
 
   <SpringModal :open="editOpen" :locked="working" @close="editOpen = false">
     <form class="modal" @submit.prevent="save">

@@ -4,9 +4,11 @@
 import './project.css'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import Icon from './Icon.vue'
+import Pagination from './Pagination.vue'
 import SpringModal from './SpringModal.vue'
 import { api, post, putJSON } from './api'
 import { can, type MenuItem, type WorkspaceInfo } from './authorization'
+import { usePagination } from './usePagination'
 
 type Permission = { code: string; name: string; group: string; kind: 'page' | 'action'; scope: string; requires?: string[] }
 type Scope = { resourceKind: string; selector: string; itemScope?: string; resourceId?: string }
@@ -140,6 +142,20 @@ const kindLabels: Record<string, string> = { super: '系统保留', builtin: '�
 const selectorLabels: Record<string, string> = { specified: '指定', joined: '参与的', owned: '负责的', all: '全部' }
 const itemLabels: Record<string, string> = { self: '本人负责', self_and_subordinates: '本人及下级', all: '项目全部' }
 const resourceLabels: Record<string, string> = { project: '项目', server: '服务器', database: '数据库连接' }
+const routeQuery = ref('')
+const routeScopeFilter = ref('all')
+const filteredRoutes = computed(() => {
+  const q = routeQuery.value.trim().toLowerCase()
+  return routes.value.filter(r => {
+    if (routeScopeFilter.value === 'none' && r.scope) return false
+    if (routeScopeFilter.value !== 'all' && routeScopeFilter.value !== 'none' && r.scope !== routeScopeFilter.value) return false
+    if (!q) return true
+    return `${r.pattern} ${r.perm || ''} ${r.perm ? nameOf(r.perm) : ''}`.toLowerCase().includes(q)
+  })
+})
+const hasRouteFilter = computed(() => Boolean(routeQuery.value.trim() || routeScopeFilter.value !== 'all'))
+function resetRouteFilter() { routeQuery.value = ''; routeScopeFilter.value = 'all' }
+const routePagination = usePagination(filteredRoutes, () => `${routeQuery.value}|${routeScopeFilter.value}`)
 </script>
 
 <template>
@@ -244,7 +260,19 @@ const resourceLabels: Record<string, string> = { project: '项目', server: '服
     </tbody></table>
     <div class="modal-footer"><button v-if="can('system.roles.manage')" class="primary" :disabled="working" @click="saveMenus">保存菜单配置</button></div>
   </div>
-  <div v-else class="panel table-wrap"><table><thead><tr><th>接口</th><th>所需能力</th><th>自动校验范围</th></tr></thead><tbody><tr v-for="r in routes" :key="r.pattern"><td><code>{{ r.pattern }}</code></td><td>{{ r.perm ? `${nameOf(r.perm)}（${r.perm}）` : '仅需登录（处理器内细分校验）' }}</td><td>{{ { server: '服务器授权', database: '数据库连接授权', task: '任务所属服务器授权' }[r.scope] || '—' }}</td></tr></tbody></table></div>
+  <template v-else>
+    <div class="pj-toolbar">
+      <input v-model.trim="routeQuery" class="search" placeholder="搜索接口路径、能力名称或编码" aria-label="搜索接口权限映射" />
+      <select v-model="routeScopeFilter" aria-label="筛选校验范围"><option value="all">全部范围</option><option value="server">服务器授权</option><option value="database">数据库连接授权</option><option value="task">任务所属服务器授权</option><option value="none">无自动范围</option></select>
+      <button v-if="hasRouteFilter" type="button" class="secondary" @click="resetRouteFilter">重置</button>
+      <span class="muted">共 {{ filteredRoutes.length }} / {{ routes.length }} 条</span>
+    </div>
+    <div class="panel table-wrap"><table><thead><tr><th>接口</th><th>所需能力</th><th>自动校验范围</th></tr></thead><tbody>
+      <tr v-for="r in routePagination.items" :key="r.pattern"><td><code>{{ r.pattern }}</code></td><td>{{ r.perm ? `${nameOf(r.perm)}（${r.perm}）` : '仅需登录（处理器内细分校验）' }}</td><td>{{ { server: '服务器授权', database: '数据库连接授权', task: '任务所属服务器授权' }[r.scope] || '—' }}</td></tr>
+      <tr v-if="!filteredRoutes.length"><td colspan="3" class="muted" style="text-align:center;padding:24px">{{ hasRouteFilter ? '没有符合筛选条件的接口' : '暂无接口权限映射' }}</td></tr>
+    </tbody></table></div>
+    <Pagination v-if="routePagination.total > 0" v-model:page="routePagination.page" v-model:page-size="routePagination.pageSize" :total="routePagination.total" label="接口权限映射" />
+  </template>
 
   <SpringModal :open="createOpen" :locked="working" @close="createOpen = false">
     <form class="modal" @submit.prevent="createRole">

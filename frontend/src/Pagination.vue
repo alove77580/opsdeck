@@ -42,18 +42,20 @@ function go(value: number) {
 </template>
 
 <style scoped>
-/* 2026-11-04 按重设计方案统一样式：分页控件统一为 28px 紧凑高度。 */
-.pagination{display:flex;align-items:center;justify-content:space-between;gap:12px 20px;flex-wrap:wrap;padding:12px 0 16px;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+/* 2026-11-04 按重设计方案统一样式：分页控件统一为 28px 紧凑高度，同时兼容官网/商业后台与工作台主题变量。 */
+.pagination{display:flex;align-items:center;justify-content:space-between;gap:12px 20px;flex-wrap:wrap;padding:12px 0 4px;font-size:12px;color:var(--muted,#94a3b8);font-variant-numeric:tabular-nums}
 .pagination-summary{white-space:nowrap}
 .pagination-actions{display:flex;align-items:center;justify-content:flex-end;gap:4px;flex-wrap:wrap}
-.pagination-size,.pagination-jump{display:inline-flex;align-items:center;gap:6px;margin:0 4px;font-size:12px;color:var(--muted)}
-.pagination select,.pagination input{min-height:var(--control-h-sm);height:var(--control-h-sm);padding:2px 8px;font-size:12px;border-radius:var(--radius)}
+.pagination-size,.pagination-jump{display:inline-flex;align-items:center;gap:6px;margin:0 4px;font-size:12px;color:var(--muted,#94a3b8)}
+.pagination select,.pagination input{min-height:var(--control-h-sm,28px);height:var(--control-h-sm,28px);padding:2px 8px;font-size:12px;font-family:inherit;border:1px solid var(--border-strong,rgba(255,255,255,.16));border-radius:var(--radius,8px);background:var(--surface,var(--card,rgba(255,255,255,.04)));color:var(--text,#e8eaf0);color-scheme:inherit;box-sizing:border-box}
+.pagination select option{background-color:var(--bg-soft,#141821);color:var(--text,#e8eaf0)}
 .pagination input{width:56px}
-.pagination button{height:var(--control-h-sm);padding:3px 10px;font-size:12px;line-height:1;background:var(--surface);color:var(--text-2);border:1px solid var(--border-strong);border-radius:var(--radius);white-space:nowrap}
+.pagination button{height:var(--control-h-sm,28px);padding:3px 10px;font-size:12px;font-family:inherit;line-height:1;background:var(--surface,var(--card,rgba(255,255,255,.04)));color:var(--text-2,var(--text,#e8eaf0));border:1px solid var(--border-strong,rgba(255,255,255,.16));border-radius:var(--radius,8px);white-space:nowrap;cursor:pointer;transition:background .15s ease,border-color .15s ease,opacity .15s ease}
+.pagination button:disabled,.pagination select:disabled,.pagination input:disabled{opacity:.45;cursor:not-allowed}
 .pagination .pagination-number{min-width:28px;padding:3px 6px}
-.pagination button.selected{background:var(--accent);border-color:var(--accent);color:var(--accent-text)}
+.pagination button.selected{background:var(--accent,#3b82f6);border-color:var(--accent,#3b82f6);color:var(--accent-text,var(--bg,#0d0f14));font-weight:600}
 .pagination-gap{padding:0 2px}
-.pagination button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-@media(hover:hover) and (pointer:fine){.pagination button:hover:not(:disabled):not(.selected){background:var(--surface-2)}}
+.pagination button:focus-visible,.pagination select:focus-visible,.pagination input:focus-visible{outline:2px solid var(--accent,#3b82f6);outline-offset:2px}
+@media(hover:hover) and (pointer:fine){.pagination button:hover:not(:disabled):not(.selected){background:var(--surface-2,var(--card-hover,rgba(255,255,255,.09)))}}
 @media(max-width:600px){.pagination-actions{justify-content:flex-start}.pagination{gap:8px}.pagination-jump{margin-left:0}}
 </style>
