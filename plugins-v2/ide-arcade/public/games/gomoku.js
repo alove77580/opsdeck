@@ -149,6 +149,11 @@ window.Games.createGomoku = function (ctx) {
             clearInterval(waitTimer);
             return;
           }
+          if (!engineScriptLoading && !globalThis.GomokuEngine) {
+            clearInterval(waitTimer);
+            cb(null);
+            return;
+          }
           if (globalThis.GomokuEngine) {
             clearInterval(waitTimer);
             cb(globalThis.GomokuEngine);
@@ -1391,6 +1396,7 @@ window.Games.createGomoku = function (ctx) {
     winLine = [];
     viewIndex = null;
     reported = false;
+    ctx.notifyMatchStart?.();
     freeUndosUsed = 0;
     totalElapsedSec = 0;
     turnElapsedSec = 0;
@@ -1746,7 +1752,7 @@ window.Games.createGomoku = function (ctx) {
       }
       winner = EMPTY;
       winLine = [];
-      reported = false;
+      // 已结算的棋局悔棋后仍只允许复盘，不能重复领取胜利奖励。
       turnElapsedSec = 0;
       placePulse = null;
       startClock();

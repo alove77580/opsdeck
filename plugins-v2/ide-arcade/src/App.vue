@@ -77,7 +77,7 @@ import {
   type PresenceStatus,
   type RoomSnapshot
 } from './onlineClient'
-import { isNicknameCompliant, validateNickname } from './nicknameGuard'
+import { sha256Hex, isNicknameCompliant, validateNickname } from './nicknameGuard'
 import {
   ACHIEVEMENTS,
   HELPER_COSTS,
@@ -256,6 +256,7 @@ interface LoanAppliedMap {
   repaid: Record<string, number>
 }
 function loadLoanAppliedMap(): LoanAppliedMap {
+  if (economy.value.loanApplied) return { disbursed: { ...economy.value.loanApplied.disbursed }, repaid: { ...economy.value.loanApplied.repaid } }
   try {
     const raw = window.localStorage.getItem(LOAN_APPLIED_KEY)
     if (raw) {
@@ -267,11 +268,6 @@ function loadLoanAppliedMap(): LoanAppliedMap {
     }
   } catch { /* ignore */ }
   return { disbursed: {}, repaid: {} }
-}
-function saveLoanAppliedMap(map: LoanAppliedMap): void {
-  try {
-    window.localStorage.setItem(LOAN_APPLIED_KEY, JSON.stringify(map))
-  } catch { /* ignore */ }
 }
 
 const economy = ref<EconomyState>(loadEconomyState())
@@ -292,10 +288,10 @@ const repayAmountDraft = ref<Record<string, number>>({})
 
 const beanBalance = computed(() => economy.value.balance)
 const isInDebt = computed(() => economy.value.balance < 0)
-const canCheckIn = computed(() => canCheckInToday(economy.value))
-const nextCheckIn = computed(() => getNextCheckInReward(economy.value))
-const ddzHelperStatus = computed(() => getHelperStatus(economy.value, 'doudizhu_tracker'))
-const mjHelperStatus = computed(() => getHelperStatus(economy.value, 'mahjong_helper'))
+const canCheckIn = computed(() => canCheckInToday(economy.value, nowTickMs.value))
+const nextCheckIn = computed(() => getNextCheckInReward(economy.value, nowTickMs.value))
+const ddzHelperStatus = computed(() => getHelperStatus(economy.value, 'doudizhu_tracker', nowTickMs.value))
+const mjHelperStatus = computed(() => getHelperStatus(economy.value, 'mahjong_helper', nowTickMs.value))
 
 function isLoanOverdue(loan: LoanRecord, now = Date.now()): boolean {
   if (loan.status !== 'active') return false
@@ -407,6 +403,7 @@ let chatCooldownTimer: number | null = null
 const danmakuTimers = new Map<string, number>()
 
 let activeInstance: LegacyGameInstance | null = null
+let activateCurrentHelper: ((feature: HelperFeature) => void) | null = null
 let extraBtnHandler: (() => void) | null = null
 let mountSeq = 0
 let logId = 1
@@ -2181,9 +2178,14 @@ async function submitForceRename(): Promise<void> {
   }
 }
 
-function syncBalanceToLan(): void {
-  if (!onlineClient.supported || !onlineClient.supportsLoans) return
-  void onlineClient.syncEconomyBalance(economy.value.balance).catch(() => { /* ignore */ })
+let balanceSync = Promise.resolve()
+function syncBalanceToLan(completedMatchId?: string): Promise<void> {
+  if (!onlineClient.supported || !onlineClient.supportsLoans) return Promise.resolve()
+  const balance = economy.value.balance
+  balanceSync = balanceSync.catch(() => undefined).then(async () => {
+    await onlineClient.syncEconomyBalance(balance, completedMatchId)
+  })
+  return balanceSync
 }
 
 function helperLabel(feature: HelperFeature): string {
@@ -2226,6 +2228,7 @@ function handleDailyCheckIn(): void {
 }
 
 function handleRedeemHelper(feature: HelperFeature, plan: RedeemPlan): void {
+  if (loanBusy.value) return
   unlockAudio()
   const res = redeemHelper(economy.value, feature, plan, hasOverdueLoan.value)
   if (!res.ok) {
@@ -2235,6 +2238,7 @@ function handleRedeemHelper(feature: HelperFeature, plan: RedeemPlan): void {
   economy.value = res.state
   syncBalanceToLan()
   const planName = plan === 'round' ? '单局体验' : plan === 'day' ? '24小时' : '7天'
+  if (plan === 'round') activateCurrentHelper?.(feature)
   showToast(`已兑换${helperLabel(feature)}（${planName}）`, 'ok')
   addLog(`economy.redeem -> ${feature}:${plan}`, 'ok')
   unlockFeatureModal.value = null
@@ -2255,6 +2259,7 @@ function handleToggleAutoDeduct(): void {
 function reconcileLoanBalances(ledger: EconomyLedgerSnapshot): void {
   if (!selfPeerId.value) return
   const applied = loadLoanAppliedMap()
+  let nextEconomy = economy.value
   let changed = false
   let balanceChanged = false
 
@@ -2263,28 +2268,33 @@ function reconcileLoanBalances(ledger: EconomyLedgerSnapshot): void {
     const isLender = loan.lenderPeerId === selfPeerId.value
     if (!isBorrower && !isLender) continue
 
-    if ((loan.status === 'active' || loan.status === 'repaid' || loan.status === 'forgiven') && !applied.disbursed[loan.loanId]) {
+    if ((loan.status === 'active' || loan.status === 'repaid' || loan.status === 'forgiven') && applied.disbursed[loan.loanId] !== true) {
       applied.disbursed[loan.loanId] = true
       changed = true
       if (isBorrower) {
-        economy.value = applyLoanBalanceDelta(economy.value, loan.principal, `借入云豆（${loan.lenderName}）`)
+        nextEconomy = applyLoanBalanceDelta(nextEconomy, loan.principal, `借入云豆（${loan.lenderName}）`, Date.now(), false)
         balanceChanged = true
         showToast(`收到 ${loan.lenderName} 放贷 +${loan.principal} 云豆`, 'ok')
       } else if (isLender) {
-        economy.value = applyLoanBalanceDelta(economy.value, -loan.principal, `借出云豆（${loan.borrowerName}）`)
+        nextEconomy = applyLoanBalanceDelta(nextEconomy, -loan.principal, `借出云豆（${loan.borrowerName}）`, Date.now(), false)
         balanceChanged = true
       }
     }
 
-    if (loan.status === 'active' || loan.status === 'repaid') {
-      const paidSoFar = Math.max(0, loan.totalDue - loan.remaining)
-      const prevPaid = applied.repaid[loan.loanId] ?? 0
+    if (loan.status === 'active' || loan.status === 'repaid' || loan.status === 'forgiven') {
+      const storedPaid = applied.repaid[loan.loanId]
+      const prevPaid = Number.isSafeInteger(storedPaid) && storedPaid >= 0 ? storedPaid : 0
+      const paidSoFar = Math.max(0, loan.paidTotal ?? (loan.status === 'forgiven' ? prevPaid : loan.totalDue - loan.remaining))
       if (paidSoFar > prevPaid) {
         const delta = paidSoFar - prevPaid
         applied.repaid[loan.loanId] = paidSoFar
         changed = true
-        if (isLender) {
-          economy.value = applyLoanBalanceDelta(economy.value, delta, `收到还款（${loan.borrowerName}）`)
+        if (isBorrower) {
+          const label = loan.status === 'repaid' && !isLoanOverdue({ ...loan, status: 'active' }) ? '按时归还借款' : '归还借款'
+          nextEconomy = applyLoanBalanceDelta(nextEconomy, -delta, label, Date.now(), false)
+          balanceChanged = true
+        } else if (isLender) {
+          nextEconomy = applyLoanBalanceDelta(nextEconomy, delta, `收到还款（${loan.borrowerName}）`, Date.now(), false)
           balanceChanged = true
           showToast(`收到 ${loan.borrowerName} 还款 +${delta} 云豆`, 'ok')
         }
@@ -2292,7 +2302,7 @@ function reconcileLoanBalances(ledger: EconomyLedgerSnapshot): void {
     }
   }
 
-  if (changed) saveLoanAppliedMap(applied)
+  if (changed) economy.value = saveEconomyState({ ...nextEconomy, loanApplied: applied })
   if (balanceChanged) {
     syncBalanceToLan()
     try {
@@ -2301,9 +2311,12 @@ function reconcileLoanBalances(ledger: EconomyLedgerSnapshot): void {
   }
 }
 
+let ledgerRefreshSeq = 0
 async function refreshLoanLedger(): Promise<void> {
   if (!onlineClient.supported || !onlineClient.supportsLoans) return
+  const seq = ++ledgerRefreshSeq
   const res = await onlineClient.getEconomyLedger()
+  if (seq !== ledgerRefreshSeq) return
   if (res.ok && res.ledger) {
     loanLedger.value = res.ledger
     reconcileLoanBalances(res.ledger)
@@ -2339,6 +2352,7 @@ function openLoanRequest(peer: PeerInfo): void {
 async function submitLoanRequest(): Promise<void> {
   const target = loanRequestTarget.value
   if (!target || loanBusy.value) return
+  if (!checkNicknameCompliance(true) || economy.value.balance >= 0 || hasOverdueLoan.value) return
   const amt = Math.trunc(Number(loanAmountDraft.value))
   if (!Number.isFinite(amt) || amt <= 0 || amt > 2000) {
     showToast('借款金额需在 1 ~ 2000 云豆之间', 'warn')
@@ -2346,7 +2360,7 @@ async function submitLoanRequest(): Promise<void> {
   }
   loanBusy.value = true
   try {
-    syncBalanceToLan()
+    await syncBalanceToLan()
     const res = await onlineClient.requestLoan({
       lenderPeerId: target.peerId,
       lenderHost: target.ip,
@@ -2379,6 +2393,7 @@ async function handleDecideLoan(loan: LoanRecord, decision: 'approve' | 'reject'
   const rate = (decideRateDraft.value[loan.loanId] ?? 0) as 0 | 5 | 10
   loanBusy.value = true
   try {
+    await syncBalanceToLan()
     const res = await onlineClient.decideLoan({
       loanId: loan.loanId,
       decision,
@@ -2418,22 +2433,12 @@ async function handleRepayLoan(loan: LoanRecord, amountOverride?: number): Promi
   }
   loanBusy.value = true
   try {
-    const onTime = !isLoanOverdue(loan)
+    await syncBalanceToLan()
     const res = await onlineClient.repayLoan({ loanId: loan.loanId, amount: amt })
     if (!res.ok) {
       showToast(res.error || '还款失败', 'warn')
       return
     }
-    const applied = loadLoanAppliedMap()
-    const newPaid = Math.max(applied.repaid[loan.loanId] ?? 0, (loan.totalDue - loan.remaining) + amt)
-    applied.repaid[loan.loanId] = newPaid
-    saveLoanAppliedMap(applied)
-    economy.value = applyLoanBalanceDelta(
-      economy.value,
-      -amt,
-      onTime ? `按时归还借款（${loan.lenderName}）` : `归还逾期借款（${loan.lenderName}）`
-    )
-    syncBalanceToLan()
     showToast(`已还款 ${amt} 云豆${res.synced ? '' : '（待对方上线同步）'}`, 'ok')
     await refreshLoanLedger()
   } finally {
@@ -2486,10 +2491,11 @@ function loanStatusLabel(loan: LoanRecord): string {
   return loan.status
 }
 
-function reportResult(outcome: MatchOutcome, score = 0): void {
-  if (isSpectator.value) return
+function reportResult(outcome: MatchOutcome, score = 0, settleBeans = true): void {
+  if (isSpectator.value || inRecoveredReplay) return
   const meta = currentMeta.value
   statsStore.value = recordLocalMatch(meta.key, meta.short, outcome, score)
+  if (!settleBeans) { showToast("已保存手动战绩", "info"); return }
   const label = outcome === 'win' ? '胜利' : outcome === 'loss' ? '失利' : '平局'
   const scorePart = score > 0 ? `（得分 ${score}）` : ''
   const settled = settleMatchBeans(economy.value, {
@@ -2550,6 +2556,7 @@ function saveNickname(): void {
 }
 
 function destroyActiveGame(cancelInFlight = true): void {
+  activateCurrentHelper = null
   if (cancelInFlight) {
     mountSeq++
     mountingOnlineRoundId = null
@@ -2643,6 +2650,11 @@ async function mountGame(
       return m.nickname
     }
 
+    let resultReported = false
+    let localMatchId = crypto.randomUUID()
+    const roundFeatures = new Set<HelperFeature>()
+    const roundFeatureKeys = new Map<HelperFeature, string>()
+    const notifyLocalMatchStart = () => { resultReported = false; localMatchId = crypto.randomUUID() }
     const isSpecMount = Boolean(isOnlineMatch && onlineRoom && onlineRoom.myRole === 'spectator')
     const ctx = {
       container: stage,
@@ -2694,17 +2706,25 @@ async function mountGame(
           return false
         }
       },
-      reportResult,
+      notifyMatchStart: notifyLocalMatchStart,
+      reportResult: (outcome: MatchOutcome, score = 0) => {
+        if (seq !== mountSeq || isSpecMount || inRecoveredReplay || resultReported) return
+        resultReported = true
+        reportResult(outcome, score)
+        const matchId = isOnlineMatch && onlineRoom ? onlineRoom.roomId + ':' + targetRoundId : localMatchId
+        void syncBalanceToLan(matchId).then(() => refreshLoanLedger())
+      },
       isStealth: () => stealthMode.value,
       isMuted: () => muted.value,
       getTheme: () => currentTheme.value,
       economy: {
-        hasFeature: (feature: HelperFeature) => hasHelperFeature(economy.value, feature),
+        hasFeature: (feature: HelperFeature) => roundFeatures.has(feature) || hasHelperFeature(economy.value, feature),
         requestUnlock: async (feature: HelperFeature) => {
           unlockFeatureModal.value = feature
           return false
         },
         consumeUndoTicket: (_gameKey: string) => {
+          if (seq !== mountSeq || isSpecMount || loanBusy.value) return false
           const res = purchaseBoardUndo(economy.value, hasOverdueLoan.value)
           if (!res.ok) {
             showToast(res.reason || '云豆不足，无法悔棋', 'warn')
@@ -2715,12 +2735,36 @@ async function mountGame(
           showToast(`已使用 ${HELPER_COSTS.board_undo.single} 云豆购买悔棋`, 'info')
           return true
         },
-        notifyMatchStart: (feature: HelperFeature) => {
-          economy.value = consumeHelperRoundPassIfNeeded(economy.value, feature)
+        notifyMatchStart: (feature: HelperFeature, dealKey?: string) => {
+          if (seq !== mountSeq || isSpecMount) return
+          notifyLocalMatchStart()
+          roundFeatures.delete(feature)
+          const key = isOnlineMatch && onlineRoom
+            ? onlineRoom.roomId + ':' + targetRoundId + ':' + sha256Hex(dealKey || '') : localMatchId
+          roundFeatureKeys.set(feature, key)
+          if (economy.value.helperRoundSession?.[feature] === key) {
+            roundFeatures.add(feature)
+            return
+          }
+          if (inRecoveredReplay || !hasHelperFeature(economy.value, feature)) return
+          const status = getHelperStatus(economy.value, feature)
+          if (!status.permanent && status.expiresAt <= Date.now() && status.roundPasses > 0) roundFeatures.add(feature)
+          const next = consumeHelperRoundPassIfNeeded(economy.value, feature)
+          economy.value = roundFeatures.has(feature)
+            ? saveEconomyState({ ...next, helperRoundSession: { ...next.helperRoundSession, [feature]: key } }) : next
         }
       }
     }
 
+    activateCurrentHelper = (feature) => {
+      const key = roundFeatureKeys.get(feature)
+      if (!key || seq !== mountSeq || isSpecMount || roundFeatures.has(feature)) return
+      const status = getHelperStatus(economy.value, feature)
+      if (status.permanent || status.expiresAt > Date.now() || status.roundPasses <= 0) return
+      roundFeatures.add(feature)
+      const next = consumeHelperRoundPassIfNeeded(economy.value, feature)
+      economy.value = saveEconomyState({ ...next, helperRoundSession: { ...next.helperRoundSession, [feature]: key } })
+    }
     activeInstance = factory(ctx) as LegacyGameInstance
     mountedGameSupportsPause.value = typeof activeInstance?.setPaused === 'function'
     if (inRecoveredReplay || effectivePaused.value) {
@@ -3183,6 +3227,7 @@ async function handleSpectatePeer(peer: PeerInfo): Promise<void> {
 
 async function handleResumeMatch(rec: MatchRecordSummary): Promise<void> {
   unlockAudio()
+  if (!checkNicknameCompliance(true)) return
   if (!canSpectateAndRecords.value || resumeBusyRoomId.value) return
   resumeBusyRoomId.value = rec.roomId
   try {
@@ -3427,6 +3472,7 @@ async function copyRoomCode(): Promise<void> {
 }
 
 function handlePendingJoin(pj: PendingJoin, roomFromRes?: RoomSnapshot | null): void {
+  if (!checkNicknameCompliance(true)) return
   pendingJoinHandledCount++
   currentGameKey.value = pj.gameKey
   currentMode.value = 'online'
@@ -3496,6 +3542,7 @@ function handlePendingJoin(pj: PendingJoin, roomFromRes?: RoomSnapshot | null): 
 }
 
 async function consumePendingJoinSafely(fallbackPendingJoin?: PendingJoin | null): Promise<boolean> {
+  if (!checkNicknameCompliance(true)) return false
   if (!onlineClient.supported || consumingPendingJoin) return false
   consumingPendingJoin = true
   try {
@@ -4001,7 +4048,6 @@ function onTabsWheel(e: WheelEvent): void {
 }
 
 function onKeydown(e: KeyboardEvent): void {
-  if (e.isComposing || e.keyCode === 229) return
   if (e.code === 'F9' || (e.code === 'KeyB' && e.altKey && e.shiftKey)) {
     if (canBossStealth.value) {
       e.preventDefault()
@@ -4018,6 +4064,7 @@ function onKeydown(e: KeyboardEvent): void {
     toggleStealth()
     return
   }
+  if (e.isComposing || e.keyCode === 229) return
   if (effectivePaused.value) {
     e.preventDefault()
     return
@@ -4034,7 +4081,18 @@ function onThemeSelect(e: Event): void {
   applyTheme((e.target as HTMLSelectElement).value as ThemeKey)
 }
 
+let economyClock: number | null = null
 onMounted(() => {
+  let previousEconomyTick = Date.now()
+  economyClock = window.setInterval(() => {
+    const now = Date.now()
+    nowTickMs.value = now
+    const expired = Object.values(economy.value.helperExpiresAt).some((expiry) =>
+      expiry !== undefined && expiry > previousEconomyTick && expiry <= now
+    )
+    previousEconomyTick = now
+    if (expired) activeInstance?.onEconomyChange?.()
+  }, 1000)
   syncBodyFlags()
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('keydown', onUserPresenceActivity, { passive: true })
@@ -4053,6 +4111,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  if (economyClock !== null) window.clearInterval(economyClock)
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('keydown', onUserPresenceActivity)
   window.removeEventListener('pointerdown', onUserPresenceActivity)
@@ -5068,9 +5127,9 @@ onBeforeUnmount(() => {
                 <div class="lb-quick-report">
                   <div class="lb-section-title">快速记录当前游戏：{{ currentMeta.short }}</div>
                   <div class="lb-report-btns">
-                    <button type="button" class="ide-btn ide-btn-primary" @click="reportResult('win', 0)">记一胜</button>
-                    <button type="button" class="ide-btn" @click="reportResult('draw', 0)">记平局</button>
-                    <button type="button" class="ide-btn" @click="reportResult('loss', 0)">记一负</button>
+                    <button type="button" class="ide-btn ide-btn-primary" @click="reportResult('win', 0, false)">记一胜</button>
+                    <button type="button" class="ide-btn" @click="reportResult('draw', 0, false)">记平局</button>
+                    <button type="button" class="ide-btn" @click="reportResult('loss', 0, false)">记一负</button>
                   </div>
                 </div>
               </div>

@@ -485,7 +485,7 @@
 
     function notifyEconomyMatchStart() {
       if (isSpectator || !ctx.economy || typeof ctx.economy.notifyMatchStart !== "function") return;
-      ctx.economy.notifyMatchStart("mahjong_helper");
+      ctx.economy.notifyMatchStart("mahjong_helper", economyDealKey);
     }
 
     function currentTileTheme() {
@@ -616,11 +616,13 @@
       }, durationMs);
     }
 
+    let economyDealKey = "";
     function initFromDeal(rawDeal, warnIfInvalid = false) {
       clearPendingAi();
       clearBanner();
       const validDeal = rawDeal && Array.isArray(rawDeal.wall) && rawDeal.wall.length >= 53;
       const deal = validDeal ? JSON.parse(JSON.stringify(rawDeal)) : generateMahjongDeal();
+      economyDealKey = JSON.stringify(deal.wall);
       if (warnIfInvalid && ctx.mode === "online" && !validDeal && typeof ctx.log === "function") {
         ctx.log("mahjong.init -> 未收到有效牌墙数据，已使用本地随机洗牌。", "warn");
       }
@@ -898,7 +900,7 @@
       if (destroyed || phase === "gameover" || !act || !Number.isInteger(act.seat) || act.seat < 0 || act.seat > 3) {
         return;
       }
-      if (!fromRemote && paused) return;
+      if (!fromRemote && (paused || isSpectator)) return;
 
       if (act.type === "dingque" && phase === "dingque") {
         if (!Number.isInteger(act.suit) || act.suit < 0 || act.suit > 2) return;
@@ -1223,7 +1225,7 @@
     }
 
     function restartWithRule(targetRuleKey) {
-      if (isSpectator || paused || destroyed) return;
+      if (isSpectator || paused || destroyed || (ctx.mode === "online" && !isHost)) return;
       const nextRule = MJ_RULES[targetRuleKey] ? targetRuleKey : ruleKey;
       safeStorageSet(MJ_RULE_STORAGE_KEY, nextRule);
       const nextDeal = generateMahjongDeal(nextRule);

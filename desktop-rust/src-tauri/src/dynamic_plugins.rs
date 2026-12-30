@@ -828,7 +828,7 @@ impl DynamicPlugins {
             let mut s = self.state.lock().await;
             if generation == s.generation {
                 s.error = e.clone();
-                s.catalog = None;
+                // 保留已验证的目录，网络失败不能撤销已经获知的强制更新门禁。
             }
         }
         drop(_refresh_guard);
@@ -1448,6 +1448,14 @@ impl DynamicPlugins {
                 if let Some((_latest_ver, err_msg)) = mandatory_err {
                     let _ = crate::desktop::open_plugin_market_for_plugin(&self.app, id, Some(&channel));
                     return Err(err_msg);
+                }
+            }
+            {
+                let s = self.state.lock().await;
+                let current = s.registry.installed.get(id).filter(|p| p.enabled).ok_or("插件未安装或未启用")?;
+                let current_epoch = if background { current.worker_epoch } else { current.epoch };
+                if current_epoch != epoch || current.release.sha256 != release.sha256 {
+                    return Err("插件版本已变化，请重新打开".into());
                 }
             }
             let window = if background {

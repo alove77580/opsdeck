@@ -2095,7 +2095,7 @@ window.Games.createXiangqi = function (ctx) {
       repetitionWarnedKey = "";
       winner = null;
       endReason = "";
-      reported = false;
+      // 悔棋保留结算标记，防止同局重复结算。
       selected = null;
       legalMoves = [];
       viewIndex = null;

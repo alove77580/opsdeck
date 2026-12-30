@@ -45,6 +45,11 @@ export interface EconomyHistoryEntry {
   balanceAfter: number
 }
 
+export interface LoanAppliedState {
+  disbursed: Record<string, true>
+  repaid: Record<string, number>
+}
+
 export interface EconomyState {
   version: 1
   balance: number
@@ -66,6 +71,8 @@ export interface EconomyState {
   autoDeductRepay: boolean
   history: EconomyHistoryEntry[]
   checksum: string
+  loanApplied?: LoanAppliedState
+  helperRoundSession?: Partial<Record<HelperFeature, string>>
 }
 
 export interface EconomyActionResult {
@@ -107,7 +114,7 @@ function getStorage(): Storage | null {
 
 function toSafeInt(value: unknown, fallback = 0): number {
   const n = typeof value === 'number' ? value : Number(value)
-  return Number.isFinite(n) ? Math.trunc(n) : fallback
+  return Number.isSafeInteger(Math.trunc(n)) ? Math.trunc(n) : fallback
 }
 
 function toNonNegInt(value: unknown, fallback = 0): number {
@@ -134,6 +141,8 @@ function pushHistory(state: EconomyState, delta: number, label: string, ts: numb
 function cloneState(state: EconomyState): EconomyState {
   return {
     ...state,
+    loanApplied: state.loanApplied ? { disbursed: { ...state.loanApplied.disbursed }, repaid: { ...state.loanApplied.repaid } } : undefined,
+    helperRoundSession: state.helperRoundSession ? { ...state.helperRoundSession } : undefined,
     winsByGame: { ...state.winsByGame },
     unlockedPermanent: { ...state.unlockedPermanent },
     helperExpiresAt: { ...state.helperExpiresAt },
@@ -163,6 +172,8 @@ function computeChecksum(state: Omit<EconomyState, 'checksum'>): string {
     hrp: state.helperRoundPass,
     ach: state.achievements,
     adr: state.autoDeductRepay,
+    ...(state.loanApplied ? { lap: state.loanApplied } : {}),
+    ...(state.helperRoundSession ? { hrs: state.helperRoundSession } : {}),
   })
   return sha256Hex(CHECKSUM_SALT + payload)
 }
@@ -294,9 +305,32 @@ function sanitizeLoaded(raw: Record<string, unknown>, now: number): EconomyState
     achievements,
     autoDeductRepay: Boolean(raw.autoDeductRepay),
     history: sanitizeHistory(raw.history),
+    loanApplied: sanitizeLoanApplied(raw.loanApplied),
+    helperRoundSession: sanitizeRoundSessions(raw.helperRoundSession),
     checksum: typeof raw.checksum === 'string' ? raw.checksum : '',
   }
   return state
+}
+
+function sanitizeLoanApplied(input: unknown): LoanAppliedState | undefined {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined
+  const raw = input as Partial<LoanAppliedState>
+  const disbursed = raw.disbursed && typeof raw.disbursed === 'object' ? raw.disbursed : {}
+  return {
+    disbursed: Object.fromEntries(Object.entries(disbursed).filter(([, value]) => value === true)),
+    repaid: sanitizeNumberRecord(raw.repaid),
+  }
+}
+
+function sanitizeRoundSessions(input: unknown): EconomyState['helperRoundSession'] {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined
+  const raw = input as Record<string, unknown>
+  const out: Partial<Record<HelperFeature, string>> = {}
+  for (const feature of ['doudizhu_tracker', 'mahjong_helper'] as const) {
+    const value = raw[feature]
+    if (typeof value === 'string' && value.length <= 160) out[feature] = value
+  }
+  return out
 }
 
 function ensureDailySoloWindow(state: EconomyState, now: number): void {
@@ -363,6 +397,7 @@ function evaluatePermanentUnlocks(state: EconomyState): HelperFeature[] {
 }
 
 export function saveEconomyState(state: EconomyState): EconomyState {
+  evaluatePermanentUnlocks(state)
   const stamped = withChecksum(state)
   const storage = getStorage()
   if (storage) {
@@ -387,6 +422,11 @@ export function loadEconomyState(now = Date.now()): EconomyState {
         const parsed = JSON.parse(rawStr) as unknown
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
           const rec = parsed as Record<string, unknown>
+          // 必须先验证保存时的原始数据，再重置跨天字段，不能替篡改数据重新签名。
+          const { checksum: rawChecksum, ...rawState } = rec
+          if (typeof rawChecksum !== 'string' || computeChecksum(rawState as unknown as Omit<EconomyState, 'checksum'>) !== rawChecksum) {
+            throw new Error('经济存档校验失败')
+          }
           const sanitized = sanitizeLoaded(rec, now)
           const { checksum: storedChecksum, ...rest } = sanitized
           const expected = computeChecksum(rest)
@@ -552,7 +592,8 @@ export function applyLoanBalanceDelta(
   state: EconomyState,
   delta: number,
   label: string,
-  now = Date.now()
+  now = Date.now(),
+  persist = true
 ): EconomyState {
   const next = cloneState(state)
   const requested = toSafeInt(delta, 0)
@@ -569,7 +610,7 @@ export function applyLoanBalanceDelta(
     next.onTimeRepays += 1
     evaluateAchievements(next, now)
   }
-  return saveEconomyState(next)
+  return persist ? saveEconomyState(next) : next
 }
 
 export function hasHelperFeature(

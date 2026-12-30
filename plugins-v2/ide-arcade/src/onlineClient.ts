@@ -170,6 +170,7 @@ export interface LoanRecord {
   borrowerName: string
   lenderPeerId: string
   lenderName: string
+  paidTotal?: number
   principal: number
   interestRate: 0 | 5 | 10 | number
   totalDue: number
@@ -710,13 +711,13 @@ export class OnlineLanClient {
     }
   }
 
-  async syncEconomyBalance(balance: number): Promise<{ ok: boolean; balance?: number; error?: string }> {
+  async syncEconomyBalance(balance: number, completedMatchId?: string): Promise<{ ok: boolean; balance?: number; error?: string }> {
     const lan = typeof window !== 'undefined' ? window.opsdeckPlugin?.lan : undefined
     if (!lan || typeof lan.syncEconomyBalance !== 'function') {
       return { ok: false, error: 'unsupported' }
     }
     try {
-      const res = (await lan.syncEconomyBalance({ balance })) as { balance?: number }
+      const res = (await lan.syncEconomyBalance({ balance, completedMatchId })) as { balance?: number }
       return { ok: true, balance: typeof res?.balance === 'number' ? res.balance : balance }
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) }

@@ -28,7 +28,7 @@ declare interface OpsdeckPluginLanApi {
   resumeMatch?(value: { roomId: string }): Promise<unknown>;
   deleteMatchRecord?(value: { roomId: string }): Promise<unknown>;
   getEconomyLedger?(): Promise<unknown>;
-  syncEconomyBalance?(value: { balance: number }): Promise<unknown>;
+  syncEconomyBalance?(value: { balance: number; completedMatchId?: string }): Promise<unknown>;
   requestLoan?(value: {
     lenderPeerId: string;
     lenderHost?: string;

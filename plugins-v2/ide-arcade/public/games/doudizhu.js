@@ -1321,7 +1321,7 @@
 
     function notifyEconomyMatchStart() {
       if (isSpectator || !ctx.economy || typeof ctx.economy.notifyMatchStart !== "function") return;
-      ctx.economy.notifyMatchStart("doudizhu_tracker");
+      ctx.economy.notifyMatchStart("doudizhu_tracker", JSON.stringify([hands, kitty]));
     }
 
     function playSfx(name) {
@@ -2142,7 +2142,7 @@
         `doudizhu.result -> ${landlordWon ? "地主" : "农民"} 获胜！(${springType === "spring" ? "春天 " : springType === "anti_spring" ? "反春天 " : ""}总倍数 ×${mult})`,
         "ok"
       );
-      if (!reported && ctx.mode === "ai" && typeof ctx.reportResult === "function") {
+      if (!isSpectator && !reported && (ctx.mode === "ai" || ctx.mode === "online") && typeof ctx.reportResult === "function") {
         reported = true;
         ctx.reportResult(won ? "win" : "loss", won ? 100 * mult : 0);
       }
@@ -2222,7 +2222,7 @@
 
     function applyAction(act, fromRemote = false) {
       if (destroyed || phase === "gameover" || !act) return;
-      if (!fromRemote && paused) return;
+      if (!fromRemote && (paused || isSpectator)) return;
 
       if (isAuthoritative && !fromRemote) {
         safeSendAction(act, "move");
