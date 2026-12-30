@@ -30,7 +30,7 @@ jobs:
           - os: windows-latest
             artifact: OpsDeck-Rust-Windows-x64
             output: .local/desktop-windows/*
-          - os: macos-14
+          - os: macos-latest
             artifact: OpsDeck-Rust-macOS-universal
             output: .local/desktop-macos/*
     runs-on: ${{ matrix.os }}
