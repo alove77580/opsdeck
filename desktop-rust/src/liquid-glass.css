@@ -1568,13 +1568,16 @@ button:active:not(:disabled) { transform: scale(.985); }
 
 /* ========== WinShun 克制中性风格系统托盘 ========== */
 html:has(.desktop-tray),
-body:has(.desktop-tray) {
+body:has(.desktop-tray),
+#app:has(.desktop-tray) {
+  height: 100%;
   overflow: hidden;
   scrollbar-width: none;
 }
 html:has(.desktop-tray)::-webkit-scrollbar,
 body:has(.desktop-tray)::-webkit-scrollbar,
-.desktop-tray::-webkit-scrollbar {
+.desktop-tray::-webkit-scrollbar,
+.tray-scroll::-webkit-scrollbar {
   display: none;
   width: 0;
   height: 0;
@@ -1595,21 +1598,35 @@ body:has(.desktop-tray)::-webkit-scrollbar,
   --t-warn: #d97706;
   --t-danger: #dc2626;
 
+  height: 100%;
   min-height: 0;
-  height: auto;
   box-sizing: border-box;
-  padding: 10px;
+  padding: 8px;
   background: var(--t-bg);
   color: var(--t-ink);
   border: 1px solid var(--t-border-strong);
   font-size: 12.5px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   user-select: none;
   overflow: hidden;
   scrollbar-width: none;
 }
+
+.tray-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+}
+.tray-scroll-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tray-scroll-inner > * { flex-shrink: 0; }
 
 :root[data-rust-theme=dark] .desktop-tray {
   --t-bg: #17191e;
@@ -1628,11 +1645,12 @@ body:has(.desktop-tray)::-webkit-scrollbar,
 }
 
 .tray-hero {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 8px 10px;
+  padding: 7px 9px;
   border-radius: 10px;
   background: var(--t-card);
   border: 1px solid var(--t-border);
@@ -1694,8 +1712,8 @@ body:has(.desktop-tray)::-webkit-scrollbar,
   display: flex;
   align-items: center;
   gap: 9px;
-  min-height: 31px;
-  padding: 0 9px;
+  min-height: 29px;
+  padding: 0 8px;
   border: 0;
   border-radius: 7px;
   background: transparent;
@@ -1743,8 +1761,8 @@ body:has(.desktop-tray)::-webkit-scrollbar,
   display: flex;
   align-items: center;
   gap: 9px;
-  min-height: 32px;
-  padding: 0 9px;
+  min-height: 29px;
+  padding: 0 8px;
   border: 0;
   border-radius: 7px;
   background: transparent;
@@ -1784,11 +1802,11 @@ body:has(.desktop-tray)::-webkit-scrollbar,
 .tray-switch.on::after { transform: translateX(16px); }
 
 .tray-route-block {
-  margin-top: 3px;
-  padding: 7px 9px 6px;
+  margin-top: 2px;
+  padding: 6px 8px 5px;
   border-top: 1px solid var(--t-border);
 }
-.tray-route-caption { display: block; font-size: 11px; color: var(--t-muted); margin-bottom: 6px; font-weight: 500; }
+.tray-route-caption { display: block; font-size: 11px; color: var(--t-muted); margin-bottom: 4px; font-weight: 500; }
 
 .desktop-tray-routes {
   display: flex;
@@ -1822,7 +1840,7 @@ body:has(.desktop-tray)::-webkit-scrollbar,
 
 .tray-quick-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .tray-chip {
-  height: 30px;
+  height: 28px;
   border-radius: 8px;
   border: 1px solid var(--t-border);
   background: var(--t-card);
@@ -1837,7 +1855,12 @@ body:has(.desktop-tray)::-webkit-scrollbar,
 }
 .tray-chip:hover:not(:disabled) { background: var(--t-hover); border-color: var(--t-border-strong); }
 
-.tray-footer { margin-top: 0; }
+.tray-footer {
+  flex-shrink: 0;
+  margin-top: 0;
+  padding-top: 6px;
+  border-top: 1px solid var(--t-border);
+}
 .tray-quit-btn {
   width: 100%;
   height: 30px;
@@ -2127,8 +2150,8 @@ html.perf-mode .assistant-chat {
   width: 100%;
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  padding: 9px 11px;
+  gap: 6px;
+  padding: 8px 10px;
   border-radius: 10px;
   border: 1px solid var(--t-border);
   background: var(--t-card);
@@ -2164,7 +2187,7 @@ html.perf-mode .assistant-chat {
 }
 .tray-metrics-grid.multi {
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 7px 12px;
+  gap: 6px 10px;
 }
 .tray-metric {
   display: flex;

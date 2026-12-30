@@ -1223,7 +1223,7 @@ fn open_tray(
             ),
         )
         .title("云舵托盘菜单")
-        .inner_size(312.0, 440.0)
+        .inner_size(320.0, 560.0)
         .decorations(false)
         .resizable(false)
         .skip_taskbar(true)
@@ -2273,24 +2273,27 @@ pub fn action(app: &tauri::AppHandle, action: &str, value: Value) -> Result<Valu
         }
         "tray-resize" => {
             if let Some(window) = app.get_webview_window("tray") {
+                let scale = window.scale_factor().unwrap_or(1.0);
+                let work_area = window.current_monitor().ok().flatten().map(|m| *m.work_area());
+                let max_h = work_area
+                    .map(|area| (area.size.height as f64 / scale - 24.0).clamp(320.0, 760.0))
+                    .unwrap_or(720.0);
                 let target_h = value
                     .get("height")
                     .and_then(Value::as_f64)
-                    .unwrap_or(440.0)
-                    .clamp(240.0, 680.0);
+                    .unwrap_or(560.0)
+                    .clamp(240.0, max_h);
                 let old_pos = window.outer_position().ok();
                 let old_size = window.outer_size().ok();
-                let _ = window.set_size(tauri::LogicalSize::new(312.0, target_h));
-                // 保持托盘菜单底边锚点不变，防止收缩后悬空脱离任务栏。
+                let _ = window.set_size(tauri::LogicalSize::new(320.0, target_h));
+                // 保持托盘菜单底边锚点不变，防止缩放后悬空脱离任务栏或顶部越界挤出底部退出按钮。
                 if let (Some(pos), Some(old), Ok(new_size)) =
                     (old_pos, old_size, window.outer_size())
                 {
-                    let scale = window.scale_factor().unwrap_or(1.0);
                     let bottom = pos.y + old.height as i32;
                     let mut next_y = bottom - new_size.height as i32;
                     let mut next_x = pos.x;
-                    if let Ok(Some(monitor)) = window.current_monitor() {
-                        let area = monitor.work_area();
+                    if let Some(area) = work_area {
                         let margin = (8.0 * scale) as i32;
                         next_x = next_x.max(area.position.x + margin).min(
                             (area.position.x + area.size.width as i32 - new_size.width as i32 - margin)

@@ -52,15 +52,33 @@ function applyTheme(theme: 'dark' | 'light', glass = 'full', skin?: string, deco
 }
 
 const trayEl = ref<HTMLElement | null>(null)
+const scrollEl = ref<HTMLElement | null>(null)
+const scrollContentEl = ref<HTMLElement | null>(null)
 let trayResizeObserver: ResizeObserver | null = null
 let lastSyncedHeight = 0
 
+function measureTrayContentHeight(): number {
+  const el = trayEl.value
+  if (!el) return 0
+  const style = getComputedStyle(el)
+  const padY = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0)
+  const borderY = (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0)
+  const gap = parseFloat(style.rowGap || style.gap) || 0
+  const children = Array.from(el.children) as HTMLElement[]
+  let total = 0
+  for (const child of children) {
+    // 中间区域在窗口达到工作区上限时会内部滚动，这里测量内层容器以准确处理展开与收缩。
+    total += child === scrollEl.value && scrollContentEl.value
+      ? Math.ceil(scrollContentEl.value.getBoundingClientRect().height)
+      : Math.ceil(child.getBoundingClientRect().height)
+  }
+  return Math.ceil(padY + borderY + total + Math.max(0, children.length - 1) * gap)
+}
+
 async function syncTrayHeight(force = false) {
   await nextTick()
-  const el = trayEl.value
-  if (!el) return
-  const h = Math.ceil(el.getBoundingClientRect().height)
-  if (h >= 240 && (force || Math.abs(h - lastSyncedHeight) >= 2)) {
+  const h = measureTrayContentHeight()
+  if (h >= 240 && (force || Math.abs(h - lastSyncedHeight) >= 1)) {
     lastSyncedHeight = h
     try { await desktopAction('tray-resize', { height: h }) } catch { /* 忽略 */ }
   }
@@ -190,11 +208,15 @@ function handleThemeSync(event: Event) {
 
 onMounted(() => {
   void refresh()
-  if (typeof ResizeObserver !== 'undefined' && trayEl.value) {
+  if (typeof ResizeObserver !== 'undefined') {
     trayResizeObserver = new ResizeObserver(() => {
       void syncTrayHeight()
     })
-    trayResizeObserver.observe(trayEl.value)
+    if (scrollContentEl.value) trayResizeObserver.observe(scrollContentEl.value)
+    else if (trayEl.value) trayResizeObserver.observe(trayEl.value)
+  }
+  if (document.fonts?.ready) {
+    void document.fonts.ready.then(() => syncTrayHeight(true))
   }
   window.addEventListener('yunduo:tray-refresh', refresh)
   window.addEventListener('yunduo:theme-sync', handleThemeSync)
@@ -232,90 +254,96 @@ onUnmounted(() => {
       </button>
     </header>
 
-    <section v-if="pluginCards.length" class="tray-plugin-cards" aria-label="插件状态卡片">
-      <button v-for="card in pluginCards" :key="card.id" class="tray-usage" :title="`${card.title} · ${card.detail}`" @click="runPluginCard(card)">
-        <div class="tray-usage-head">
-          <span class="tray-usage-title">{{ card.title || '用量概览' }}</span>
-          <span v-if="card.status" class="tray-usage-status">{{ card.status }}</span>
-        </div>
-        <div v-if="card.metrics?.length" class="tray-metrics-grid" :class="{ multi: card.metrics.length > 2 }">
-          <div v-for="m in card.metrics" :key="m.label" class="tray-metric">
-            <div class="tray-metric-row">
-              <span class="tray-metric-label">{{ m.shortLabel || m.label }}</span>
-              <strong
-                class="tray-metric-val"
-                :data-tone="m.percent == null ? 'unknown' : m.percent >= 90 ? 'danger' : m.percent >= 75 ? 'warning' : 'normal'"
-              >
-                {{ m.percent == null ? '—' : `${Math.round(m.percent * 10) / 10}%` }}
-              </strong>
+    <div ref="scrollEl" class="tray-scroll">
+      <div ref="scrollContentEl" class="tray-scroll-inner">
+        <section v-if="pluginCards.length" class="tray-plugin-cards" aria-label="插件状态卡片">
+          <button v-for="card in pluginCards" :key="card.id" class="tray-usage" :title="`${card.title} · ${card.detail}`" @click="runPluginCard(card)">
+            <div class="tray-usage-head">
+              <span class="tray-usage-title">{{ card.title || '用量概览' }}</span>
+              <span v-if="card.status" class="tray-usage-status">{{ card.status }}</span>
             </div>
-            <span class="tray-bar-track">
-              <span
-                class="tray-bar-fill"
-                :data-tone="m.percent == null ? 'unknown' : m.percent >= 90 ? 'danger' : m.percent >= 75 ? 'warning' : 'normal'"
-                :style="{ width: `${Math.min(100, Math.max(0, Number(m.percent) || 0))}%` }"
-              ></span>
-            </span>
-          </div>
-        </div>
-        <small v-else class="tray-usage-detail">{{ card.detail }}</small>
-      </button>
-    </section>
+            <div v-if="card.metrics?.length" class="tray-metrics-grid" :class="{ multi: card.metrics.length > 2 }">
+              <div v-for="m in card.metrics" :key="m.label" class="tray-metric">
+                <div class="tray-metric-row">
+                  <span class="tray-metric-label">{{ m.shortLabel || m.label }}</span>
+                  <strong
+                    class="tray-metric-val"
+                    :data-tone="m.percent == null ? 'unknown' : m.percent >= 90 ? 'danger' : m.percent >= 75 ? 'warning' : 'normal'"
+                  >
+                    {{ m.percent == null ? '—' : `${Math.round(m.percent * 10) / 10}%` }}
+                  </strong>
+                </div>
+                <span class="tray-bar-track">
+                  <span
+                    class="tray-bar-fill"
+                    :data-tone="m.percent == null ? 'unknown' : m.percent >= 90 ? 'danger' : m.percent >= 75 ? 'warning' : 'normal'"
+                    :style="{ width: `${Math.min(100, Math.max(0, Number(m.percent) || 0))}%` }"
+                  ></span>
+                </span>
+              </div>
+            </div>
+            <small v-else class="tray-usage-detail">{{ card.detail }}</small>
+          </button>
+        </section>
 
-    <nav class="tray-section" aria-label="快捷入口">
-      <button
-        v-for="item in primaryItems"
-        :key="item.action"
-        class="tray-item"
-        :disabled="pending"
-        @click="run(item.action)"
-      >
-        <Icon :name="item.icon" :size="15" class="tray-item-svg" />
-        <span class="tray-item-label">{{ item.label }}</span>
-        <span v-if="'badge' in item && item.badge === 'unread' && unreadCount > 0" class="tray-badge">{{ unreadCount > 99 ? '99+' : unreadCount }}</span>
-        <span v-else-if="'badge' in item && item.badge === 'updates' && pluginUpdatesCount > 0" class="tray-badge">{{ pluginUpdatesCount }}</span>
-        <Icon v-else name="arrow" :size="12" class="tray-chevron" />
-      </button>
-    </nav>
-
-    <section class="tray-control-card" aria-label="连接与提醒控制">
-      <button class="tray-quiet-row" :disabled="pending" @click="run('quiet')">
-        <Icon name="bell" :size="14" class="tray-item-svg" />
-        <span class="tray-item-label">定时免打扰</span>
-        <i class="tray-switch" :class="{ on: state?.desktop?.preferences?.quietEnabled }"></i>
-      </button>
-
-      <button class="tray-quiet-row" :disabled="pending || isOfficialProfile" :title="isOfficialProfile ? '官方云端模式自动锁定开启本机直连加速' : '切换本机直连加速'" @click="run('local-accelerate')">
-        <Icon name="activity" :size="14" class="tray-item-svg" />
-        <span class="tray-item-label">{{ isOfficialProfile ? '本机直连加速（官方锁定）' : '本机直连加速' }}</span>
-        <i class="tray-switch" :class="{ on: localAccelerate }"></i>
-      </button>
-
-      <div v-if="!isOfficialProfile" class="tray-route-block">
-        <span class="tray-route-caption">连接方式</span>
-        <div class="desktop-tray-routes" role="group" aria-label="连接方式">
+        <nav class="tray-section" aria-label="快捷入口">
           <button
-            v-for="item in routes"
-            :key="item.value"
-            :aria-pressed="routeMode === item.value"
+            v-for="item in primaryItems"
+            :key="item.action"
+            class="tray-item"
             :disabled="pending"
-            @click="run(item.value)"
+            @click="run(item.action)"
           >
-            {{ item.label }}
+            <Icon :name="item.icon" :size="15" class="tray-item-svg" />
+            <span class="tray-item-label">{{ item.label }}</span>
+            <span v-if="'badge' in item && item.badge === 'unread' && unreadCount > 0" class="tray-badge">{{ unreadCount > 99 ? '99+' : unreadCount }}</span>
+            <span v-else-if="'badge' in item && item.badge === 'updates' && pluginUpdatesCount > 0" class="tray-badge">{{ pluginUpdatesCount }}</span>
+            <Icon v-else name="arrow" :size="12" class="tray-chevron" />
+          </button>
+        </nav>
+
+        <section class="tray-control-card" aria-label="连接与提醒控制">
+          <button class="tray-quiet-row" :disabled="pending" @click="run('quiet')">
+            <Icon name="bell" :size="14" class="tray-item-svg" />
+            <span class="tray-item-label">定时免打扰</span>
+            <i class="tray-switch" :class="{ on: state?.desktop?.preferences?.quietEnabled }"></i>
+          </button>
+
+          <button class="tray-quiet-row" :disabled="pending || isOfficialProfile" :title="isOfficialProfile ? '官方云端模式自动锁定开启本机直连加速' : '切换本机直连加速'" @click="run('local-accelerate')">
+            <Icon name="activity" :size="14" class="tray-item-svg" />
+            <span class="tray-item-label">{{ isOfficialProfile ? '本机直连加速（官方锁定）' : '本机直连加速' }}</span>
+            <i class="tray-switch" :class="{ on: localAccelerate }"></i>
+          </button>
+
+          <div v-if="!isOfficialProfile" class="tray-route-block">
+            <span class="tray-route-caption">连接方式</span>
+            <div class="desktop-tray-routes" role="group" aria-label="连接方式">
+              <button
+                v-for="item in routes"
+                :key="item.value"
+                :aria-pressed="routeMode === item.value"
+                :disabled="pending"
+                @click="run(item.value)"
+              >
+                {{ item.label }}
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <div class="tray-quick-grid" aria-label="维护操作">
+          <button class="tray-chip" :disabled="pending" @click="run('memory')">
+            <Icon name="activity" :size="14" />
+            <span>释放内存</span>
+          </button>
+          <button class="tray-chip" :disabled="pending" @click="run('reset')">
+            <Icon name="refresh" :size="14" />
+            <span>重建缓存</span>
           </button>
         </div>
-      </div>
-    </section>
 
-    <div class="tray-quick-grid" aria-label="维护操作">
-      <button class="tray-chip" :disabled="pending" @click="run('memory')">
-        <Icon name="activity" :size="14" />
-        <span>释放内存</span>
-      </button>
-      <button class="tray-chip" :disabled="pending" @click="run('reset')">
-        <Icon name="refresh" :size="14" />
-        <span>重建缓存</span>
-      </button>
+        <p v-if="error" class="tray-error" role="alert">{{ error }}</p>
+      </div>
     </div>
 
     <footer class="tray-footer">
@@ -324,7 +352,5 @@ onUnmounted(() => {
         <span>退出云舵</span>
       </button>
     </footer>
-
-    <p v-if="error" class="tray-error" role="alert">{{ error }}</p>
   </main>
 </template>
