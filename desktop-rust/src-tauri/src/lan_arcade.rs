@@ -116,6 +116,16 @@ pub struct OutgoingInvite {
     pub expires_at: u64,
 }
 
+/// 房主权威全员伪装控制状态；由房主 Rust 进程按局维护单调递增序号，避免 WebView 重载丢失或乱序回退。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BossControlState {
+    pub round_id: u64,
+    pub control_seq: u64,
+    pub paused: bool,
+    pub ts: u64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoomSnapshot {
@@ -134,6 +144,8 @@ pub struct RoomSnapshot {
     #[serde(default)]
     pub round_id: u64,
     pub fill_with_ai: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boss_control: Option<BossControlState>,
     pub members: Vec<RoomMember>,
     pub invites: Vec<OutgoingInvite>,
 }
@@ -357,6 +369,26 @@ impl RoomState {
         self.action_log.clear();
         self.action_log_bytes = 0;
         self.action_log_truncated = false;
+        self.snapshot.boss_control = None;
+    }
+
+    // 生成本局下一条房主权威伪装控制基线（作者：Lethe，2026-12-30）。
+    fn next_boss_control(&mut self, paused: bool, ts: u64) -> BossControlState {
+        let prev_seq = self
+            .snapshot
+            .boss_control
+            .as_ref()
+            .filter(|c| c.round_id == self.round_id)
+            .map(|c| c.control_seq)
+            .unwrap_or(0);
+        let ctrl = BossControlState {
+            round_id: self.round_id,
+            control_seq: prev_seq.saturating_add(1),
+            paused,
+            ts,
+        };
+        self.snapshot.boss_control = Some(ctrl.clone());
+        ctrl
     }
 
     fn record_action(&mut self, round_id: u64, seq: u64, msg_json: String) {
@@ -497,6 +529,20 @@ impl RoomState {
             }
             let _ = tx.try_send(msg.to_owned());
         }
+    }
+
+    // 带拥堵反馈的广播：返回队列已满的成员 ID，供关键控制消息做异步可靠补发（作者：Lethe，2026-12-30）。
+    fn broadcast_raw_checked(&self, msg: &str, exclude_peer: Option<&str>) -> Vec<String> {
+        let mut congested = Vec::new();
+        for (pid, tx) in &self.member_senders {
+            if exclude_peer == Some(pid.as_str()) {
+                continue;
+            }
+            if let Err(mpsc::error::TrySendError::Full(_)) = tx.try_send(msg.to_owned()) {
+                congested.push(pid.clone());
+            }
+        }
+        congested
     }
 
     fn broadcast_room_state(&self, exclude_peer: Option<&str>) {
@@ -1503,6 +1549,7 @@ impl LanArcade {
                 phase: "lobby".to_owned(),
                 round_id: 0,
                 fill_with_ai: false,
+                boss_control: None,
                 members: vec![host_member],
                 invites: Vec::new(),
             };
@@ -2031,6 +2078,7 @@ impl LanArcade {
                 phase: "lobby".to_owned(),
                 round_id: 0,
                 fill_with_ai: false,
+                boss_control: None,
                 members,
                 invites: Vec::new(),
             };
@@ -2325,7 +2373,7 @@ impl LanArcade {
                             let my_id = st.profile.peer_id.clone();
                             if let Some(room) = &mut st.room {
                                 if room.snapshot.room_id == expected_room_id {
-                                    let viewer = normalize_room_for_peer(
+                                    let mut viewer = normalize_room_for_peer(
                                         rs,
                                         &my_id,
                                         room.snapshot.my_seat,
@@ -2335,6 +2383,31 @@ impl LanArcade {
                                     );
                                     if viewer.phase == "lobby" {
                                         room.reset_round_buffer();
+                                        viewer.boss_control = None;
+                                    } else if viewer.round_id == room.snapshot.round_id {
+                                        // 防止同局内延迟抵达的旧 room_state 回退已收到的权威伪装控制序号。
+                                        let incoming_seq = viewer
+                                            .boss_control
+                                            .as_ref()
+                                            .filter(|c| c.round_id == viewer.round_id)
+                                            .map(|c| c.control_seq)
+                                            .unwrap_or(0);
+                                        if let Some(existing) = room
+                                            .snapshot
+                                            .boss_control
+                                            .as_ref()
+                                            .filter(|c| c.round_id == viewer.round_id)
+                                        {
+                                            if incoming_seq < existing.control_seq {
+                                                viewer.boss_control = Some(existing.clone());
+                                            }
+                                        }
+                                    } else if viewer
+                                        .boss_control
+                                        .as_ref()
+                                        .is_some_and(|c| c.round_id != viewer.round_id)
+                                    {
+                                        viewer.boss_control = None;
                                     }
                                     room.round_id = viewer.round_id;
                                     room.snapshot = viewer.clone();
@@ -2386,6 +2459,13 @@ impl LanArcade {
                             {
                                 room.reset_round_buffer();
                             }
+                            if viewer
+                                .boss_control
+                                .as_ref()
+                                .is_some_and(|c| c.round_id != next_round_id)
+                            {
+                                viewer.boss_control = None;
+                            }
                             viewer.phase = "playing".to_owned();
                             viewer.round_id = next_round_id;
                             room.round_id = next_round_id;
@@ -2431,20 +2511,74 @@ impl LanArcade {
                     let mut st = self.0.state.lock().await;
                     if let Some(room) = &mut st.room {
                         if room.snapshot.room_id == expected_room_id {
-                            let msg_round = msg.get("roundId").and_then(Value::as_u64).unwrap_or(0);
-                            let msg_seq = msg.get("seq").and_then(Value::as_u64).unwrap_or(0);
-                            let cur_round = room.snapshot.round_id;
-                            if msg_round > 0 && cur_round > 0 && msg_round < cur_round {
+                            let is_boss_stealth =
+                                msg.get("actionType").and_then(Value::as_str) == Some("boss_stealth");
+                            let from_host = msg
+                                .get("fromPeerId")
+                                .and_then(Value::as_str)
+                                .map(|id| id == room.snapshot.host_peer_id)
+                                .unwrap_or(false);
+                            // 访客仅采信来自房主本人的全员伪装指令，并同步更新本地快照基线以应对重载。
+                            if is_boss_stealth && !from_host {
                                 false
-                            } else if msg_round == cur_round && msg_seq > 0 {
-                                if msg_seq <= room.last_received_seq {
-                                    false
-                                } else {
-                                    room.last_received_seq = msg_seq;
-                                    true
-                                }
                             } else {
-                                true
+                                let msg_round =
+                                    msg.get("roundId").and_then(Value::as_u64).unwrap_or(0);
+                                let msg_seq = msg.get("seq").and_then(Value::as_u64).unwrap_or(0);
+                                let cur_round = room.snapshot.round_id;
+                                let accepted =
+                                    if msg_round > 0 && cur_round > 0 && msg_round < cur_round {
+                                        false
+                                    } else if msg_round == cur_round && msg_seq > 0 {
+                                        if msg_seq <= room.last_received_seq {
+                                            false
+                                        } else {
+                                            room.last_received_seq = msg_seq;
+                                            true
+                                        }
+                                    } else {
+                                        true
+                                    };
+                                if accepted && is_boss_stealth {
+                                    if let Some(payload) = msg.get("payload") {
+                                        let paused =
+                                            payload.get("paused").and_then(Value::as_bool);
+                                        let control_seq =
+                                            payload.get("controlSeq").and_then(Value::as_u64);
+                                        let ctrl_round = payload
+                                            .get("roundId")
+                                            .and_then(Value::as_u64)
+                                            .unwrap_or(msg_round);
+                                        let ctrl_ts = payload
+                                            .get("ts")
+                                            .and_then(Value::as_u64)
+                                            .or_else(|| msg.get("ts").and_then(Value::as_u64))
+                                            .unwrap_or_else(now_ms);
+                                        if let (Some(paused), Some(control_seq)) =
+                                            (paused, control_seq)
+                                        {
+                                            if ctrl_round == room.round_id {
+                                                let prev_seq = room
+                                                    .snapshot
+                                                    .boss_control
+                                                    .as_ref()
+                                                    .filter(|c| c.round_id == room.round_id)
+                                                    .map(|c| c.control_seq)
+                                                    .unwrap_or(0);
+                                                if control_seq > prev_seq {
+                                                    room.snapshot.boss_control =
+                                                        Some(BossControlState {
+                                                            round_id: ctrl_round,
+                                                            control_seq,
+                                                            paused,
+                                                            ts: ctrl_ts,
+                                                        });
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                accepted
                             }
                         } else {
                             false
@@ -2491,6 +2625,7 @@ impl LanArcade {
                             viewer.phase = "lobby".to_owned();
                             room.round_id = viewer.round_id;
                             room.reset_round_buffer();
+                            viewer.boss_control = None;
                             room.snapshot = viewer.clone();
                             Some(viewer)
                         } else {
@@ -2660,7 +2795,7 @@ impl LanArcade {
         let payload = value.get("payload").cloned().unwrap_or(Value::Null);
         let target_key = extract_rate_limit_target_key(&payload);
 
-        let guest_tx_opt = {
+        let (guest_tx_opt, host_boss_result, host_room_snap, retry_targets, retry_ctx) = {
             let mut st = self.0.state.lock().await;
             let my_id = st.profile.peer_id.clone();
             if !st.rate_limiter.allow(&my_id, action_type, target_key) {
@@ -2670,7 +2805,59 @@ impl LanArcade {
                 .room
                 .as_mut()
                 .ok_or_else(|| "当前不在联机房间内".to_owned())?;
-            if room.snapshot.my_role == "host" {
+            if action_type == "boss_stealth" {
+                // 全员伪装只能由房主在普通联机对局中发起，并由 Rust 侧分配单调权威序号（作者：Lethe，2026-12-30）。
+                if room.snapshot.my_role != "host" {
+                    return Err("仅房主可控制全员伪装".to_owned());
+                }
+                if room.snapshot.phase != "playing" || room.snapshot.game_key == "lounge" {
+                    return Err("仅普通联机对局中可操作".to_owned());
+                }
+                let paused = payload
+                    .get("paused")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| "缺少有效的 paused 布尔值".to_owned())?;
+                let ts = now_ms();
+                let prev_boss_control = room.snapshot.boss_control.clone();
+                let ctrl = room.next_boss_control(paused, ts);
+                let auth_payload = json!({
+                    "paused": ctrl.paused,
+                    "controlSeq": ctrl.control_seq,
+                    "roundId": ctrl.round_id,
+                    "ts": ctrl.ts,
+                });
+                let seq = room.next_action_seq;
+                let msg = json!({
+                    "type": "game_action",
+                    "roomId": room.snapshot.room_id,
+                    "roundId": ctrl.round_id,
+                    "seq": seq,
+                    "fromPeerId": my_id,
+                    "fromSeat": room.snapshot.my_seat,
+                    "actionType": action_type,
+                    "payload": auth_payload,
+                    "ts": ts,
+                })
+                .to_string();
+                if msg.len() > MAX_WS_MESSAGE_BYTES {
+                    room.snapshot.boss_control = prev_boss_control;
+                    return Err("联机动作数据包过大".to_owned());
+                }
+                room.next_action_seq = room.next_action_seq.saturating_add(1);
+                room.record_action(ctrl.round_id, seq, msg.clone());
+                let congested = room.broadcast_raw_checked(&msg, Some(&my_id));
+                let targets: Vec<(String, mpsc::Sender<String>, Option<u64>)> = congested
+                    .into_iter()
+                    .filter_map(|pid| {
+                        let tx = room.member_senders.get(&pid)?.clone();
+                        let gen = room.member_conn_gen.get(&pid).copied();
+                        Some((pid, tx, gen))
+                    })
+                    .collect();
+                let host_snap = room.snapshot.clone();
+                let ctx = (room.snapshot.room_id.clone(), room.round_id);
+                (None, Some(ctrl), Some(host_snap), targets, Some(ctx))
+            } else if room.snapshot.my_role == "host" {
                 let is_playing = room.snapshot.phase == "playing";
                 let round_id = room.round_id;
                 let seq = if is_playing { room.next_action_seq } else { 0 };
@@ -2694,7 +2881,7 @@ impl LanArcade {
                     room.record_action(round_id, seq, msg.clone());
                 }
                 room.broadcast_raw(&msg, Some(&my_id));
-                None
+                (None, None, None, Vec::new(), None)
             } else {
                 let msg = json!({
                     "type": "game_action",
@@ -2710,10 +2897,48 @@ impl LanArcade {
                     .guest_tx
                     .clone()
                     .ok_or_else(|| "尚未连接到房主房间通道".to_owned())?;
-                Some((tx, msg))
+                (Some((tx, msg)), None, None, Vec::new(), None)
             }
         };
 
+        // 队列拥堵时释放锁后异步补发最新 room_state（含最新 bossControl），避免静默丢包与旧值覆盖。
+        if let Some((expected_room_id, expected_round_id)) = retry_ctx {
+            for (pid, tx, expected_gen) in retry_targets {
+                let inner = self.0.clone();
+                let expected_room_id = expected_room_id.clone();
+                tokio::spawn(async move {
+                    let msg_opt = {
+                        let st = inner.state.lock().await;
+                        st.room.as_ref().and_then(|room| {
+                            if room.snapshot.room_id != expected_room_id
+                                || room.round_id != expected_round_id
+                                || room.snapshot.phase != "playing"
+                            {
+                                return None;
+                            }
+                            if let Some(conn_gen) = expected_gen {
+                                if room.member_conn_gen.get(&pid) != Some(&conn_gen) {
+                                    return None;
+                                }
+                            }
+                            let viewer = viewer_room_snapshot(&room.snapshot, &pid);
+                            Some(json!({ "type": "room_state", "room": viewer }).to_string())
+                        })
+                    };
+                    if let Some(state_msg) = msg_opt {
+                        let _ =
+                            tokio::time::timeout(Duration::from_secs(2), tx.send(state_msg)).await;
+                    }
+                });
+            }
+        }
+
+        if let Some(host_snap) = host_room_snap {
+            self.emit("room_state", json!({ "room": host_snap }));
+        }
+        if let Some(ctrl) = host_boss_result {
+            return Ok(json!({ "ok": true, "bossControl": ctrl }));
+        }
         if let Some((tx, msg)) = guest_tx_opt {
             tx.try_send(msg)
                 .map_err(|_| "房间通道拥堵，请稍后再试".to_owned())?;
@@ -3624,6 +3849,10 @@ async fn handle_host_incoming_ws_msg(
                 .unwrap_or("")
                 .to_owned();
             if action_type.is_empty() {
+                return;
+            }
+            // 纵深防御：房主 WS 入口直接丢弃访客发来的全员伪装指令（作者：Lethe，2026-12-30）。
+            if action_type == "boss_stealth" {
                 return;
             }
             let payload = msg.get("payload").cloned().unwrap_or(Value::Null);
@@ -4870,6 +5099,7 @@ mod tests {
             phase: "lobby".to_owned(),
             round_id: 0,
             fill_with_ai: false,
+            boss_control: None,
             members: vec![
                 RoomMember {
                     peer_id: "host-a".to_owned(),
@@ -5225,6 +5455,331 @@ mod tests {
         assert!(host_port > 0);
         host_server.abort();
         guest_server.abort();
+        let _ = fs::remove_dir_all(dir_h);
+        let _ = fs::remove_dir_all(dir_g);
+    }
+
+    #[tokio::test]
+    async fn test_boss_control_monotonic_round_reset_and_compat() {
+        let dir = temp_dir("boss-ctrl");
+        let host = LanArcade::new_for_test(dir.clone(), "房主");
+        let mut events = host.subscribe();
+
+        // 创建普通联机房间；大厅态应省略 bossControl，且禁止发起 boss_stealth。
+        let created = host
+            .handle_host_call(
+                "lan.createRoom",
+                &json!({ "gameKey": "gomoku", "gameTitle": "五子棋", "maxPlayers": 2 }),
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(created["room"].get("bossControl").is_none());
+
+        // 兼容旧版不包含 bossControl 字段的 RoomSnapshot JSON。
+        let parsed_legacy: RoomSnapshot = serde_json::from_value(created["room"].clone()).unwrap();
+        assert!(parsed_legacy.boss_control.is_none());
+
+        let lobby_err = host
+            .handle_host_call(
+                "lan.sendAction",
+                &json!({ "actionType": "boss_stealth", "payload": { "paused": true } }),
+                false,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(lobby_err, "仅普通联机对局中可操作");
+
+        host.handle_host_call("lan.fillWithAi", &json!({ "fill": true }), false)
+            .await
+            .unwrap();
+        host.handle_host_call("lan.startGame", &json!({ "initData": {} }), false)
+            .await
+            .unwrap();
+
+        let bad_payload = host
+            .handle_host_call(
+                "lan.sendAction",
+                &json!({ "actionType": "boss_stealth", "payload": { "paused": "yes" } }),
+                false,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(bad_payload, "缺少有效的 paused 布尔值");
+
+        // 连续两次控制应生成严格递增 controlSeq，且不采信前端伪造序号。
+        let r1 = host
+            .handle_host_call(
+                "lan.sendAction",
+                &json!({
+                    "actionType": "boss_stealth",
+                    "payload": { "paused": true, "controlSeq": 999, "roundId": 999 }
+                }),
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(r1["ok"], true);
+        assert_eq!(r1["bossControl"]["roundId"], 1);
+        assert_eq!(r1["bossControl"]["controlSeq"], 1);
+        assert_eq!(r1["bossControl"]["paused"], true);
+
+        let r2 = host
+            .handle_host_call(
+                "lan.sendAction",
+                &json!({ "actionType": "boss_stealth", "payload": { "paused": false } }),
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(r2["bossControl"]["roundId"], 1);
+        assert_eq!(r2["bossControl"]["controlSeq"], 2);
+        assert_eq!(r2["bossControl"]["paused"], false);
+
+        let snap = host.snapshot().await;
+        assert_eq!(snap["room"]["bossControl"]["controlSeq"], 2);
+        assert_eq!(snap["room"]["bossControl"]["paused"], false);
+
+        let mut saw_room_state_with_ctrl = false;
+        while let Ok(ev) = events.try_recv() {
+            if ev["event"] == "room_state"
+                && ev["data"]["room"]["bossControl"]["controlSeq"] == 2
+            {
+                saw_room_state_with_ctrl = true;
+            }
+        }
+        assert!(saw_room_state_with_ctrl);
+
+        // 结束对局应清空 boss_control，新开第二局后 controlSeq 从 1 重新起算。
+        let ended = host
+            .handle_host_call("lan.endGame", &json!({ "reason": "done" }), false)
+            .await
+            .unwrap();
+        assert!(ended["room"].get("bossControl").is_none());
+
+        host.handle_host_call("lan.startGame", &json!({ "initData": {} }), false)
+            .await
+            .unwrap();
+        let r3 = host
+            .handle_host_call(
+                "lan.sendAction",
+                &json!({ "actionType": "boss_stealth", "payload": { "paused": true } }),
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(r3["bossControl"]["roundId"], 2);
+        assert_eq!(r3["bossControl"]["controlSeq"], 1);
+
+        // 休闲厅 lounge 禁止 boss_stealth。
+        let _ = host.handle_host_call("lan.leaveRoom", &json!({}), false).await;
+        host.handle_host_call(
+            "lan.createRoom",
+            &json!({ "gameKey": "lounge", "gameTitle": "摸鱼大厅", "maxPlayers": 4 }),
+            false,
+        )
+        .await
+        .unwrap();
+        host.handle_host_call("lan.fillWithAi", &json!({ "fill": true }), false)
+            .await
+            .unwrap();
+        host.handle_host_call("lan.startGame", &json!({ "initData": {} }), false)
+            .await
+            .unwrap();
+        let lounge_err = host
+            .handle_host_call(
+                "lan.sendAction",
+                &json!({ "actionType": "boss_stealth", "payload": { "paused": true } }),
+                false,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(lounge_err, "仅普通联机对局中可操作");
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn test_boss_stealth_guest_rejected_congested_retry_and_ws_sync() {
+        let dir_h = temp_dir("boss-host");
+        let dir_g = temp_dir("boss-guest");
+        let host = LanArcade::new_for_test(dir_h.clone(), "房主");
+        let guest = LanArcade::new_for_test(dir_g.clone(), "访客");
+        let mut host_events = host.subscribe();
+        let mut guest_events = guest.subscribe();
+        let host_id = host.0.state.lock().await.profile.peer_id.clone();
+        let guest_id = guest.0.state.lock().await.profile.peer_id.clone();
+
+        let created = host
+            .handle_host_call(
+                "lan.createRoom",
+                &json!({ "gameKey": "gomoku", "gameTitle": "五子棋", "maxPlayers": 2 }),
+                false,
+            )
+            .await
+            .unwrap();
+        let room_id = created["room"]["roomId"].as_str().unwrap().to_owned();
+
+        // 给房主接入一个容量为 1 且已填满的访客通道，验证拥堵时不静默丢包并可靠补发最新 room_state。
+        let (tx, mut rx) = mpsc::channel::<String>(1);
+        tx.try_send(json!({ "type": "pong" }).to_string()).unwrap();
+        {
+            let mut st = host.0.state.lock().await;
+            let room = st.room.as_mut().unwrap();
+            room.snapshot.members.push(RoomMember {
+                peer_id: guest_id.clone(),
+                nickname: "访客".to_owned(),
+                device_name: "PC-G".to_owned(),
+                seat: 1,
+                role: "guest".to_owned(),
+                connected: true,
+                is_ai: None,
+                ready: Some(true),
+            });
+            room.member_senders.insert(guest_id.clone(), tx);
+            room.member_conn_gen.insert(guest_id.clone(), 1);
+            room.round_id = 1;
+            room.snapshot.round_id = 1;
+            room.snapshot.phase = "playing".to_owned();
+        }
+
+        // 房主 WS 入口应直接忽略访客伪造的 boss_stealth。
+        handle_host_incoming_ws_msg(
+            &host,
+            &room_id,
+            &guest_id,
+            1,
+            json!({
+                "type": "game_action",
+                "actionType": "boss_stealth",
+                "payload": { "paused": true }
+            }),
+        )
+        .await;
+        {
+            let st = host.0.state.lock().await;
+            let room = st.room.as_ref().unwrap();
+            assert!(room.snapshot.boss_control.is_none());
+            assert_eq!(room.next_action_seq, 1);
+        }
+        while let Ok(ev) = host_events.try_recv() {
+            assert_ne!(ev["data"]["actionType"], "boss_stealth");
+        }
+
+        // 房主发出 boss_stealth；因访客队列已满，释放占位帧后应收到异步补发的 room_state。
+        let res = host
+            .handle_host_call(
+                "lan.sendAction",
+                &json!({ "actionType": "boss_stealth", "payload": { "paused": true } }),
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(res["bossControl"]["controlSeq"], 1);
+        let first = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&first).unwrap()["type"], "pong");
+        let retried = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let retried_json: Value = serde_json::from_str(&retried).unwrap();
+        assert_eq!(retried_json["type"], "room_state");
+        assert_eq!(retried_json["room"]["bossControl"]["controlSeq"], 1);
+        assert_eq!(retried_json["room"]["bossControl"]["paused"], true);
+
+        // 配置访客房间快照并验证访客本机调用 boss_stealth 被拒绝。
+        let mut guest_room: RoomSnapshot =
+            serde_json::from_value(host.snapshot().await["room"].clone()).unwrap();
+        guest_room.my_role = "guest".to_owned();
+        guest_room.my_seat = 1;
+        guest_room.boss_control = None;
+        {
+            let mut st = guest.0.state.lock().await;
+            st.room = Some(RoomState::new_guest(guest_room.clone()));
+        }
+        let guest_err = guest
+            .handle_host_call(
+                "lan.sendAction",
+                &json!({ "actionType": "boss_stealth", "payload": { "paused": true } }),
+                false,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(guest_err, "仅房主可控制全员伪装");
+
+        // 访客应忽略非房主来源的 boss_stealth。
+        guest
+            .handle_guest_ws_message(
+                &room_id,
+                json!({
+                    "type": "game_action",
+                    "roomId": room_id,
+                    "roundId": 1,
+                    "seq": 1,
+                    "fromPeerId": "spoofed-peer",
+                    "actionType": "boss_stealth",
+                    "payload": { "paused": true, "controlSeq": 1, "roundId": 1, "ts": 100 },
+                    "ts": 100
+                }),
+            )
+            .await;
+        assert!(guest.snapshot().await["room"].get("bossControl").is_none());
+
+        // 访客收到房主权威 boss_stealth 后，应立即写入 snapshot.boss_control。
+        guest
+            .handle_guest_ws_message(
+                &room_id,
+                json!({
+                    "type": "game_action",
+                    "roomId": room_id,
+                    "roundId": 1,
+                    "seq": 2,
+                    "fromPeerId": host_id,
+                    "actionType": "boss_stealth",
+                    "payload": { "paused": true, "controlSeq": 3, "roundId": 1, "ts": 200 },
+                    "ts": 200
+                }),
+            )
+            .await;
+        let g_snap = guest.snapshot().await;
+        assert_eq!(g_snap["room"]["bossControl"]["controlSeq"], 3);
+        assert_eq!(g_snap["room"]["bossControl"]["paused"], true);
+        let mut saw_guest_action = false;
+        while let Ok(ev) = guest_events.try_recv() {
+            if ev["event"] == "game_action" && ev["data"]["actionType"] == "boss_stealth" {
+                saw_guest_action = true;
+            }
+        }
+        assert!(saw_guest_action);
+
+        // 同局旧 room_state（无 bossControl）不得回退访客已同步的权威状态。
+        let mut stale_room = guest_room.clone();
+        stale_room.boss_control = None;
+        guest
+            .handle_guest_ws_message(
+                &room_id,
+                json!({ "type": "room_state", "room": stale_room }),
+            )
+            .await;
+        assert_eq!(
+            guest.snapshot().await["room"]["bossControl"]["controlSeq"],
+            3
+        );
+
+        // 收到大厅态 room_state 应清空 boss_control。
+        let mut lobby_room = guest_room;
+        lobby_room.phase = "lobby".to_owned();
+        guest
+            .handle_guest_ws_message(
+                &room_id,
+                json!({ "type": "room_state", "room": lobby_room }),
+            )
+            .await;
+        assert!(guest.snapshot().await["room"].get("bossControl").is_none());
+
         let _ = fs::remove_dir_all(dir_h);
         let _ = fs::remove_dir_all(dir_g);
     }

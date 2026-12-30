@@ -1,7 +1,7 @@
 {
   "id": "cn.opsdeck.ide-arcade",
   "name": "摸鱼游戏中心",
-  "description": "IDE 与设计稿伪装风本地及局域网联机游戏工作台，内置 19 款经典游戏、零 WebView 原生后台局域网侦测、右下角液态玻璃邀请弹窗、4 套工作台皮肤与 Esc 一键伪装。",
+  "description": "IDE 与设计稿伪装风本地及局域网联机游戏工作台，内置 18 款经典游戏、零 WebView 原生后台局域网侦测、右下角液态玻璃邀请弹窗、4 套工作台皮肤与 Esc 一键伪装。",
   "author": "云舵官方",
   "version": "1.3.0",
   "apiVersion": 2,
@@ -37,14 +37,6 @@
         "page": "dist/index.html",
         "width": 1240,
         "height": 780,
-        "commands": []
-      },
-      {
-        "id": "cs3d",
-        "title": "云舵 · CS:GO 战术行动",
-        "page": "dist/cs3d.html",
-        "width": 1280,
-        "height": 760,
         "commands": []
       },
       {

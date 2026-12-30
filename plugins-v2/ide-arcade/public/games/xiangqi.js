@@ -41,7 +41,56 @@ window.Games.createXiangqi = function (ctx) {
   let winner = null;
   let aiThinking = false;
   let aiTimer = null;
+  let pendingAi = null; // 待执行的 AI 落子任务：{ fn, remainingMs, startedAt }
+  let paused = false;
+  let destroyed = false;
   const undoStack = [];
+
+  // 暂停或销毁期间拦截出站联机消息
+  function safeSendAction(payload, actionType) {
+    if (paused || destroyed || typeof ctx.sendAction !== "function") return;
+    ctx.sendAction(payload, actionType);
+  }
+
+  function clearPendingAi() {
+    if (aiTimer) {
+      clearTimeout(aiTimer);
+      aiTimer = null;
+    }
+    pendingAi = null;
+  }
+
+  function pausePendingAi() {
+    if (aiTimer) {
+      clearTimeout(aiTimer);
+      aiTimer = null;
+    }
+    if (pendingAi && pendingAi.startedAt !== null) {
+      const elapsed = Date.now() - pendingAi.startedAt;
+      pendingAi.remainingMs = Math.max(0, pendingAi.remainingMs - elapsed);
+      pendingAi.startedAt = null;
+    }
+  }
+
+  function startPendingAiTimer() {
+    if (paused || destroyed || winner || sandboxMode || !pendingAi || aiTimer) return;
+    pendingAi.startedAt = Date.now();
+    const waitMs = Math.max(0, pendingAi.remainingMs);
+    aiTimer = setTimeout(() => {
+      const task = pendingAi;
+      aiTimer = null;
+      pendingAi = null;
+      if (paused || destroyed || winner || sandboxMode || !task) return;
+      task.fn();
+    }, waitMs);
+  }
+
+  function scheduleAiTask(fn, delayMs) {
+    clearPendingAi();
+    if (destroyed || winner || sandboxMode) return;
+    pendingAi = { fn, remainingMs: Math.max(0, delayMs), startedAt: null };
+    if (!paused) startPendingAiTimer();
+  }
 
   // 沙盘模式状态
   let sandboxMode = false;
@@ -75,6 +124,7 @@ window.Games.createXiangqi = function (ctx) {
   };
 
   function loadPreset(key) {
+    if (paused || destroyed) return;
     const p = SANDBOX_PRESETS[key];
     if (!p) return;
     board = Array.from({ length: ROWS }, () => Array(COLS).fill(null));
@@ -381,16 +431,19 @@ window.Games.createXiangqi = function (ctx) {
 
       infoBox.querySelectorAll(".xq-pal-btn").forEach((btn) => {
         btn.addEventListener("click", () => {
+          if (paused || destroyed) return;
           const idx = btn.dataset.pidx;
           brushPiece = idx === "erase" ? null : paletteItems[Number(idx)];
           updateInfo();
         });
       });
       document.getElementById("xq-sb-turn").addEventListener("click", () => {
+        if (paused || destroyed) return;
         turn = turn === "R" ? "B" : "R";
         updateInfo();
       });
       document.getElementById("xq-sb-clear").addEventListener("click", () => {
+        if (paused || destroyed) return;
         board = Array.from({ length: ROWS }, () => Array(COLS).fill(null));
         board[0][4] = { side: "B", type: "K" };
         board[9][4] = { side: "R", type: "K" };
@@ -399,6 +452,7 @@ window.Games.createXiangqi = function (ctx) {
         updateInfo();
       });
       document.getElementById("xq-sb-reset").addEventListener("click", () => {
+        if (paused || destroyed) return;
         board = initialBoard();
         turn = "R";
         lastMove = null;
@@ -433,11 +487,12 @@ window.Games.createXiangqi = function (ctx) {
   }
 
   function toggleSandbox(force = null) {
+    if (paused || destroyed) return;
     if (ctx.mode === "online") {
       ctx.log("联机对战模式下不可开启沙盘摆子，请切回单机或本地双人。", "warn");
       return;
     }
-    if (aiTimer) clearTimeout(aiTimer);
+    clearPendingAi();
     aiThinking = false;
     const next = force !== null ? force : !sandboxMode;
     if (!next) {
@@ -456,7 +511,7 @@ window.Games.createXiangqi = function (ctx) {
     updateInfo();
     if (!sandboxMode && ctx.mode === "ai" && turn === "B") {
       aiThinking = true;
-      aiTimer = setTimeout(() => {
+      scheduleAiTask(() => {
         aiThinking = false;
         const m = pickAiMove();
         if (m) executeMove(m.fr, m.fc, m.tr, m.tc, true);
@@ -573,6 +628,8 @@ window.Games.createXiangqi = function (ctx) {
   }
 
   function executeMove(fr, fc, tr, tc, fromRemote = false) {
+    if (destroyed) return;
+    if (!fromRemote && paused) return;
     const piece = board[fr][fc];
     if (!piece) return;
     undoStack.push({ board: cloneBoard(board), turn, lastMove });
@@ -597,20 +654,24 @@ window.Games.createXiangqi = function (ctx) {
     updateInfo();
 
     if (!fromRemote && ctx.mode === "online") {
-      ctx.sendAction({ fr, fc, tr, tc }, "move");
+      safeSendAction({ fr, fc, tr, tc }, "move");
     }
 
-    if (!winner && ctx.mode === "ai" && turn === "B") {
+    if (!winner && !sandboxMode && ctx.mode === "ai" && turn === "B") {
       aiThinking = true;
-      aiTimer = setTimeout(() => {
+      scheduleAiTask(() => {
         aiThinking = false;
         const m = pickAiMove();
         if (m) executeMove(m.fr, m.fc, m.tr, m.tc, true);
       }, 250);
+    } else {
+      clearPendingAi();
+      aiThinking = false;
     }
   }
 
   canvas.addEventListener("click", (e) => {
+    if (paused || destroyed) return;
     const rect = canvas.getBoundingClientRect();
     const c = Math.round((e.clientX - rect.left - PAD) / CELL);
     const r = Math.round((e.clientY - rect.top - PAD) / CELL);
@@ -661,6 +722,7 @@ window.Games.createXiangqi = function (ctx) {
 
   return {
     undo() {
+      if (paused || destroyed) return;
       if (ctx.mode === "online") {
         ctx.log("联机对战模式下暂不支持本地悔棋。", "warn");
         return;
@@ -683,6 +745,8 @@ window.Games.createXiangqi = function (ctx) {
       ctx.log("xiangqi.undo() executed.", "warn");
     },
     onRemoteAction(payload, actionType) {
+      if (destroyed) return;
+      // 暂停期间仍应用权威远端走子，仅延后 AI 定时器
       if (actionType && actionType !== "move") return;
       if (
         !winner &&
@@ -698,11 +762,23 @@ window.Games.createXiangqi = function (ctx) {
         executeMove(payload.fr, payload.fc, payload.tr, payload.tc, true);
       }
     },
-    destroy() {
-      if (aiTimer) {
-        clearTimeout(aiTimer);
-        aiTimer = null;
+    setPaused(nextPaused) {
+      const next = Boolean(nextPaused);
+      if (destroyed || next === paused) return;
+      paused = next;
+      if (paused) {
+        pausePendingAi();
+      } else if (!winner && !sandboxMode && ctx.mode === "ai" && turn === "B" && pendingAi) {
+        startPendingAiTimer();
+      } else {
+        clearPendingAi();
+        aiThinking = false;
       }
+    },
+    destroy() {
+      destroyed = true;
+      clearPendingAi();
+      aiThinking = false;
     },
   };
 };

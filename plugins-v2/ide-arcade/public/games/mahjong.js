@@ -207,12 +207,51 @@ window.Games.createMahjong = function (ctx) {
   let pendingClaim = null; // { fromSeat, tile, waitingSeat, opts, chiCombos }
   let gameSummary = "";
   let aiTimer = null;
+  let pendingAi = null; // 待执行的 AI 动作：{ fn, key, remainingMs, startedAt }
+  let paused = false;
+  let destroyed = false;
 
-  function initFromDeal(rawDeal, warnIfInvalid = false) {
+  // 暂停或销毁期间统一拦截出站联机消息
+  function safeSendAction(payload, actionType) {
+    if (paused || destroyed || typeof ctx.sendAction !== "function") return;
+    ctx.sendAction(payload, actionType);
+  }
+
+  function clearPendingAi() {
     if (aiTimer) {
       clearTimeout(aiTimer);
       aiTimer = null;
     }
+    pendingAi = null;
+  }
+
+  function pausePendingAi() {
+    if (aiTimer) {
+      clearTimeout(aiTimer);
+      aiTimer = null;
+    }
+    if (pendingAi && pendingAi.startedAt !== null) {
+      const elapsed = Date.now() - pendingAi.startedAt;
+      pendingAi.remainingMs = Math.max(0, pendingAi.remainingMs - elapsed);
+      pendingAi.startedAt = null;
+    }
+  }
+
+  function startPendingAiTimer() {
+    if (paused || destroyed || phase === "gameover" || !pendingAi || aiTimer) return;
+    pendingAi.startedAt = Date.now();
+    const waitMs = Math.max(0, pendingAi.remainingMs);
+    aiTimer = setTimeout(() => {
+      const task = pendingAi;
+      aiTimer = null;
+      pendingAi = null;
+      if (paused || destroyed || phase === "gameover" || !task) return;
+      task.fn();
+    }, waitMs);
+  }
+
+  function initFromDeal(rawDeal, warnIfInvalid = false) {
+    clearPendingAi();
     const validDeal = rawDeal && Array.isArray(rawDeal.wall) && rawDeal.wall.length >= 53;
     const deal = validDeal
       ? JSON.parse(JSON.stringify(rawDeal))
@@ -444,6 +483,7 @@ window.Games.createMahjong = function (ctx) {
   }
 
   function finishGame(summary) {
+    clearPendingAi();
     phase = "gameover";
     gameSummary = summary;
     ctx.log(`mahjong.end -> ${summary}`, "ok");
@@ -451,6 +491,7 @@ window.Games.createMahjong = function (ctx) {
   }
 
   function drawForSeat(seat) {
+    if (destroyed) return;
     if (wall.length === 0) {
       finishGame(rule.xuezhan ? `牌墙摸完！血战结束（已胡 ${4 - activeSeatsCount()} 家）` : "牌墙摸完，本局流局！");
       return;
@@ -545,7 +586,8 @@ window.Games.createMahjong = function (ctx) {
 
   // ================= 统一动作执行 =================
   function applyAction(act, fromRemote = false) {
-    if (phase === "gameover" || !act || !Number.isInteger(act.seat) || act.seat < 0 || act.seat > 3) return;
+    if (destroyed || phase === "gameover" || !act || !Number.isInteger(act.seat) || act.seat < 0 || act.seat > 3) return;
+    if (!fromRemote && paused) return;
 
     if (act.type === "dingque" && phase === "dingque") {
       if (!Number.isInteger(act.suit) || act.suit < 0 || act.suit > 2) return;
@@ -553,7 +595,7 @@ window.Games.createMahjong = function (ctx) {
       voidSuits[act.seat] = act.suit;
       ctx.log(`mahjong.dingque(${seatName(act.seat)}) -> 定缺【${MJ_SUIT_CN[act.suit]}】`, "info");
 
-      if (!fromRemote && ctx.mode === "online") ctx.sendAction(act, "move");
+      if (!fromRemote && ctx.mode === "online") safeSendAction(act, "move");
 
       // 检查是否 4 家都已定缺
       if (voidSuits.every((v) => v !== null)) {
@@ -589,19 +631,19 @@ window.Games.createMahjong = function (ctx) {
           chiCombos: claim.chiCombos || [],
         };
         render();
-        if (!fromRemote && ctx.mode === "online") ctx.sendAction(act, "move");
+        if (!fromRemote && ctx.mode === "online") safeSendAction(act, "move");
         scheduleAiIfNeeded();
         return;
       }
 
-      if (!fromRemote && ctx.mode === "online") ctx.sendAction(act, "move");
+      if (!fromRemote && ctx.mode === "online") safeSendAction(act, "move");
       drawForSeat(nextActiveSeat(act.seat));
       return;
     }
 
     if (act.type === "zimo" && phase === "discard" && act.seat === turn) {
       if (!evaluateWin(hands[act.seat], melds[act.seat], ruleKey, voidSuits[act.seat])) return;
-      if (!fromRemote && ctx.mode === "online") ctx.sendAction(act, "move");
+      if (!fromRemote && ctx.mode === "online") safeSendAction(act, "move");
       settleWin(act.seat, act.seat, lastDrawnTile, true);
       return;
     }
@@ -619,7 +661,7 @@ window.Games.createMahjong = function (ctx) {
       }
       justGanged = true;
       ctx.log(`mahjong.angang(${seatName(act.seat)}) -> 暗杠 ${mjTileLabel(act.tile)} (下雨+分)`, "ok");
-      if (!fromRemote && ctx.mode === "online") ctx.sendAction(act, "move");
+      if (!fromRemote && ctx.mode === "online") safeSendAction(act, "move");
       drawForSeat(act.seat);
       return;
     }
@@ -629,7 +671,7 @@ window.Games.createMahjong = function (ctx) {
       pendingClaim = null;
 
       if (act.choice === "hu") {
-        if (!fromRemote && ctx.mode === "online") ctx.sendAction(act, "move");
+        if (!fromRemote && ctx.mode === "online") safeSendAction(act, "move");
         settleWin(act.seat, fromSeat, tile, false);
         return;
       }
@@ -644,7 +686,7 @@ window.Games.createMahjong = function (ctx) {
         justGanged = false;
         ctx.log(`mahjong.peng(${seatName(act.seat)}) -> 碰 ${mjTileLabel(tile)}`, "ok");
         render();
-        if (!fromRemote && ctx.mode === "online") ctx.sendAction(act, "move");
+        if (!fromRemote && ctx.mode === "online") safeSendAction(act, "move");
         scheduleAiIfNeeded();
         return;
       }
@@ -657,7 +699,7 @@ window.Games.createMahjong = function (ctx) {
         scores[act.seat] += 2;
         justGanged = true;
         ctx.log(`mahjong.gang(${seatName(act.seat)}) -> 明杠 ${mjTileLabel(tile)} (刮风+2分)`, "ok");
-        if (!fromRemote && ctx.mode === "online") ctx.sendAction(act, "move");
+        if (!fromRemote && ctx.mode === "online") safeSendAction(act, "move");
         drawForSeat(act.seat);
         return;
       }
@@ -674,66 +716,94 @@ window.Games.createMahjong = function (ctx) {
         justGanged = false;
         ctx.log(`mahjong.chi(${seatName(act.seat)}) -> 吃 ${seq.map(mjTileLabel).join("")}`, "ok");
         render();
-        if (!fromRemote && ctx.mode === "online") ctx.sendAction(act, "move");
+        if (!fromRemote && ctx.mode === "online") safeSendAction(act, "move");
         scheduleAiIfNeeded();
         return;
       }
 
       // 过
       ctx.log(`mahjong.pass(${seatName(act.seat)}) -> 过`, "info");
-      if (!fromRemote && ctx.mode === "online") ctx.sendAction(act, "move");
+      if (!fromRemote && ctx.mode === "online") safeSendAction(act, "move");
       drawForSeat(nextActiveSeat(fromSeat));
     }
   }
 
-  function scheduleAiIfNeeded() {
-    if (aiTimer) clearTimeout(aiTimer);
-    if (phase === "gameover") return;
-    if (ctx.mode === "online" && !isHost) return;
+  function scheduleAiIfNeeded(preserveIfSameState = false) {
+    if (destroyed || phase === "gameover" || (ctx.mode === "online" && !isHost)) {
+      clearPendingAi();
+      return;
+    }
 
     // 定缺阶段自动让所有 AI 座位依次定缺
     if (phase === "dingque") {
-      const pendingAi = [0, 1, 2, 3].find((s) => isAiSeat(s) && voidSuits[s] === null);
-      if (pendingAi !== undefined) {
-        aiTimer = setTimeout(() => {
-          applyAction({ type: "dingque", seat: pendingAi, suit: aiPickVoidSuit(pendingAi) }, ctx.mode !== "online");
-        }, 350);
+      const pendingAiSeat = [0, 1, 2, 3].find((s) => isAiSeat(s) && voidSuits[s] === null);
+      if (pendingAiSeat === undefined) {
+        clearPendingAi();
+        return;
       }
+      const key = `dq:${voidSuits.join(",")}`;
+      if (preserveIfSameState && pendingAi && pendingAi.key === key) {
+        if (!paused) startPendingAiTimer();
+        return;
+      }
+      clearPendingAi();
+      pendingAi = {
+        fn: () => applyAction({ type: "dingque", seat: pendingAiSeat, suit: aiPickVoidSuit(pendingAiSeat) }, ctx.mode !== "online"),
+        key,
+        remainingMs: 350,
+        startedAt: null,
+      };
+      if (!paused) startPendingAiTimer();
       return;
     }
 
     const actor = phase === "claim" ? pendingClaim?.waitingSeat : turn;
-    if (actor === undefined || actor === null || !isAiSeat(actor)) return;
+    if (actor === undefined || actor === null || !isAiSeat(actor)) {
+      clearPendingAi();
+      return;
+    }
+    const key = `${phase}:${turn}:${pendingClaim ? pendingClaim.waitingSeat : -1}:${wall.length}:${discards.map((d) => d.length).join(",")}`;
+    if (preserveIfSameState && pendingAi && pendingAi.key === key) {
+      if (!paused) startPendingAiTimer();
+      return;
+    }
+    clearPendingAi();
 
-    aiTimer = setTimeout(() => {
-      if (phase === "claim" && pendingClaim && pendingClaim.waitingSeat === actor) {
-        const opts = pendingClaim.opts;
-        if (opts.includes("hu")) {
-          applyAction({ type: "claim", seat: actor, choice: "hu" }, ctx.mode !== "online");
-        } else if (opts.includes("gang") && Math.random() < 0.85) {
-          applyAction({ type: "claim", seat: actor, choice: "gang" }, ctx.mode !== "online");
-        } else if (opts.includes("peng") && Math.random() < 0.68) {
-          applyAction({ type: "claim", seat: actor, choice: "peng" }, ctx.mode !== "online");
-        } else if (opts.includes("chi") && pendingClaim.chiCombos.length > 0 && Math.random() < 0.5) {
-          const combo = pendingClaim.chiCombos[Math.floor(Math.random() * pendingClaim.chiCombos.length)];
-          applyAction({ type: "claim", seat: actor, choice: "chi", combo }, ctx.mode !== "online");
-        } else {
-          applyAction({ type: "claim", seat: actor, choice: "pass" }, ctx.mode !== "online");
+    pendingAi = {
+      fn: () => {
+        if (phase === "claim" && pendingClaim && pendingClaim.waitingSeat === actor) {
+          const opts = pendingClaim.opts;
+          if (opts.includes("hu")) {
+            applyAction({ type: "claim", seat: actor, choice: "hu" }, ctx.mode !== "online");
+          } else if (opts.includes("gang") && Math.random() < 0.85) {
+            applyAction({ type: "claim", seat: actor, choice: "gang" }, ctx.mode !== "online");
+          } else if (opts.includes("peng") && Math.random() < 0.68) {
+            applyAction({ type: "claim", seat: actor, choice: "peng" }, ctx.mode !== "online");
+          } else if (opts.includes("chi") && pendingClaim.chiCombos.length > 0 && Math.random() < 0.5) {
+            const combo = pendingClaim.chiCombos[Math.floor(Math.random() * pendingClaim.chiCombos.length)];
+            applyAction({ type: "claim", seat: actor, choice: "chi", combo }, ctx.mode !== "online");
+          } else {
+            applyAction({ type: "claim", seat: actor, choice: "pass" }, ctx.mode !== "online");
+          }
+        } else if (phase === "discard" && turn === actor) {
+          if (evaluateWin(hands[actor], melds[actor], ruleKey, voidSuits[actor])) {
+            applyAction({ type: "zimo", seat: actor }, ctx.mode !== "online");
+            return;
+          }
+          const gangs = findSelfAnGang(actor);
+          if (gangs.length > 0 && wall.length > 0 && Math.random() < 0.85) {
+            applyAction({ type: "angang", seat: actor, tile: gangs[0] }, ctx.mode !== "online");
+            return;
+          }
+          const discardTile = aiChooseDiscard(actor);
+          applyAction({ type: "discard", seat: actor, tile: discardTile }, ctx.mode !== "online");
         }
-      } else if (phase === "discard" && turn === actor) {
-        if (evaluateWin(hands[actor], melds[actor], ruleKey, voidSuits[actor])) {
-          applyAction({ type: "zimo", seat: actor }, ctx.mode !== "online");
-          return;
-        }
-        const gangs = findSelfAnGang(actor);
-        if (gangs.length > 0 && wall.length > 0 && Math.random() < 0.85) {
-          applyAction({ type: "angang", seat: actor, tile: gangs[0] }, ctx.mode !== "online");
-          return;
-        }
-        const discardTile = aiChooseDiscard(actor);
-        applyAction({ type: "discard", seat: actor, tile: discardTile }, ctx.mode !== "online");
-      }
-    }, 850 + Math.floor(Math.random() * 500));
+      },
+      key,
+      remainingMs: 850 + Math.floor(Math.random() * 500),
+      startedAt: null,
+    };
+    if (!paused) startPendingAiTimer();
   }
 
   // ================= UI 渲染 =================
@@ -770,6 +840,7 @@ window.Games.createMahjong = function (ctx) {
   }
 
   function switchRuleMode(newRuleKey) {
+    if (paused || destroyed) return;
     if (newRuleKey === ruleKey || !MJ_RULES[newRuleKey]) return;
     localStorage.setItem(MJ_RULE_STORAGE_KEY, newRuleKey);
     const nextDeal = window.Games.generateMahjongDeal(newRuleKey);
@@ -777,7 +848,7 @@ window.Games.createMahjong = function (ctx) {
     render();
     scheduleAiIfNeeded();
     if (ctx.mode === "online") {
-      ctx.sendAction({ initData: nextDeal }, "reset");
+      safeSendAction({ initData: nextDeal }, "reset");
     }
   }
 
@@ -946,12 +1017,16 @@ window.Games.createMahjong = function (ctx) {
 
     // 绑定规则切换
     tableEl.querySelectorAll(".mj-rule-btn").forEach((btn) => {
-      btn.addEventListener("click", () => switchRuleMode(btn.dataset.rule));
+      btn.addEventListener("click", () => {
+        if (paused || destroyed) return;
+        switchRuleMode(btn.dataset.rule);
+      });
     });
 
     // 绑定定缺按钮
     tableEl.querySelectorAll(".mj-dq-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
+        if (paused || destroyed) return;
         applyAction({ type: "dingque", seat: viewSeat, suit: Number(btn.dataset.suit) }, false);
       });
     });
@@ -959,7 +1034,7 @@ window.Games.createMahjong = function (ctx) {
     // 绑定出牌
     tableEl.querySelectorAll("#mj-hand-row .hand-tile").forEach((node) => {
       node.addEventListener("click", () => {
-        if (!canDiscardNow) return;
+        if (paused || destroyed || !canDiscardNow) return;
         applyAction({ type: "discard", seat: viewSeat, tile: Number(node.dataset.tile) }, false);
       });
     });
@@ -978,6 +1053,7 @@ window.Games.createMahjong = function (ctx) {
 
     tableEl.querySelectorAll(".mj-chi-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
+        if (paused || destroyed) return;
         const combo = pendingClaim?.chiCombos?.[Number(btn.dataset.cidx)];
         if (combo) applyAction({ type: "claim", seat: viewSeat, choice: "chi", combo }, false);
       });
@@ -985,6 +1061,7 @@ window.Games.createMahjong = function (ctx) {
 
     tableEl.querySelectorAll(".mj-angang-btn").forEach((b) => {
       b.addEventListener("click", () => {
+        if (paused || destroyed) return;
         applyAction({ type: "angang", seat: viewSeat, tile: Number(b.dataset.tile) }, false);
       });
     });
@@ -995,10 +1072,12 @@ window.Games.createMahjong = function (ctx) {
 
   return {
     undo() {
+      if (paused || destroyed) return;
       ctx.log("麻将含摸牌随机信息，不支持悔棋。", "warn");
     },
     onRemoteAction(payload, actionType) {
-      if (!payload) return;
+      if (destroyed || !payload) return;
+      // 暂停状态下仍应用远端重开与出牌状态，仅延后 AI 定时行动
       if (actionType === "reset") {
         const nextDeal = payload.initData || payload;
         if (nextDeal && Array.isArray(nextDeal.wall) && nextDeal.wall.length >= 53) {
@@ -1012,14 +1091,26 @@ window.Games.createMahjong = function (ctx) {
       applyAction(payload, true);
     },
     onPeerReady() {
+      if (destroyed) return;
       render();
-      scheduleAiIfNeeded();
+      scheduleAiIfNeeded(true);
+    },
+    setPaused(nextPaused) {
+      const next = Boolean(nextPaused);
+      if (destroyed || next === paused) return;
+      paused = next;
+      if (paused) {
+        pausePendingAi();
+      } else if (phase !== "gameover" && (ctx.mode !== "online" || isHost)) {
+        if (pendingAi) startPendingAiTimer();
+        else scheduleAiIfNeeded();
+      } else {
+        clearPendingAi();
+      }
     },
     destroy() {
-      if (aiTimer) {
-        clearTimeout(aiTimer);
-        aiTimer = null;
-      }
+      destroyed = true;
+      clearPendingAi();
     },
   };
 };

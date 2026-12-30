@@ -37,6 +37,8 @@ window.Games.createMinesweeper = function (ctx) {
   let flagMode = false;
   let elapsed = 0;
   let timerId = null;
+  let paused = false;
+  let destroyed = false;
 
   // 联机对手实时进度
   let oppProgress = { opened: 0, totalSafe: cfg.rows * cfg.cols - cfg.mines, state: "waiting", time: 0 };
@@ -46,10 +48,20 @@ window.Games.createMinesweeper = function (ctx) {
   ctx.container.appendChild(wrap);
 
   function stopTimer() {
-    if (timerId) {
+    if (timerId !== null) {
       clearInterval(timerId);
       timerId = null;
     }
+  }
+
+  function startTimer() {
+    if (destroyed || paused || !started || finished || timerId !== null) return;
+    timerId = setInterval(() => {
+      if (!destroyed && !paused && !ctx.isStealth() && !finished) {
+        elapsed++;
+        updateHeaderOnly();
+      }
+    }, 1000);
   }
 
   function neighbors(r, c) {
@@ -100,12 +112,8 @@ window.Games.createMinesweeper = function (ctx) {
       }
       computeAdj();
       started = true;
-      timerId = setInterval(() => {
-        if (!ctx.isStealth() && !finished) {
-          elapsed++;
-          updateHeaderOnly();
-        }
-      }, 1000);
+      // 暂停回放期间仅标记已开局，计时器待恢复后再启动
+      if (!paused) startTimer();
     }
 
     render();
@@ -157,19 +165,14 @@ window.Games.createMinesweeper = function (ctx) {
   }
 
   function reveal(r, c) {
-    if (finished) return;
+    if (paused || destroyed || finished) return;
     const cell = grid[r][c];
     if (cell.flag || cell.open) return;
 
     if (!started) {
       started = true;
+      startTimer();
       placeMinesSafe(r, c);
-      timerId = setInterval(() => {
-        if (!ctx.isStealth() && !finished) {
-          elapsed++;
-          updateHeaderOnly();
-        }
-      }, 1000);
     }
 
     if (cell.mine) {
@@ -221,6 +224,7 @@ window.Games.createMinesweeper = function (ctx) {
   }
 
   function chordReveal(r, c) {
+    if (paused || destroyed) return;
     const cell = grid[r][c];
     if (!cell.open || cell.adj <= 0 || finished) return;
     const ns = neighbors(r, c);
@@ -232,7 +236,7 @@ window.Games.createMinesweeper = function (ctx) {
   }
 
   function toggleFlag(r, c) {
-    if (finished) return;
+    if (paused || destroyed || finished) return;
     const cell = grid[r][c];
     if (cell.open) return;
     cell.flag = !cell.flag;
@@ -297,6 +301,7 @@ window.Games.createMinesweeper = function (ctx) {
 
     wrap.querySelectorAll(".mj-rule-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
+        if (paused || destroyed) return;
         const nextDiff = btn.dataset.diff;
         localStorage.setItem(MS_DIFF_KEY, nextDiff);
         if (ctx.mode === "online") {
@@ -340,6 +345,7 @@ window.Games.createMinesweeper = function (ctx) {
   }
 
   const toggleFlagBtn = () => {
+    if (paused || destroyed) return;
     flagMode = !flagMode;
     ctx.setExtraButton(flagMode ? "🚩 当前：插旗模式" : "⛏️ 当前：挖雷模式", toggleFlagBtn);
   };
@@ -349,10 +355,21 @@ window.Games.createMinesweeper = function (ctx) {
 
   return {
     undo() {
+      if (paused || destroyed) return;
       ctx.log("扫雷不支持悔棋，点「重开本局」可随时重来。", "warn");
     },
+    setPaused(nextPaused) {
+      const next = Boolean(nextPaused);
+      if (destroyed || next === paused) return;
+      paused = next;
+      if (paused) {
+        stopTimer();
+      } else {
+        if (started && !finished) startTimer();
+      }
+    },
     onRemoteAction(payload, actionType) {
-      if (!payload) return;
+      if (destroyed || !payload) return;
       if (actionType === "reset") {
         const nextInit = payload.initData || payload;
         if (nextInit && Array.isArray(nextInit.mines)) {
@@ -382,6 +399,8 @@ window.Games.createMinesweeper = function (ctx) {
       render();
     },
     destroy() {
+      destroyed = true;
+      paused = true;
       stopTimer();
     },
   };

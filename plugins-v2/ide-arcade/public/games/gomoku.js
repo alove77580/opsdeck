@@ -16,7 +16,56 @@ window.Games.createGomoku = function (ctx) {
   let winLine = isAuthoritative && Array.isArray(ctx.initData.winLine) ? ctx.initData.winLine : [];
   let aiThinking = false;
   let aiTimer = null;
+  let pendingAi = null; // 待执行的 AI 任务：{ fn, remainingMs, startedAt }
+  let paused = false;
+  let destroyed = false;
   let reported = false;
+
+  // 暂停或销毁期间统一拦截出站联机消息
+  function safeSendAction(payload, actionType) {
+    if (paused || destroyed || typeof ctx.sendAction !== "function") return;
+    ctx.sendAction(payload, actionType);
+  }
+
+  function clearPendingAi() {
+    if (aiTimer) {
+      clearTimeout(aiTimer);
+      aiTimer = null;
+    }
+    pendingAi = null;
+  }
+
+  function pausePendingAi() {
+    if (aiTimer) {
+      clearTimeout(aiTimer);
+      aiTimer = null;
+    }
+    if (pendingAi && pendingAi.startedAt !== null) {
+      const elapsed = Date.now() - pendingAi.startedAt;
+      pendingAi.remainingMs = Math.max(0, pendingAi.remainingMs - elapsed);
+      pendingAi.startedAt = null;
+    }
+  }
+
+  function startPendingAiTimer() {
+    if (paused || destroyed || winner || !pendingAi || aiTimer) return;
+    pendingAi.startedAt = Date.now();
+    const waitMs = Math.max(0, pendingAi.remainingMs);
+    aiTimer = setTimeout(() => {
+      const task = pendingAi;
+      aiTimer = null;
+      pendingAi = null;
+      if (paused || destroyed || winner || !task) return;
+      task.fn();
+    }, waitMs);
+  }
+
+  function scheduleAiTask(fn, delayMs) {
+    clearPendingAi();
+    if (destroyed || winner) return;
+    pendingAi = { fn, remainingMs: Math.max(0, delayMs), startedAt: null };
+    if (!paused) startPendingAiTimer();
+  }
 
   const myRole = ctx.myRole || ctx.role;
   const isHost = myRole === "host" || (!myRole && ctx.seat === 0);
@@ -236,7 +285,8 @@ window.Games.createGomoku = function (ctx) {
   }
 
   function applyMove(r, c, fromRemote = false) {
-    if (winner || board[r][c] !== 0) return false;
+    if (destroyed || winner || board[r][c] !== 0) return false;
+    if (!fromRemote && paused) return false;
     board[r][c] = turn;
     history.push({ r, c, color: turn });
     ctx.log(`gomoku.place(${turn === 1 ? "BLACK" : "WHITE"}, ${coordName(r, c)})`, "info");
@@ -245,6 +295,8 @@ window.Games.createGomoku = function (ctx) {
     if (line) {
       winner = turn;
       winLine = line;
+      clearPendingAi();
+      aiThinking = false;
       ctx.log(`gomoku.result -> ${winner === 1 ? "BLACK" : "WHITE"} WINS`, "ok");
       if (!reported && ctx.mode === "ai" && typeof ctx.reportResult === "function") {
         reported = true;
@@ -258,22 +310,25 @@ window.Games.createGomoku = function (ctx) {
     updateInfo();
 
     if (!fromRemote && ctx.mode === "online") {
-      ctx.sendAction({ r, c }, "move");
+      safeSendAction({ r, c }, "move");
     }
 
     if (!winner && ctx.mode === "ai" && turn === 2) {
       aiThinking = true;
-      aiTimer = setTimeout(() => {
+      scheduleAiTask(() => {
         aiThinking = false;
         const m = aiPickMove();
         applyMove(m.r, m.c, true);
       }, 220);
+    } else {
+      clearPendingAi();
+      aiThinking = false;
     }
     return true;
   }
 
   canvas.addEventListener("click", (e) => {
-    if (winner || aiThinking) return;
+    if (paused || destroyed || winner || aiThinking) return;
     if (ctx.mode === "online" && turn !== myColor) return;
     const rect = canvas.getBoundingClientRect();
     const x = e.clientX - rect.left;
@@ -283,7 +338,7 @@ window.Games.createGomoku = function (ctx) {
     if (r < 0 || r >= SIZE || c < 0 || c >= SIZE) return;
     if (isAuthoritative) {
       if (board[r][c] !== 0) return;
-      ctx.sendAction({ r, c }, "move");
+      safeSendAction({ r, c }, "move");
       return;
     }
     applyMove(r, c, false);
@@ -294,6 +349,7 @@ window.Games.createGomoku = function (ctx) {
 
   return {
     undo() {
+      if (paused || destroyed) return;
       if (ctx.mode === "online") {
         ctx.log("联机对战模式下暂不支持本地悔棋。", "warn");
         return;
@@ -314,12 +370,18 @@ window.Games.createGomoku = function (ctx) {
       ctx.log("gomoku.undo() executed.", "warn");
     },
     onRemoteAction(payload, actionType) {
+      if (destroyed) return;
+      // 暂停状态下仍应用权威远端落子，仅延后 AI 思考定时器
       if (actionType === "auth_move" && payload && Number.isInteger(payload.r) && Number.isInteger(payload.c) && payload.r >= 0 && payload.r < SIZE && payload.c >= 0 && payload.c < SIZE && (payload.color === 1 || payload.color === 2)) {
         board[payload.r][payload.c] = payload.color;
         history.push({ r: payload.r, c: payload.c, color: payload.color });
         turn = payload.nextTurn;
         winner = payload.winner || 0;
         winLine = Array.isArray(payload.winLine) ? payload.winLine : [];
+        if (winner) {
+          clearPendingAi();
+          aiThinking = false;
+        }
         ctx.log(`gomoku.auth(${payload.color === 1 ? "BLACK" : "WHITE"}, ${coordName(payload.r, payload.c)})`, "info");
         if (winner) {
           ctx.log(`gomoku.result -> ${winner === 1 ? "BLACK" : winner === 2 ? "WHITE" : "DRAW"} (服务端裁决)`, "ok");
@@ -335,11 +397,23 @@ window.Games.createGomoku = function (ctx) {
     onThemeChange() {
       draw();
     },
-    destroy() {
-      if (aiTimer) {
-        clearTimeout(aiTimer);
-        aiTimer = null;
+    setPaused(nextPaused) {
+      const next = Boolean(nextPaused);
+      if (destroyed || next === paused) return;
+      paused = next;
+      if (paused) {
+        pausePendingAi();
+      } else if (!winner && ctx.mode === "ai" && turn === 2 && pendingAi) {
+        startPendingAiTimer();
+      } else {
+        clearPendingAi();
+        aiThinking = false;
       }
+    },
+    destroy() {
+      destroyed = true;
+      clearPendingAi();
+      aiThinking = false;
     },
   };
 };

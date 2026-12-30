@@ -20,6 +20,8 @@ window.Games.createSpider = function (ctx) {
   let selected = null; // { col, idx }
   let hintMove = null; // { fromCol, idx, toCol }
   let undoStack = [];
+  let paused = false;
+  let destroyed = false;
 
   const wrap = document.createElement("div");
   wrap.className = "sp-wrap";
@@ -105,6 +107,7 @@ window.Games.createSpider = function (ctx) {
   }
 
   function moveSequence(fromCol, startIdx, toCol) {
+    if (paused || destroyed) return false;
     if (fromCol === toCol) return false;
     if (!isMovableSequence(fromCol, startIdx)) return false;
     const moving = columns[fromCol].slice(startIdx);
@@ -127,6 +130,7 @@ window.Games.createSpider = function (ctx) {
   }
 
   function dealFromStock() {
+    if (paused || destroyed) return;
     if (stock.length < 10) {
       ctx.log("spider.deal -> 牌堆已发完。", "warn");
       return;
@@ -181,6 +185,7 @@ window.Games.createSpider = function (ctx) {
   }
 
   function handleCardClick(colIdx, cardIdx) {
+    if (paused || destroyed) return;
     hintMove = null;
     if (selected) {
       if (selected.col === colIdx && selected.idx === cardIdx) {
@@ -226,7 +231,10 @@ window.Games.createSpider = function (ctx) {
     `;
 
     wrap.querySelectorAll(".mj-rule-btn").forEach((btn) => {
-      btn.addEventListener("click", () => initGame(Number(btn.dataset.smode)));
+      btn.addEventListener("click", () => {
+        if (paused || destroyed) return;
+        initGame(Number(btn.dataset.smode));
+      });
     });
     document.getElementById("sp-deal-btn").addEventListener("click", dealFromStock);
 
@@ -242,6 +250,7 @@ window.Games.createSpider = function (ctx) {
         empty.className = "sp-empty-slot";
         empty.textContent = "空";
         empty.addEventListener("click", () => {
+          if (paused || destroyed) return;
           if (selected) moveSequence(selected.col, selected.idx, c);
         });
         colDiv.appendChild(empty);
@@ -272,6 +281,7 @@ window.Games.createSpider = function (ctx) {
   }
 
   ctx.setExtraButton("💡 提示一步", () => {
+    if (paused || destroyed) return;
     hintMove = findHint();
     if (!hintMove) {
       ctx.log("spider.hint -> 当前暂无推荐移动，可点击「🃏 发牌」。", "warn");
@@ -279,11 +289,12 @@ window.Games.createSpider = function (ctx) {
     render();
   });
 
+  // 本局为纯点击单机纸牌（无定时器/拖拽/键盘监听），暂停时统一拦截交互
   initGame();
 
   return {
     undo() {
-      if (undoStack.length === 0) return;
+      if (paused || destroyed || undoStack.length === 0) return;
       const snap = undoStack.pop();
       columns = snap.columns;
       stock = snap.stock;
@@ -294,6 +305,13 @@ window.Games.createSpider = function (ctx) {
       render();
       ctx.log("spider.undo() executed.", "warn");
     },
-    destroy() {},
+    setPaused(nextPaused) {
+      const next = Boolean(nextPaused);
+      if (destroyed || next === paused) return;
+      paused = next;
+    },
+    destroy() {
+      destroyed = true;
+    },
   };
 };

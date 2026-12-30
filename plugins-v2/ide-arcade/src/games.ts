@@ -9,7 +9,6 @@ export interface GameManifestItem {
   title: string;
   short: string;
   soloOnly?: boolean;
-  standaloneWindow?: boolean;
   maxPlayers: number;
   themeFiles: Record<ThemeKey, string>;
 }
@@ -130,17 +129,6 @@ export const GAMES_MANIFEST: readonly GameManifestItem[] = [
     soloOnly: true,
     maxPlayers: 1,
     themeFiles: { vscode: "parkour.ts", idea: "ParkourRunner.java", design: "Proto_Parkour", jsdesign: "画板12_天天酷跑" }
-  },
-  {
-    key: "cs_shooter",
-    script: "cs_shooter.js",
-    factoryName: "createCsShooter",
-    title: "CS 枪击 (3A)",
-    short: "CS 枪击",
-    soloOnly: true,
-    standaloneWindow: true,
-    maxPlayers: 1,
-    themeFiles: { vscode: "cs_shooter.ts", idea: "TacticalShooter.java", design: "Proto_FPS_Canvas", jsdesign: "画板13_CS枪击" }
   },
   {
     key: "bomberman",

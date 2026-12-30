@@ -29,6 +29,8 @@ window.Games.createMatch3 = function (ctx) {
   let comboBanner = "";
   let dragStart = null;
   let timers = [];
+  let paused = false;
+  let destroyed = false;
 
   // 特效引擎状态
   const particles = [];
@@ -39,11 +41,47 @@ window.Games.createMatch3 = function (ctx) {
   let rafId = null;
 
   function schedule(fn, ms) {
-    const id = setTimeout(() => {
-      timers = timers.filter((t) => t !== id);
-      fn();
-    }, ms);
-    timers.push(id);
+    if (destroyed) return;
+    const entry = { id: null, fn, remaining: Math.max(0, ms), startedAt: Date.now() };
+    timers.push(entry);
+    if (!paused) {
+      entry.id = setTimeout(() => {
+        timers = timers.filter((t) => t !== entry);
+        if (!destroyed && !paused) entry.fn();
+      }, entry.remaining);
+    }
+  }
+
+  function pauseTimers() {
+    const now = Date.now();
+    for (const entry of timers) {
+      if (entry.id !== null) {
+        clearTimeout(entry.id);
+        entry.id = null;
+        entry.remaining = Math.max(0, entry.remaining - (now - entry.startedAt));
+      }
+    }
+  }
+
+  function resumeTimers() {
+    if (destroyed || paused) return;
+    const now = Date.now();
+    for (const entry of timers.slice()) {
+      if (entry.id === null) {
+        entry.startedAt = now;
+        entry.id = setTimeout(() => {
+          timers = timers.filter((t) => t !== entry);
+          if (!destroyed && !paused) entry.fn();
+        }, entry.remaining);
+      }
+    }
+  }
+
+  function clearAllTimers() {
+    for (const entry of timers) {
+      if (entry.id !== null) clearTimeout(entry.id);
+    }
+    timers = [];
   }
 
   function randType(exclude = []) {
@@ -217,7 +255,24 @@ window.Games.createMatch3 = function (ctx) {
   }
 
   let lastFxTs = 0;
+  function stopLoop() {
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+  }
+
+  function startLoop() {
+    if (destroyed || paused || rafId !== null) return;
+    lastFxTs = 0;
+    rafId = requestAnimationFrame(fxLoop);
+  }
+
   function fxLoop(ts) {
+    if (destroyed || paused) {
+      rafId = null;
+      return;
+    }
     if (!lastFxTs) lastFxTs = ts;
     const dt = Math.min((ts - lastFxTs) / 1000, 0.05);
     lastFxTs = ts;
@@ -328,9 +383,10 @@ window.Games.createMatch3 = function (ctx) {
       fctx.restore();
     }
 
-    rafId = requestAnimationFrame(fxLoop);
+    if (!destroyed && !paused) rafId = requestAnimationFrame(fxLoop);
+    else rafId = null;
   }
-  rafId = requestAnimationFrame(fxLoop);
+  startLoop();
 
   // ================= 匹配与特效识别 =================
   function findMatches(b) {
@@ -518,7 +574,7 @@ window.Games.createMatch3 = function (ctx) {
 
         if (cell) {
           div.addEventListener("pointerdown", (e) => {
-            if (busy || gameOver) return;
+            if (paused || destroyed || busy || gameOver) return;
             if (ice[r][c] > 0) {
               div.classList.remove("ice-shake");
               void div.offsetWidth;
@@ -528,7 +584,7 @@ window.Games.createMatch3 = function (ctx) {
             dragStart = { r, c, x: e.clientX, y: e.clientY };
           });
           div.addEventListener("pointerup", (e) => {
-            if (busy || gameOver || !dragStart) return;
+            if (paused || destroyed || busy || gameOver || !dragStart) return;
             const dx = e.clientX - dragStart.x;
             const dy = e.clientY - dragStart.y;
             const sr = dragStart.r;
@@ -801,7 +857,7 @@ window.Games.createMatch3 = function (ctx) {
   }
 
   function handleCellClick(r, c) {
-    if (busy || gameOver || ice[r][c] > 0) return;
+    if (paused || destroyed || busy || gameOver || ice[r][c] > 0) return;
     hintPair = null;
     if (!selected) {
       selected = [r, c];
@@ -823,7 +879,7 @@ window.Games.createMatch3 = function (ctx) {
   }
 
   ctx.setExtraButton("💡 提示一步", () => {
-    if (busy || gameOver) return;
+    if (paused || destroyed || busy || gameOver) return;
     hintPair = findAnyValidMove();
     if (!hintPair) {
       shuffleBoard();
@@ -837,12 +893,30 @@ window.Games.createMatch3 = function (ctx) {
 
   return {
     undo() {
+      if (paused || destroyed) return;
       ctx.log("开心消消乐不支持悔棋，可点「💡 提示一步」找可消组合。", "warn");
     },
+    setPaused(nextPaused) {
+      const next = Boolean(nextPaused);
+      if (destroyed || next === paused) return;
+      paused = next;
+      if (paused) {
+        dragStart = null;
+        stopLoop();
+        pauseTimers();
+      } else {
+        lastFxTs = 0;
+        if (!gameOver) {
+          startLoop();
+          resumeTimers();
+        }
+      }
+    },
     destroy() {
-      if (rafId) cancelAnimationFrame(rafId);
-      timers.forEach((id) => clearTimeout(id));
-      timers = [];
+      destroyed = true;
+      paused = true;
+      stopLoop();
+      clearAllTimers();
     },
   };
 };

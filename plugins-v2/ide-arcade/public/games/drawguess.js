@@ -185,9 +185,10 @@ window.Games.createDrawGuess = function (ctx) {
   let isEraser = false;
   let drawing = false;
   let lastPt = null;
-  let aiTimers = [];
-  let nextRoundTimer = null;
+  let managedTimers = []; // 统一管理 AI 绘图与回合切换定时器：{ id, kind, fn, remainingMs, startedAt }
   let roundAdvanced = false;
+  let paused = false;
+  let destroyed = false;
 
   const myRole = ctx.myRole || ctx.role || (ctx.seat === 0 ? "host" : "guest");
   const isHost = myRole === "host";
@@ -195,12 +196,83 @@ window.Games.createDrawGuess = function (ctx) {
     ? (Number.isInteger(ctx.seat) && ctx.seat >= 0 ? ctx.seat : (isHost ? 0 : 1))
     : 0;
 
+  // 暂停或销毁期间统一拦截出站联机消息
+  function safeSendAction(payload, actionType) {
+    if (paused || destroyed || typeof ctx.sendAction !== "function") return;
+    ctx.sendAction(payload, actionType);
+  }
+
+  function clearTimersByKind(kind = null) {
+    const keep = [];
+    for (const entry of managedTimers) {
+      if (kind === null || entry.kind === kind) {
+        if (entry.id !== null) {
+          clearTimeout(entry.id);
+          entry.id = null;
+        }
+      } else {
+        keep.push(entry);
+      }
+    }
+    managedTimers = keep;
+  }
+
   function clearAiTimers() {
-    aiTimers.forEach((id) => clearTimeout(id));
-    aiTimers = [];
-    if (nextRoundTimer) {
-      clearTimeout(nextRoundTimer);
-      nextRoundTimer = null;
+    clearTimersByKind(null);
+  }
+
+  function clearNextRoundTimers() {
+    clearTimersByKind("nextRound");
+  }
+
+  function armTimerEntry(entry) {
+    if (paused || destroyed || entry.id !== null) return;
+    entry.startedAt = Date.now();
+    const waitMs = Math.max(0, entry.remainingMs);
+    entry.id = setTimeout(() => {
+      entry.id = null;
+      const idx = managedTimers.indexOf(entry);
+      if (idx !== -1) managedTimers.splice(idx, 1);
+      if (paused || destroyed) return;
+      entry.fn();
+    }, waitMs);
+  }
+
+  function scheduleManagedTimer(kind, fn, delayMs) {
+    if (destroyed) return;
+    const entry = {
+      id: null,
+      kind,
+      fn,
+      remainingMs: Math.max(0, delayMs),
+      startedAt: null,
+    };
+    managedTimers.push(entry);
+    if (!paused) armTimerEntry(entry);
+  }
+
+  function pauseManagedTimers() {
+    const now = Date.now();
+    for (const entry of managedTimers) {
+      if (entry.id !== null) {
+        clearTimeout(entry.id);
+        entry.id = null;
+      }
+      if (entry.startedAt !== null) {
+        entry.remainingMs = Math.max(0, entry.remainingMs - (now - entry.startedAt));
+        entry.startedAt = null;
+      }
+    }
+  }
+
+  function resumeManagedTimers() {
+    if (paused || destroyed) return;
+    // 复制快照，避免回调中同步增删定时器数组影响遍历
+    const snapshot = managedTimers.slice();
+    for (const entry of snapshot) {
+      if (managedTimers.includes(entry)) {
+        armTimerEntry(entry);
+      }
     }
   }
 
@@ -361,14 +433,14 @@ window.Games.createDrawGuess = function (ctx) {
     addChat("系统", `第 ${round} 题开始！提示：${currentWord.length}个字，类别【${currentCat}】`, "sys");
 
     sketch.steps.forEach((step, idx) => {
-      const tid = setTimeout(() => {
+      scheduleManagedTimer("ai", () => {
         if (!soloFreeDraw) renderAiStep(step);
       }, 450 + idx * 550);
-      aiTimers.push(tid);
     });
   }
 
   function startNextOnlineRound() {
+    if (paused || destroyed) return;
     const item = DG_WORDS[Math.floor(Math.random() * DG_WORDS.length)];
     const humans = Array.isArray(ctx.players)
       ? ctx.players.filter((p) => p && !p.isAi && p.connected !== false)
@@ -392,14 +464,11 @@ window.Games.createDrawGuess = function (ctx) {
       round: round + 1,
     };
     applyRemoteRound(nextPayload);
-    ctx.sendAction(nextPayload, "move");
+    safeSendAction(nextPayload, "move");
   }
 
   function applyRemoteRound(p) {
-    if (nextRoundTimer) {
-      clearTimeout(nextRoundTimer);
-      nextRoundTimer = null;
-    }
+    clearNextRoundTimers();
     roundAdvanced = false;
     round = Number.isInteger(p.round) ? p.round : round + 1;
     drawerSeat = Number.isInteger(p.drawerSeat) ? p.drawerSeat : 0;
@@ -420,21 +489,21 @@ window.Games.createDrawGuess = function (ctx) {
   }
 
   canvas.addEventListener("pointerdown", (e) => {
-    if (!isDrawer()) return;
+    if (paused || destroyed || !isDrawer()) return;
     drawing = true;
     lastPt = canvasPos(e);
     canvas.setPointerCapture(e.pointerId);
   });
 
   canvas.addEventListener("pointermove", (e) => {
-    if (!drawing || !lastPt || !isDrawer()) return;
+    if (paused || destroyed || !drawing || !lastPt || !isDrawer()) return;
     const pt = canvasPos(e);
     if (Math.hypot(pt.x - lastPt.x, pt.y - lastPt.y) < 1.5) return;
     const color = isEraser ? "#ffffff" : brushColor;
     const size = isEraser ? brushSize * 3 : brushSize;
     drawStrokeSegment(lastPt.x, lastPt.y, pt.x, pt.y, color, size);
     if (ctx.mode === "online") {
-      ctx.sendAction(
+      safeSendAction(
         { x0: +lastPt.x.toFixed(1), y0: +lastPt.y.toFixed(1), x1: +pt.x.toFixed(1), y1: +pt.y.toFixed(1), color, size },
         "draw_stroke"
       );
@@ -452,6 +521,7 @@ window.Games.createDrawGuess = function (ctx) {
   // 工具栏交互
   toolbar.querySelectorAll(".dg-color").forEach((btn) => {
     btn.addEventListener("click", () => {
+      if (paused || destroyed) return;
       toolbar.querySelectorAll(".dg-color").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       brushColor = btn.dataset.c;
@@ -461,21 +531,24 @@ window.Games.createDrawGuess = function (ctx) {
   });
 
   document.getElementById("dg-size").addEventListener("change", (e) => {
+    if (paused || destroyed) return;
     brushSize = Number(e.target.value) || 5;
   });
 
   document.getElementById("dg-eraser").addEventListener("click", (e) => {
+    if (paused || destroyed) return;
     isEraser = !isEraser;
     e.currentTarget.classList.toggle("ide-btn-primary", isEraser);
   });
 
   document.getElementById("dg-clear").addEventListener("click", () => {
-    if (!isDrawer()) return;
+    if (paused || destroyed || !isDrawer()) return;
     clearCanvas();
-    if (ctx.mode === "online") ctx.sendAction({ type: "clear" }, "move");
+    if (ctx.mode === "online") safeSendAction({ type: "clear" }, "move");
   });
 
   document.getElementById("dg-next").addEventListener("click", () => {
+    if (paused || destroyed) return;
     if (ctx.mode === "ai") {
       if (!soloFreeDraw) addChat("系统", `已跳过，上题答案是【${currentWord}】`, "warn");
       streak = 0;
@@ -498,6 +571,7 @@ window.Games.createDrawGuess = function (ctx) {
   // 顶部扩展按钮
   if (ctx.mode === "ai") {
     const toggleSoloDrawMode = () => {
+      if (paused || destroyed) return;
       soloFreeDraw = !soloFreeDraw;
       clearAiTimers();
       clearCanvas();
@@ -508,6 +582,7 @@ window.Games.createDrawGuess = function (ctx) {
     ctx.setExtraButton("🎨 切到自由涂鸦", toggleSoloDrawMode);
   } else if (ctx.mode === "local") {
     ctx.setExtraButton("👁 偷看/隐藏题目", () => {
+      if (paused || destroyed) return;
       localPeek = !localPeek;
       updatePromptUi();
     });
@@ -516,6 +591,7 @@ window.Games.createDrawGuess = function (ctx) {
   // 猜词提交
   guessForm.addEventListener("submit", (e) => {
     e.preventDefault();
+    if (paused || destroyed) return;
     const val = guessInput.value.trim();
     if (!val) return;
     guessInput.value = "";
@@ -537,8 +613,7 @@ window.Games.createDrawGuess = function (ctx) {
         ctx.log(`drawguess.hit -> 猜中【${currentWord}】(+${pts}分)`, "ok");
         round += 1;
         updatePromptUi();
-        const tid = setTimeout(() => startAiRound(), 1100);
-        aiTimers.push(tid);
+        scheduleManagedTimer("ai", () => startAiRound(), 1100);
       } else {
         addChat(myName, val);
       }
@@ -570,11 +645,11 @@ window.Games.createDrawGuess = function (ctx) {
     if (val === currentWord) {
       myScore += 10;
       addChat("🎉 猜对了", `${myName} 猜中【${currentWord}】！(+10分)`, "ok");
-      ctx.sendAction({ type: "correct", name: myName, word: currentWord }, "move");
+      safeSendAction({ type: "correct", name: myName, word: currentWord }, "move");
       updatePromptUi();
     } else {
       addChat(myName, val);
-      ctx.sendAction({ type: "chat", name: myName, text: val }, "move");
+      safeSendAction({ type: "chat", name: myName, text: val }, "move");
     }
   });
 
@@ -589,10 +664,12 @@ window.Games.createDrawGuess = function (ctx) {
 
   return {
     undo() {
+      if (paused || destroyed) return;
       ctx.log("你画我猜可使用「橡皮」或「清空」重画。", "info");
     },
     onRemoteAction(payload, actionType) {
-      if (!payload) return;
+      if (destroyed || !payload) return;
+      // 暂停状态下仍应用权威远端笔画、聊天与回合结束状态，仅挂起切回合定时器
       if (actionType === "draw_stroke") {
         if (
           Number.isFinite(payload.x0) && Number.isFinite(payload.y0) &&
@@ -622,13 +699,28 @@ window.Games.createDrawGuess = function (ctx) {
         updatePromptUi();
         if (isHost && !roundAdvanced) {
           roundAdvanced = true;
-          nextRoundTimer = setTimeout(() => startNextOnlineRound(), 1400);
+          scheduleManagedTimer("nextRound", () => startNextOnlineRound(), 1400);
         }
       } else if (payload.type === "new_round" && typeof payload.word === "string" && payload.word.length > 0) {
         applyRemoteRound(payload);
       }
     },
+    setPaused(nextPaused) {
+      const next = Boolean(nextPaused);
+      if (destroyed || next === paused) return;
+      paused = next;
+      if (paused) {
+        drawing = false;
+        lastPt = null;
+        pauseManagedTimers();
+      } else {
+        resumeManagedTimers();
+      }
+    },
     destroy() {
+      destroyed = true;
+      drawing = false;
+      lastPt = null;
       clearAiTimers();
     },
   };

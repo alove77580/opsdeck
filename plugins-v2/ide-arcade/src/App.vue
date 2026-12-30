@@ -1,7 +1,31 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import PluginWindowChrome from '../../shared/PluginWindowChrome.vue'
+import IdeIcons from './IdeIcons.vue'
+import StealthCodeView from './StealthCodeView.vue'
 import ChatOverlay from './ChatOverlay.vue'
+import {
+  BOSS_STEALTH_ACTION_TYPE,
+  BossStealthTracker,
+  MAX_CONTROL_SEQ
+} from './bossStealth'
+import {
+  FIGMA_DESIGN_MAP,
+  FIGMA_LAYERS,
+  FIGMA_PAGES,
+  IDEA_FILES,
+  IDEA_RUN_LOGS,
+  IDEA_TREE,
+  JSDESIGN_DESIGN_MAP,
+  JSDESIGN_LAYERS,
+  JSDESIGN_PAGES,
+  VSCODE_FILES,
+  VSCODE_TERM_LOGS,
+  VSCODE_TREE,
+  type StealthCodeFile,
+  type StealthDesignLayer,
+  type StealthLogLine,
+  type StealthTreeNode
+} from './stealthData'
 import {
   CHAT_ACTION_TYPE,
   ChatGuard,
@@ -72,7 +96,7 @@ import {
   recordLocalMatch,
   type LocalStatsStore
 } from './storageBridge'
-import { STEALTH_JAVA_CODE, STEALTH_TS_CODE, THEME_BRAND } from './themes'
+import { THEME_BRAND } from './themes'
 
 const THEME_KEY = 'ide_arcade_theme_v1'
 const NICK_KEY = 'ide_arcade_nickname_v1'
@@ -141,12 +165,55 @@ function readInitialChatPrefs(): { danmaku: boolean; logStyle: boolean } {
 }
 
 const onlineClient = new OnlineLanClient()
+const bossTracker = new BossStealthTracker()
 
 const currentTheme = ref<ThemeKey>(readInitialTheme())
 const currentGameKey = ref<string>('gomoku')
 const currentMode = ref<GameMode>('ai')
-const stealthMode = ref(false)
+const personalStealth = ref(false)
+const hostBossPaused = ref(false)
+const guestDismissedHostStealth = ref(false)
+const mountedGameSupportsPause = ref(false)
+const stealthMode = computed(() =>
+  personalStealth.value || (hostBossPaused.value && !guestDismissedHostStealth.value)
+)
 const activeSide = ref<SideTab>('explorer')
+
+// 伪装模式多文件、树形展开与设计稿图层状态
+function collectDefaultExpandedIds(nodes: StealthTreeNode[], out: Set<string>): void {
+  for (const node of nodes) {
+    if (node.defaultExpanded) out.add(node.id)
+    if (node.children?.length) collectDefaultExpandedIds(node.children, out)
+  }
+}
+function collectAllBranchIds(nodes: StealthTreeNode[], out: Set<string>): void {
+  for (const node of nodes) {
+    if (node.children?.length) {
+      out.add(node.id)
+      collectAllBranchIds(node.children, out)
+    }
+  }
+}
+function createInitialExpandedIds(): Set<string> {
+  const out = new Set<string>()
+  collectDefaultExpandedIds(IDEA_TREE, out)
+  collectDefaultExpandedIds(VSCODE_TREE, out)
+  collectDefaultExpandedIds(FIGMA_LAYERS, out)
+  collectDefaultExpandedIds(JSDESIGN_LAYERS, out)
+  return out
+}
+
+const expandedTreeIds = ref<Set<string>>(createInitialExpandedIds())
+const activeIdeaFileId = ref<string>('VendorUserController')
+const activeIdeaNodeId = ref<string>('cls-vendor-user')
+const openIdeaTabs = ref<string[]>(['SysOssServiceImpl', 'VendorUserController'])
+const activeVscodeFileId = ref<string>('RateLimiterService.ts')
+const activeVscodeNodeId = ref<string>('ts-rate-limiter')
+const openVscodeTabs = ref<string[]>(['RateLimiterService.ts', 'AuthMiddleware.ts', 'RedisPoolClient.ts'])
+const activeFigmaPage = ref<string>(FIGMA_PAGES[3] || FIGMA_PAGES[0])
+const activeFigmaLayerId = ref<string>('ios-home')
+const activeJsDesignPage = ref<string>(JSDESIGN_PAGES[3] || JSDESIGN_PAGES[0])
+const activeJsDesignLayerId = ref<string>('cn-mobile-home')
 const nickname = ref<string>(readInitialNick())
 const statusBanner = ref<string>('就绪')
 const extraBtnLabel = ref<string | null>(null)
@@ -209,6 +276,17 @@ let recoveredReplayRoomId: string | null = null
 let recoveredReplayRoundId: number | null = null
 let recoveredRoomStatesLeft = 0
 let suppressReplayChatUntilMs = 0
+let inRecoveredReplay = false
+let recoveredReplayMounted = false
+let recoveredSentinelArrived = false
+let recoveredPendingToastText: string | null = null
+let recoveredFinishTimer: number | null = null
+let hadLanWsConnected = false
+let desiredBossPaused: boolean | null = null
+let bossSubmitInFlight = false
+let bossRetryCount = 0
+let bossRetryTimer: number | null = null
+const BOSS_RETRY_DELAYS_MS = [250, 600, 1200]
 let hostClockOffsetMs: number | null = null
 const STALE_CHAT_AGE_MS = 2500
 const RECOVERED_SUPPRESS_FALLBACK_MS = 5000
@@ -300,6 +378,82 @@ const isDesignTheme = computed(() => currentTheme.value === 'design' || currentT
 const isHost = computed(() => room.value?.myRole === 'host')
 const isLoungeRoom = computed(() => Boolean(room.value && room.value.gameKey === LOUNGE_GAME_KEY))
 const isPlayingRoomRound = computed(() => Boolean(room.value && room.value.phase === 'playing' && !isLoungeRoom.value))
+const effectivePaused = computed(() =>
+  Boolean((!room.value && personalStealth.value) || (isPlayingRoomRound.value && hostBossPaused.value))
+)
+const canBossStealth = computed(() =>
+  Boolean(isHost.value && isPlayingRoomRound.value && onlineClient.supported && mountedGameSupportsPause.value)
+)
+const showGuestPauseOverlay = computed(() =>
+  Boolean(hostBossPaused.value && !stealthMode.value && isPlayingRoomRound.value)
+)
+const activeStealthFileId = computed(() => {
+  if (currentTheme.value === 'idea') return activeIdeaFileId.value
+  if (currentTheme.value === 'vscode') return activeVscodeFileId.value
+  if (currentTheme.value === 'jsdesign') return activeJsDesignLayerId.value
+  return activeFigmaLayerId.value
+})
+const activeStealthCodeFile = computed<StealthCodeFile | null>(() => {
+  if (currentTheme.value === 'idea') return IDEA_FILES[activeIdeaFileId.value] ?? IDEA_FILES.VendorUserController ?? null
+  if (currentTheme.value === 'vscode') return VSCODE_FILES[activeVscodeFileId.value] ?? VSCODE_FILES['RateLimiterService.ts'] ?? null
+  return null
+})
+const activeStealthTabs = computed<Array<{ id: string; label: string; icon: string }>>(() => {
+  if (currentTheme.value === 'idea') {
+    return openIdeaTabs.value.map((id) => {
+      const f = IDEA_FILES[id]
+      return { id, label: f ? f.tabLabel : id, icon: f ? f.tabIcon : 'java-class' }
+    })
+  }
+  if (currentTheme.value === 'vscode') {
+    return openVscodeTabs.value.map((id) => {
+      const f = VSCODE_FILES[id]
+      return { id, label: f ? f.tabLabel : id, icon: f ? f.tabIcon : 'vsc-ts' }
+    })
+  }
+  return []
+})
+const activeStealthLogs = computed<StealthLogLine[]>(() => {
+  if (currentTheme.value === 'idea') return IDEA_RUN_LOGS
+  if (currentTheme.value === 'vscode') return VSCODE_TERM_LOGS
+  return []
+})
+const designPages = computed(() => (currentTheme.value === 'jsdesign' ? JSDESIGN_PAGES : FIGMA_PAGES))
+const activeDesignPage = computed(() => (currentTheme.value === 'jsdesign' ? activeJsDesignPage.value : activeFigmaPage.value))
+const activeDesignLayer = computed<StealthDesignLayer>(() => {
+  if (currentTheme.value === 'jsdesign') {
+    return JSDESIGN_DESIGN_MAP[activeJsDesignLayerId.value] ?? JSDESIGN_DESIGN_MAP['cn-mobile-home']
+  }
+  return FIGMA_DESIGN_MAP[activeFigmaLayerId.value] ?? FIGMA_DESIGN_MAP['ios-home']
+})
+interface FlattenedTreeRow {
+  node: StealthTreeNode
+  depth: number
+  hasChildren: boolean
+  isExpanded: boolean
+}
+const flattenedStealthTree = computed<FlattenedTreeRow[]>(() => {
+  const roots =
+    currentTheme.value === 'idea'
+      ? IDEA_TREE
+      : currentTheme.value === 'vscode'
+        ? VSCODE_TREE
+        : currentTheme.value === 'jsdesign'
+          ? JSDESIGN_LAYERS
+          : FIGMA_LAYERS
+  const expanded = expandedTreeIds.value
+  const out: FlattenedTreeRow[] = []
+  const walk = (list: StealthTreeNode[], depth: number): void => {
+    for (const node of list) {
+      const hasChildren = Boolean(node.children?.length)
+      const isExpanded = hasChildren && expanded.has(node.id)
+      out.push({ node, depth, hasChildren, isExpanded })
+      if (isExpanded && node.children) walk(node.children, depth + 1)
+    }
+  }
+  walk(roots, 0)
+  return out
+})
 const isRoomLobbyView = computed(() => currentMode.value === 'online' && Boolean(room.value && room.value.phase === 'lobby'))
 const isRoomPlaying = computed(() => currentMode.value === 'online' && Boolean(room.value && room.value.phase === 'playing'))
 const chatChannelLabel = computed(() => {
@@ -351,7 +505,6 @@ const roomFull = computed(() => Boolean(room.value && room.value.members.length 
 
 const modeBadgeText = computed(() => {
   if (isLoungeRoom.value && room.value) return `MODE: ROOM · ${room.value.roomCode}`
-  if (currentMeta.value.standaloneWindow) return 'MODE: 3D WINDOW'
   if (currentMode.value === 'online') {
     if (room.value) return `MODE: LAN · ${room.value.roomCode}`
     return 'MODE: LAN'
@@ -362,6 +515,12 @@ const modeBadgeText = computed(() => {
 })
 
 const sidebarTitle = computed(() => {
+  if (stealthMode.value) {
+    if (currentTheme.value === 'idea') return '项目'
+    if (currentTheme.value === 'vscode') return 'EXPLORER'
+    if (currentTheme.value === 'jsdesign') return '页面 · 图层'
+    return 'Pages · Layers'
+  }
   if (activeSide.value === 'online') return 'LAN MULTIPLAYER · 局域网联机'
   if (activeSide.value === 'stats') return 'LOCAL STATS & HISTORY'
   if (activeSide.value === 'info') return 'GUIDE & SHORTCUTS'
@@ -378,12 +537,19 @@ const windowTitleText = computed(() => brand.value.appName)
 const windowSubtitleText = computed(() => (stealthMode.value ? brand.value.stealthTab : brand.value.project))
 
 const titlebarFileText = computed(() => {
-  if (stealthMode.value) return `${brand.value.project} — ${brand.value.stealthTab}`
+  if (stealthMode.value) {
+    if (currentTheme.value === 'idea') return `git_train — ${activeStealthCodeFile.value?.tabLabel || brand.value.stealthTab}`
+    if (currentTheme.value === 'vscode') return `${brand.value.project} — ${activeStealthCodeFile.value?.tabLabel || brand.value.stealthTab}`
+    return brand.value.project
+  }
   if (isLoungeRoom.value) return `${brand.value.project} — dev-room`
   return `${brand.value.project} — ${brand.value.files[currentGameKey.value] || currentMeta.value.themeFiles.vscode}`
 })
 
-const stealthCode = computed(() => (currentTheme.value === 'idea' ? STEALTH_JAVA_CODE : STEALTH_TS_CODE))
+const stealthCrumbText = computed(() => {
+  if (activeStealthCodeFile.value) return activeStealthCodeFile.value.breadcrumb.join(' › ')
+  return brand.value.stealthCrumb
+})
 
 const canStartGame = computed(() => {
   if (!room.value || !isHost.value || room.value.phase !== 'lobby' || isLoungeRoom.value) return false
@@ -455,6 +621,7 @@ function addLog(msg: string, level: LogEntry['level'] = 'info'): void {
 }
 
 function showToast(text: string, variant: ToastItem['variant'] = 'ok'): void {
+  if (stealthMode.value) return
   const id = toastId++
   toasts.value.push({ id, text, variant })
   window.setTimeout(() => {
@@ -464,6 +631,410 @@ function showToast(text: string, variant: ToastItem['variant'] = 'ok'): void {
       toasts.value = toasts.value.filter((t) => t.id !== id)
     }, 260)
   }, 3000)
+}
+
+async function winOp(op: 'drag' | 'minimize' | 'maximize' | 'close'): Promise<void> {
+  try {
+    const api = (window as unknown as {
+      opsdeckPlugin?: { window?: { control?: (action: string) => Promise<unknown> } }
+    }).opsdeckPlugin
+    await api?.window?.control?.(op)
+  } catch {
+    if (op === 'close') window.close()
+  }
+}
+
+function onTitlebarPointerDown(e: PointerEvent): void {
+  if (e.button !== 0) return
+  const target = e.target as HTMLElement | null
+  if (target?.closest('button, select, input, a, .command-search, .ij-config-pill, .ij-run-btn, .ij-debug-btn, .ij-action-btn, .win-controls-group')) {
+    return
+  }
+  void winOp('drag')
+}
+
+function onTitlebarDblClick(e: MouseEvent): void {
+  const target = e.target as HTMLElement | null
+  if (target?.closest('button, select, input, a, .win-controls-group')) return
+  if (stealthMode.value) {
+    onStealthResumeDblClick()
+    return
+  }
+  void winOp('maximize')
+}
+
+function toggleTreeNode(id: string): void {
+  const next = new Set(expandedTreeIds.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  expandedTreeIds.value = next
+}
+
+function currentStealthTreeRoots(): StealthTreeNode[] {
+  if (currentTheme.value === 'idea') return IDEA_TREE
+  if (currentTheme.value === 'vscode') return VSCODE_TREE
+  if (currentTheme.value === 'jsdesign') return JSDESIGN_LAYERS
+  return FIGMA_LAYERS
+}
+
+function expandAllStealthTree(): void {
+  const next = new Set(expandedTreeIds.value)
+  collectAllBranchIds(currentStealthTreeRoots(), next)
+  expandedTreeIds.value = next
+}
+
+function collapseAllStealthTree(): void {
+  const toRemove = new Set<string>()
+  collectAllBranchIds(currentStealthTreeRoots(), toRemove)
+  const next = new Set<string>()
+  for (const id of expandedTreeIds.value) {
+    if (!toRemove.has(id)) next.add(id)
+  }
+  expandedTreeIds.value = next
+}
+
+function findPrimaryNodeId(nodes: StealthTreeNode[], fileId: string): string | null {
+  let fallback: string | null = null
+  const walk = (list: StealthTreeNode[]): string | null => {
+    for (const node of list) {
+      if (node.fileId === fileId) {
+        if (node.id === fileId || node.label === fileId) return node.id
+        if (!fallback) fallback = node.id
+      }
+      if (node.children?.length) {
+        const hit = walk(node.children)
+        if (hit) return hit
+      }
+    }
+    return null
+  }
+  return walk(nodes) ?? fallback
+}
+
+function selectStealthNode(node: StealthTreeNode): void {
+  if (node.children?.length) {
+    toggleTreeNode(node.id)
+  }
+  if (!node.fileId) return
+  if (currentTheme.value === 'idea') {
+    if (IDEA_FILES[node.fileId]) {
+      activeIdeaFileId.value = node.fileId
+      activeIdeaNodeId.value = node.id
+      if (!openIdeaTabs.value.includes(node.fileId)) {
+        openIdeaTabs.value = [...openIdeaTabs.value, node.fileId]
+      }
+    }
+  } else if (currentTheme.value === 'vscode') {
+    if (VSCODE_FILES[node.fileId]) {
+      activeVscodeFileId.value = node.fileId
+      activeVscodeNodeId.value = node.id
+      if (!openVscodeTabs.value.includes(node.fileId)) {
+        openVscodeTabs.value = [...openVscodeTabs.value, node.fileId]
+      }
+    }
+  } else if (currentTheme.value === 'jsdesign') {
+    if (JSDESIGN_DESIGN_MAP[node.fileId]) activeJsDesignLayerId.value = node.fileId
+  } else if (FIGMA_DESIGN_MAP[node.fileId]) {
+    activeFigmaLayerId.value = node.fileId
+  }
+}
+
+function selectStealthTab(id: string): void {
+  if (currentTheme.value === 'idea' && IDEA_FILES[id]) {
+    activeIdeaFileId.value = id
+    activeIdeaNodeId.value = findPrimaryNodeId(IDEA_TREE, id) ?? id
+  } else if (currentTheme.value === 'vscode' && VSCODE_FILES[id]) {
+    activeVscodeFileId.value = id
+    activeVscodeNodeId.value = findPrimaryNodeId(VSCODE_TREE, id) ?? id
+  }
+}
+
+function closeStealthTab(id: string): void {
+  if (currentTheme.value === 'idea') {
+    if (openIdeaTabs.value.length <= 1) return
+    const next = openIdeaTabs.value.filter((item) => item !== id)
+    openIdeaTabs.value = next
+    if (activeIdeaFileId.value === id) {
+      const targetId = next[next.length - 1]
+      activeIdeaFileId.value = targetId
+      activeIdeaNodeId.value = findPrimaryNodeId(IDEA_TREE, targetId) ?? targetId
+    }
+  } else if (currentTheme.value === 'vscode') {
+    if (openVscodeTabs.value.length <= 1) return
+    const next = openVscodeTabs.value.filter((item) => item !== id)
+    openVscodeTabs.value = next
+    if (activeVscodeFileId.value === id) {
+      const targetId = next[next.length - 1]
+      activeVscodeFileId.value = targetId
+      activeVscodeNodeId.value = findPrimaryNodeId(VSCODE_TREE, targetId) ?? targetId
+    }
+  }
+}
+
+function selectDesignPage(page: string): void {
+  if (currentTheme.value === 'jsdesign') activeJsDesignPage.value = page
+  else activeFigmaPage.value = page
+}
+
+function onSelectDesignLayer(id: string): void {
+  if (currentTheme.value === 'jsdesign' && JSDESIGN_DESIGN_MAP[id]) activeJsDesignLayerId.value = id
+  else if (currentTheme.value === 'design' && FIGMA_DESIGN_MAP[id]) activeFigmaLayerId.value = id
+}
+
+function treeNodeIcon(kind: StealthTreeNode['kind']): string {
+  switch (kind) {
+    case 'module': return 'module-box'
+    case 'package': return 'package-icon'
+    case 'folder': return 'folder'
+    case 'java-class': return 'java-class'
+    case 'java-service': return 'java-service'
+    case 'java-interface': return 'java-interface'
+    case 'ts-file': return 'vsc-ts'
+    case 'page': return 'layer-page'
+    case 'frame': return 'layer-frame'
+    case 'autolayout': return 'layer-autolayout'
+    case 'component': return 'layer-component'
+    case 'text': return 'layer-text'
+    case 'vector': return 'layer-vector'
+    default: return 'folder'
+  }
+}
+
+function treeNodeIconClass(kind: StealthTreeNode['kind']): string {
+  switch (kind) {
+    case 'module': return 'is-module'
+    case 'package': return 'is-pkg'
+    case 'folder': return 'is-folder'
+    case 'java-class': return 'is-class'
+    case 'java-service': return 'is-service'
+    case 'java-interface': return 'is-interface'
+    case 'ts-file': return 'is-ts'
+    case 'frame':
+    case 'autolayout': return 'is-frame'
+    case 'component': return 'is-component'
+    case 'text': return 'is-text'
+    default: return ''
+  }
+}
+
+function isStealthNodeActive(node: StealthTreeNode): boolean {
+  if (currentTheme.value === 'idea') return node.id === activeIdeaNodeId.value
+  if (currentTheme.value === 'vscode') return node.id === activeVscodeNodeId.value
+  if (currentTheme.value === 'jsdesign') return node.id === activeJsDesignLayerId.value
+  return node.id === activeFigmaLayerId.value
+}
+
+function syncActiveGamePaused(): void {
+  if (!activeInstance) return
+  const shouldPause = inRecoveredReplay || effectivePaused.value
+  try {
+    activeInstance.setPaused?.(shouldPause)
+  } catch { /* ignore */ }
+}
+
+function clearBossRetry(): void {
+  if (bossRetryTimer !== null) {
+    window.clearTimeout(bossRetryTimer)
+    bossRetryTimer = null
+  }
+  desiredBossPaused = null
+  bossRetryCount = 0
+}
+
+// 仅清空房主暂停控制元数据，不触发 setPaused(false)，防止离房/结束异步窗口内恢复旧循环。
+function clearBossMetadata(): void {
+  clearBossRetry()
+  bossTracker.reset()
+  hostBossPaused.value = false
+  guestDismissedHostStealth.value = false
+}
+
+function applyCommittedHostBossPaused(nextPaused: boolean, isExplicitNewCommand = false): void {
+  const wasHostPaused = hostBossPaused.value
+  hostBossPaused.value = nextPaused
+  if (!nextPaused) {
+    guestDismissedHostStealth.value = false
+  } else if (isExplicitNewCommand || !wasHostPaused) {
+    guestDismissedHostStealth.value = false
+  }
+  syncActiveGamePaused()
+}
+
+function reconcileBossControlFromRoom(r: RoomSnapshot | null, deferCommit = false): void {
+  if (!r || r.phase !== 'playing' || r.gameKey === LOUNGE_GAME_KEY) return
+  const roundId = r.roundId ?? 0
+  bossTracker.bindRound(roundId)
+  if (!r.bossControl) return
+  const result = bossTracker.reconcileSnapshot(r.bossControl, roundId)
+  if (!result.accepted) return
+  if (deferCommit || inRecoveredReplay) return
+  // 房主若刚发起更急迫的相反目标，先保留本机显示直到串行提交队列收敛。
+  if (desiredBossPaused !== null && desiredBossPaused !== result.paused) return
+  applyCommittedHostBossPaused(result.paused, false)
+}
+
+function abortRecoveredReplay(): void {
+  clearRecoveredReplaySuppression()
+  inRecoveredReplay = false
+  recoveredReplayMounted = false
+  recoveredSentinelArrived = false
+  recoveredPendingToastText = null
+  if (recoveredFinishTimer !== null) {
+    window.clearTimeout(recoveredFinishTimer)
+    recoveredFinishTimer = null
+  }
+}
+
+function finalizeRecoveredReplay(): void {
+  if (!inRecoveredReplay) return
+  const toastText = recoveredPendingToastText
+  inRecoveredReplay = false
+  recoveredReplayMounted = false
+  recoveredSentinelArrived = false
+  recoveredPendingToastText = null
+  if (recoveredFinishTimer !== null) {
+    window.clearTimeout(recoveredFinishTimer)
+    recoveredFinishTimer = null
+  }
+  if (room.value && room.value.phase === 'playing' && !isLoungeRoom.value) {
+    const roundId = mountedOnlineMeta?.roundId ?? room.value.roundId ?? 0
+    bossTracker.bindRound(roundId)
+    if (room.value.bossControl) {
+      bossTracker.reconcileSnapshot(room.value.bossControl, roundId)
+    }
+    applyCommittedHostBossPaused(bossTracker.isPaused, false)
+  } else {
+    syncActiveGamePaused()
+  }
+  syncBodyFlags()
+  syncProfileStatus(true)
+  if (toastText && !stealthMode.value && !hostBossPaused.value && !personalStealth.value) {
+    showToast(toastText, 'ok')
+  }
+}
+
+async function flushBossStealthQueue(): Promise<void> {
+  if (bossSubmitInFlight) return
+  bossSubmitInFlight = true
+  try {
+    while (desiredBossPaused !== null) {
+      if (!canBossStealth.value || !room.value) {
+        clearBossRetry()
+        return
+      }
+      const target = desiredBossPaused
+      const capturedRoomId = room.value.roomId
+      const roundId = mountedOnlineMeta?.roundId ?? room.value.roundId ?? 0
+      const payload = {
+        paused: target,
+        controlSeq: Math.min(MAX_CONTROL_SEQ, bossTracker.latestControlSeq + 1),
+        roundId,
+        ts: Date.now()
+      }
+      try {
+        const res = await onlineClient.sendAction(BOSS_STEALTH_ACTION_TYPE, payload)
+        if (!room.value || room.value.roomId !== capturedRoomId || (room.value.roundId ?? 0) !== roundId || room.value.phase !== 'playing') {
+          return
+        }
+        if (res?.ok) {
+          // 优先采用新版宿主分配的权威控制快照；旧版 0.2.46 宿主则回退按本端 payload 对齐。
+          const snapshotToApply = res.bossControl ?? payload
+          bossTracker.reconcileSnapshot(snapshotToApply, roundId)
+          addLog(`lan.boss_stealth -> broadcast paused=${target} seq=${snapshotToApply.controlSeq}`, 'info')
+          if (desiredBossPaused === target) {
+            desiredBossPaused = null
+            bossRetryCount = 0
+            applyCommittedHostBossPaused(snapshotToApply.paused, true)
+            return
+          }
+          // 请求在途期间房主切换了新目标，继续循环提交最新 desiredBossPaused。
+          continue
+        }
+        throw new Error('sendAction rejected')
+      } catch (err) {
+        if (!room.value || room.value.roomId !== capturedRoomId || (room.value.roundId ?? 0) !== roundId || room.value.phase !== 'playing') {
+          return
+        }
+        const msg = err instanceof Error ? err.message : String(err)
+        if (bossRetryCount < BOSS_RETRY_DELAYS_MS.length) {
+          const delay = BOSS_RETRY_DELAYS_MS[bossRetryCount++]
+          addLog(`lan.boss_stealth.retry -> paused=${target} attempt=${bossRetryCount} in ${delay}ms (${msg})`, 'warn')
+          bossRetryTimer = window.setTimeout(() => {
+            bossRetryTimer = null
+            void flushBossStealthQueue()
+          }, delay)
+          return
+        }
+        addLog(`lan.boss_stealth.err -> exhausted retries paused=${target}: ${msg}`, 'warn')
+        if (!target && !stealthMode.value) {
+          showToast('恢复指令发送失败，已保持暂停防止抢跑，请重试', 'warn')
+        }
+        desiredBossPaused = null
+        bossRetryCount = 0
+        return
+      }
+    }
+  } finally {
+    bossSubmitInFlight = false
+  }
+}
+
+function toggleBossStealth(forcePaused?: boolean): void {
+  if (!canBossStealth.value || !room.value) return
+  const basePaused = desiredBossPaused !== null ? desiredBossPaused : hostBossPaused.value
+  const nextPaused = typeof forcePaused === 'boolean' ? forcePaused : !basePaused
+  desiredBossPaused = nextPaused
+  bossRetryCount = 0
+  if (bossRetryTimer !== null) {
+    window.clearTimeout(bossRetryTimer)
+    bossRetryTimer = null
+  }
+  // 暂停方向立即本机生效，确保防社死响应；恢复方向等待宿主确认 ok 后才解除，防止房主抢跑。
+  if (nextPaused) {
+    applyCommittedHostBossPaused(true, true)
+  }
+  if (!bossSubmitInFlight) {
+    void flushBossStealthQueue()
+  }
+}
+
+function handleIncomingBossStealth(data: { fromPeerId: string; roundId?: number; payload: unknown }): void {
+  if (!room.value || room.value.phase !== 'playing' || isLoungeRoom.value) return
+  const activeRoundId = mountedOnlineMeta?.roundId ?? mountingOnlineRoundId ?? room.value.roundId ?? 0
+  const decision = bossTracker.acceptIncoming(
+    data.fromPeerId,
+    room.value.hostPeerId,
+    data.payload,
+    activeRoundId,
+    data.roundId
+  )
+  if (!decision.accepted) return
+  if (inRecoveredReplay) {
+    addLog(`lan.boss_stealth -> replay paused=${decision.paused} seq=${decision.payload?.controlSeq ?? 0}`, 'info')
+    return
+  }
+  applyCommittedHostBossPaused(decision.paused, true)
+  addLog(`lan.boss_stealth -> recv paused=${decision.paused} seq=${decision.payload?.controlSeq ?? 0}`, 'info')
+}
+
+function onStealthResumeDblClick(): void {
+  if (!stealthMode.value) return
+  if (hostBossPaused.value && !guestDismissedHostStealth.value) {
+    if (canBossStealth.value) {
+      toggleBossStealth(false)
+    } else if (personalStealth.value) {
+      personalStealth.value = false
+      syncActiveGamePaused()
+    } else {
+      guestDismissedHostStealth.value = true
+      syncActiveGamePaused()
+    }
+    return
+  }
+  if (personalStealth.value) {
+    personalStealth.value = false
+    syncActiveGamePaused()
+  }
 }
 
 function syncBodyFlags(): void {
@@ -647,41 +1218,67 @@ function applyTheme(theme: ThemeKey): void {
   try {
     window.localStorage.setItem(THEME_KEY, currentTheme.value)
   } catch { /* ignore */ }
+  const rootEl = document.querySelector('.arcade-root') as HTMLElement | null
+  if (rootEl) rootEl.scrollLeft = 0
   syncBodyFlags()
   try {
     activeInstance?.onThemeChange?.(currentTheme.value)
   } catch { /* ignore */ }
 }
 
+watch(
+  stealthMode,
+  (next, prev) => {
+    if (next === prev) return
+    if (next) {
+      prevSideBeforeStealth = activeSide.value
+      activeSide.value = 'explorer'
+      statusPickerOpen.value = false
+      statusNoteInputRef.value?.blur()
+      chatDrawerOpen.value = false
+      chatTauntOpen.value = false
+      toasts.value = []
+      clearDanmaku()
+      clearAiReplyTimer()
+      clearBlurAwayTimer()
+      chatOverlayRef.value?.blurInputs()
+      loungeChatRef.value?.blurInputs()
+      syncBodyFlags()
+      lastSyncedStatus = 'stealth'
+      lastSyncedGameKey = null
+      void syncProfilePatch({ status: 'stealth' })
+    } else {
+      activeSide.value = prevSideBeforeStealth
+      awayReason.value = null
+      resetIdleAwayTimer()
+      syncBodyFlags()
+      syncProfileStatus(true)
+    }
+  },
+  { flush: 'sync' }
+)
+
 function toggleStealth(force?: boolean): void {
-  const next = typeof force === 'boolean' ? force : !stealthMode.value
-  if (next === stealthMode.value) return
-  if (next) {
-    prevSideBeforeStealth = activeSide.value
-    activeSide.value = 'explorer'
-    statusPickerOpen.value = false
-    statusNoteInputRef.value?.blur()
-    chatDrawerOpen.value = false
-    chatTauntOpen.value = false
-    clearDanmaku()
-    clearAiReplyTimer()
-    clearBlurAwayTimer()
-    chatOverlayRef.value?.blurInputs()
-    loungeChatRef.value?.blurInputs()
-  } else {
-    activeSide.value = prevSideBeforeStealth
-    awayReason.value = null
-    resetIdleAwayTimer()
+  if (force === true) {
+    personalStealth.value = true
+    syncActiveGamePaused()
+    return
   }
-  stealthMode.value = next
-  syncBodyFlags()
-  if (next) {
-    lastSyncedStatus = 'stealth'
-    lastSyncedGameKey = null
-    void syncProfilePatch({ status: 'stealth' })
-  } else {
-    syncProfileStatus(true)
+  if (force === false) {
+    personalStealth.value = false
+    syncActiveGamePaused()
+    return
   }
+  if (stealthMode.value) {
+    // 房主暂停期间按 Esc 只解除个人伪装与本轮全员伪装覆盖，仍保留 pause 蒙层防止抢跑。
+    if (hostBossPaused.value && isPlayingRoomRound.value && !guestDismissedHostStealth.value) {
+      guestDismissedHostStealth.value = true
+    }
+    personalStealth.value = false
+  } else {
+    personalStealth.value = true
+  }
+  syncActiveGamePaused()
 }
 
 // ================= 通用聊天、快捷挑衅与弹幕 =================
@@ -1106,9 +1703,13 @@ function destroyActiveGame(cancelInFlight = true): void {
     mountingOnlineRoundId = null
     mountingOnlineMeta = null
   }
-  if (activeInstance?.destroy) {
+  mountedGameSupportsPause.value = false
+  if (activeInstance) {
     try {
-      activeInstance.destroy()
+      activeInstance.setPaused?.(true)
+    } catch { /* ignore */ }
+    try {
+      activeInstance.destroy?.()
     } catch { /* ignore */ }
     activeInstance = null
   }
@@ -1225,10 +1826,12 @@ async function mountGame(
         addLog(text, normalized)
       },
       sendAction: async (payload: unknown, actionType?: string) => {
-        if (!isOnlineMatch || !onlineClient.supported) return false
-        if (seq === mountSeq) {
-          roundHasLocalAction = true
-        }
+        if (!isOnlineMatch || !onlineClient.supported || !onlineRoom) return false
+        if (seq !== mountSeq) return false
+        if (!room.value || room.value.roomId !== onlineRoom.roomId) return false
+        if ((room.value.roundId ?? 0) !== targetRoundId) return false
+        if (effectivePaused.value || inRecoveredReplay) return false
+        roundHasLocalAction = true
         try {
           const res = await onlineClient.sendAction(actionType || 'move', payload)
           return Boolean(res?.ok)
@@ -1241,6 +1844,12 @@ async function mountGame(
     }
 
     activeInstance = factory(ctx) as LegacyGameInstance
+    mountedGameSupportsPause.value = typeof activeInstance?.setPaused === 'function'
+    if (inRecoveredReplay || effectivePaused.value) {
+      try {
+        activeInstance?.setPaused?.(true)
+      } catch { /* ignore */ }
+    }
     mountedOnlineMeta = isOnlineMatch && onlineRoom
       ? {
           roomId: onlineRoom.roomId,
@@ -1260,13 +1869,25 @@ async function mountGame(
       for (const item of queued) {
         if (item.seq > 0 && item.seq <= appliedActionSeq) continue
         try {
-          activeInstance?.onRemoteAction?.(item.payload, item.actionType)
-          if (item.seq > appliedActionSeq) appliedActionSeq = item.seq
-          recordAppliedAction(item.roundId, item.seq, item.payload, item.actionType)
+          const res = activeInstance?.onRemoteAction?.(item.payload, item.actionType) as unknown
+          if (res !== false) {
+            if (item.seq > appliedActionSeq) appliedActionSeq = item.seq
+            recordAppliedAction(item.roundId, item.seq, item.payload, item.actionType)
+          }
         } catch (err) {
           addLog(`lan.action.replay.err -> ${err instanceof Error ? err.message : String(err)}`, 'err')
         }
       }
+      if (inRecoveredReplay) {
+        recoveredReplayMounted = true
+        if (recoveredSentinelArrived) {
+          finalizeRecoveredReplay()
+        }
+      } else {
+        syncActiveGamePaused()
+      }
+    } else {
+      syncActiveGamePaused()
     }
     syncBodyFlags()
     addLog(`module.load -> ${meta.script} (${meta.title}) [${currentMode.value}]`, 'ok')
@@ -1285,7 +1906,7 @@ async function mountGame(
 
 async function performSwitchGame(gameKey: string): Promise<void> {
   pendingSwitchGameKey.value = null
-  stealthMode.value = false
+  personalStealth.value = false
   if (room.value) {
     await doLeaveRoom(true)
   }
@@ -1303,7 +1924,7 @@ function selectGame(gameKey: string): void {
     pendingSwitchGameKey.value = gameKey
     return
   }
-  stealthMode.value = false
+  personalStealth.value = false
   if (!room.value) soloGameActive.value = true
   void mountGame(gameKey, room.value ? { mode: 'online', roomSnapshot: room.value } : undefined)
   syncProfileStatus()
@@ -1336,7 +1957,7 @@ function selectMode(mode: 'ai' | 'local' | 'online'): void {
 }
 
 function handleUndo(): void {
-  if (currentMode.value === 'online') return
+  if (currentMode.value === 'online' || effectivePaused.value) return
   try {
     activeInstance?.undo?.()
   } catch { /* ignore */ }
@@ -1357,7 +1978,7 @@ async function buildStartInitData(gameKey: string): Promise<unknown> {
 
 async function handleRestart(): Promise<void> {
   unlockAudio()
-  if (isLoungeRoom.value) return
+  if (isLoungeRoom.value || effectivePaused.value) return
   if (currentMode.value === 'online' && room.value) {
     if (!isHost.value) {
       showToast('联机模式仅房主可重开本局', 'info')
@@ -1536,7 +2157,7 @@ async function handleCreateLounge(): Promise<void> {
   unlockAudio()
   if (!onlineClient.supported || roomBusy.value) return
   if (isLoungeRoom.value) {
-    stealthMode.value = false
+    personalStealth.value = false
     activeSide.value = 'online'
     syncBodyFlags()
     return
@@ -1549,7 +2170,7 @@ async function handleCreateLounge(): Promise<void> {
     currentGameKey.value = LOUNGE_GAME_KEY
     currentMode.value = 'online'
     activeSide.value = 'online'
-    stealthMode.value = false
+    personalStealth.value = false
     destroyActiveGame()
     statusBanner.value = `${LOUNGE_GAME_TITLE} #${res.room.roomCode} · 畅聊中`
     syncBodyFlags()
@@ -1584,11 +2205,31 @@ function requestLeaveRoom(): void {
 async function doLeaveRoom(silent: boolean): Promise<void> {
   const prevCode = room.value?.roomCode
   const wasLounge = currentGameKey.value === LOUNGE_GAME_KEY
+  joinEpoch++
+  abortRecoveredReplay()
+  // 先冻结并销毁旧实例、清空元数据，再执行异步离房请求，防止旧循环继续向旧房间发包。
+  destroyActiveGame(true)
+  clearBossMetadata()
+  lastOnlineInitData = null
+  resetOnlineRoundTracking()
   room.value = null
   if (onlineClient.supported) {
     try {
       await onlineClient.leaveRoom()
-    } catch { /* ignore */ }
+    } catch (err) {
+      addLog(`lan.room.leave.err -> ${err instanceof Error ? err.message : String(err)}`, 'warn')
+      try {
+        const st = await onlineClient.getState()
+        const restored = normalizeRoomPerspective(st.room ?? null)
+        if (restored) {
+          room.value = restored
+          reconcileBossControlFromRoom(restored)
+          if (!silent) showToast('离开房间失败，已同步当前房间状态', 'warn')
+          syncProfileStatus()
+          return
+        }
+      } catch { /* ignore */ }
+    }
   }
   if (!silent) {
     if (wasLounge) currentGameKey.value = 'gomoku'
@@ -1732,15 +2373,34 @@ async function restartOnlineGame(): Promise<void> {
 
 async function handleEndGame(): Promise<void> {
   if (!onlineClient.supported || !room.value || !isHost.value) return
+  const prevRoom = room.value
+  abortRecoveredReplay()
+  // 结束请求前先冻结并销毁旧实例、清空元数据，防止 await 窗口内旧循环重启或继续发包。
+  destroyActiveGame(true)
+  clearBossMetadata()
+  lastOnlineInitData = null
+  resetOnlineRoundTracking()
   try {
     const res = await onlineClient.endGame('host_ended')
-    room.value = res.room
-    destroyActiveGame()
+    room.value = normalizeRoomPerspective(res.room)
     statusBanner.value = `房间 ${res.room.roomCode} 等待开始`
     syncProfileStatus()
     showToast('已结束本局并返回房间', 'info')
     addLog(`lan.game.end -> ${res.room.roomCode}`, 'info')
   } catch (err) {
+    room.value = prevRoom
+    try {
+      const st = await onlineClient.getState()
+      const synced = normalizeRoomPerspective(st.room ?? null)
+      if (synced) {
+        room.value = synced
+        reconcileBossControlFromRoom(synced)
+      }
+    } catch {
+      reconcileBossControlFromRoom(prevRoom)
+    }
+    statusBanner.value = prevRoom.phase === 'playing' ? `房间 ${prevRoom.roomCode} · 结束请求失败，请重试` : statusBanner.value
+    syncProfileStatus()
     showToast(err instanceof Error ? err.message : '结束对局失败', 'warn')
   }
 }
@@ -1757,7 +2417,6 @@ async function copyRoomCode(): Promise<void> {
 
 function handlePendingJoin(pj: PendingJoin, roomFromRes?: RoomSnapshot | null): void {
   pendingJoinHandledCount++
-  stealthMode.value = false
   currentGameKey.value = pj.gameKey
   currentMode.value = 'online'
   activeSide.value = 'online'
@@ -1870,6 +2529,28 @@ function registerLanEvents(): void {
   unsubscribers.push(
     onlineClient.onConnectionChange((connected) => {
       lanWsConnected.value = connected
+      if (connected) {
+        if (hadLanWsConnected) {
+          // 本地事件通道重连后主动拉取最新权威快照，恢复控制序号与暂停状态。
+          void onlineClient.getState().then((st) => {
+            if (st.selfPeer?.peerId) selfPeerId.value = st.selfPeer.peerId
+            if (Array.isArray(st.peers)) peers.value = st.peers
+            if (st.room !== undefined) {
+              const prevRoomId = room.value?.roomId ?? null
+              const nextRoom = normalizeRoomPerspective(st.room)
+              if (nextRoom && (!room.value || shouldApplyIncomingRoomSnapshot(room.value, nextRoom))) {
+                if ((nextRoom.roomId ?? null) !== prevRoomId) clearBossMetadata()
+                room.value = nextRoom
+                reconcileBossControlFromRoom(nextRoom)
+              } else if (!nextRoom && prevRoomId) {
+                clearBossMetadata()
+                room.value = null
+              }
+            }
+          }).catch(() => { /* ignore */ })
+        }
+        hadLanWsConnected = true
+      }
     })
   )
 
@@ -1883,7 +2564,15 @@ function registerLanEvents(): void {
         persistPresencePrefs()
       }
       if (Array.isArray(st.peers)) peers.value = st.peers
-      if (st.room !== undefined) room.value = normalizeRoomPerspective(st.room)
+      if (st.room !== undefined) {
+        const prevRoomId = room.value?.roomId ?? null
+        const nextRoom = normalizeRoomPerspective(st.room)
+        if ((nextRoom?.roomId ?? null) !== prevRoomId) {
+          clearBossMetadata()
+        }
+        room.value = nextRoom
+        reconcileBossControlFromRoom(nextRoom)
+      }
       if (typeof st.firewallHint === 'boolean') firewallHint.value = st.firewallHint
       if (typeof st.muted === 'boolean') {
         muted.value = st.muted
@@ -1984,7 +2673,9 @@ function registerLanEvents(): void {
       const prevPhase = room.value?.phase
       if ((nextRoom?.roomId ?? null) !== prevRoomId) {
         joinEpoch++
+        clearBossMetadata()
       }
+      let reachedRecoveredSentinel = false
       if (recoveredRoomStatesLeft > 0) {
         const matchesRecovered = Boolean(
           nextRoom &&
@@ -1993,11 +2684,12 @@ function registerLanEvents(): void {
           (nextRoom.roundId ?? 0) === recoveredReplayRoundId
         )
         if (!matchesRecovered) {
-          clearRecoveredReplaySuppression()
+          abortRecoveredReplay()
         } else {
           recoveredRoomStatesLeft -= 1
           if (recoveredRoomStatesLeft <= 0) {
             clearRecoveredReplaySuppression()
+            reachedRecoveredSentinel = true
           }
         }
       }
@@ -2010,9 +2702,11 @@ function registerLanEvents(): void {
         if (nextRoom.phase === 'lobby' && prevPhase === 'playing') {
           lastOnlineInitData = null
           resetOnlineRoundTracking()
-          destroyActiveGame()
+          destroyActiveGame(true)
+          clearBossMetadata()
           statusBanner.value = `房间 ${nextRoom.roomCode} 等待开始`
         } else if (nextRoom.phase === 'playing') {
+          reconcileBossControlFromRoom(nextRoom, inRecoveredReplay)
           const nextRoundId = nextRoom.roundId ?? 0
           const activeMeta = mountedOnlineMeta ?? mountingOnlineMeta
           const sameRound = Boolean(
@@ -2062,7 +2756,15 @@ function registerLanEvents(): void {
           }
         }
       }
-      syncProfileStatus()
+      if (reachedRecoveredSentinel && inRecoveredReplay) {
+        recoveredSentinelArrived = true
+        if (recoveredReplayMounted) {
+          finalizeRecoveredReplay()
+        }
+      }
+      if (!inRecoveredReplay) {
+        syncProfileStatus()
+      }
     })
   )
 
@@ -2070,41 +2772,61 @@ function registerLanEvents(): void {
     onlineClient.on('game_start', (data) => {
       if (!data?.room) return
       const nextRoundId = data.roundId ?? data.room.roundId ?? 0
+      const prevRoomId = room.value?.roomId ?? null
       const prevRoomRound = room.value?.roundId ?? 0
       const prevRound = mountedOnlineMeta?.roundId ?? mountingOnlineRoundId
       const normalizedRoom = {
         ...normalizeRoomPerspective(data.room)!,
         roundId: nextRoundId
       }
-      if (room.value?.roomId !== normalizedRoom.roomId) {
+      const roomChanged = prevRoomId !== normalizedRoom.roomId
+      if (roomChanged) {
         joinEpoch++
       }
       room.value = normalizedRoom
       currentGameKey.value = normalizedRoom.gameKey
       currentMode.value = 'online'
-      stealthMode.value = false
-      if ((prevRound !== null && prevRound !== nextRoundId) || (prevRoomRound !== 0 && prevRoomRound !== nextRoundId)) {
+      // 绝不在 game_start / recovered 中清除 personalStealth，避免暴露玩家主动伪装。
+      const roundChanged = (prevRound !== null && prevRound !== nextRoundId) || (prevRoomRound !== 0 && prevRoomRound !== nextRoundId)
+      if (roomChanged || roundChanged) {
         resetOnlineRoundTracking()
+        clearBossMetadata()
         chatGuard.resetRoundQuota()
         refreshCooldownState()
+      } else if (!data.recovered) {
+        clearBossMetadata()
       }
+      bossTracker.bindRound(nextRoundId)
       if (data.recovered) {
+        inRecoveredReplay = true
+        recoveredReplayMounted = false
+        recoveredSentinelArrived = false
         recoveredReplayRoomId = normalizedRoom.roomId
         recoveredReplayRoundId = nextRoundId
         // 访客端 lan_arcade.rs 处理 game_start 时会先本地补发一次 room_state，随后在动作补发完毕再转发宿主尾部哨兵 room_state。
         recoveredRoomStatesLeft = normalizedRoom.myRole === 'guest' ? 2 : 1
         suppressReplayChatUntilMs = Date.now() + RECOVERED_SUPPRESS_FALLBACK_MS
+        recoveredPendingToastText = `已恢复对局：${normalizedRoom.gameTitle}`
+        if (recoveredFinishTimer !== null) window.clearTimeout(recoveredFinishTimer)
+        recoveredFinishTimer = window.setTimeout(() => {
+          recoveredFinishTimer = null
+          finalizeRecoveredReplay()
+        }, RECOVERED_SUPPRESS_FALLBACK_MS)
+        reconcileBossControlFromRoom(normalizedRoom, true)
       } else {
-        clearRecoveredReplaySuppression()
+        abortRecoveredReplay()
         hostClockOffsetMs =
           typeof data.ts === 'number' && Number.isFinite(data.ts)
             ? (normalizedRoom.myRole === 'host' ? 0 : data.ts - Date.now())
             : null
+        reconcileBossControlFromRoom(normalizedRoom, false)
       }
       lastOnlineInitData = data.initData
       syncBodyFlags()
-      syncProfileStatus()
-      showToast(data.recovered ? `已恢复对局：${normalizedRoom.gameTitle}` : `对局开始：${normalizedRoom.gameTitle}`, 'ok')
+      if (!data.recovered) {
+        syncProfileStatus()
+        showToast(`对局开始：${normalizedRoom.gameTitle}`, 'ok')
+      }
       addLog(
         `lan.game.start -> recv ${normalizedRoom.roomCode} (${normalizedRoom.gameKey}, round=${nextRoundId}, role=${normalizedRoom.myRole}, seat=${normalizedRoom.mySeat}${data.recovered ? ', recovered' : ''})`,
         'ok'
@@ -2120,9 +2842,13 @@ function registerLanEvents(): void {
   unsubscribers.push(
     onlineClient.on('game_action', (data) => {
       if (!data) return
-      // 聊天/挑衅消息独立拦截：绝不进入游戏引擎、pendingReplayActions、roundAppliedActions 或推进 appliedActionSeq。
+      // 聊天/挑衅与房主全员伪装控制消息独立拦截：绝不进入游戏引擎、pendingReplayActions、roundAppliedActions 或推进 appliedActionSeq。
       if (data.actionType === CHAT_ACTION_TYPE) {
         handleIncomingChatAction(data)
+        return
+      }
+      if (data.actionType === BOSS_STEALTH_ACTION_TYPE) {
+        handleIncomingBossStealth(data)
         return
       }
       if (!isSuppressingRecoveredReplay(Date.now()) && (data.seq ?? 0) > 0) {
@@ -2148,8 +2874,8 @@ function registerLanEvents(): void {
         return
       }
       try {
-        activeInstance?.onRemoteAction?.(data.payload, data.actionType)
-        if (actionRoundId === 0 || activeRoundId === 0 || actionRoundId === activeRoundId) {
+        const res = activeInstance?.onRemoteAction?.(data.payload, data.actionType) as unknown
+        if (res !== false && (actionRoundId === 0 || activeRoundId === 0 || actionRoundId === activeRoundId)) {
           if (actionSeq > appliedActionSeq) appliedActionSeq = actionSeq
           recordAppliedAction(actionRoundId, actionSeq, data.payload, data.actionType)
         }
@@ -2162,15 +2888,16 @@ function registerLanEvents(): void {
   unsubscribers.push(
     onlineClient.on('game_end', (data) => {
       const nextRoom = data?.room ? normalizeRoomPerspective(data.room) : null
-      clearRecoveredReplaySuppression()
+      abortRecoveredReplay()
+      destroyActiveGame(true)
+      clearBossMetadata()
+      lastOnlineInitData = null
+      resetOnlineRoundTracking()
       if (nextRoom) {
         room.value = nextRoom
       } else if (room.value) {
         room.value = { ...room.value, phase: 'lobby' }
       }
-      lastOnlineInitData = null
-      resetOnlineRoundTracking()
-      destroyActiveGame()
       statusBanner.value = room.value ? `房间 ${room.value.roomCode} · 本局已结束` : '本局已结束'
       syncProfileStatus()
       const toastText = data?.reason === 'host_ended'
@@ -2188,6 +2915,10 @@ function registerLanEvents(): void {
   unsubscribers.push(
     onlineClient.on('peer_left', (data) => {
       if (!data) return
+      if (room.value && data.peerId === room.value.hostPeerId && !data.grace && hostBossPaused.value) {
+        clearBossMetadata()
+        syncActiveGamePaused()
+      }
       const member = room.value?.members.find((m) => m.peerId === data.peerId || m.seat === data.seat)
       const who = member?.nickname || `席位 ${data.seat + 1}`
       const msg = data.grace ? `${who} 短暂掉线，等待重连…` : `${who} 已离开房间`
@@ -2201,11 +2932,12 @@ function registerLanEvents(): void {
       const reason = data?.reason ? `（${data.reason}）` : ''
       const wasLounge = currentGameKey.value === LOUNGE_GAME_KEY
       joinEpoch++
-      clearRecoveredReplaySuppression()
-      room.value = null
+      abortRecoveredReplay()
+      destroyActiveGame(true)
+      clearBossMetadata()
       lastOnlineInitData = null
       resetOnlineRoundTracking()
-      destroyActiveGame()
+      room.value = null
       if (wasLounge) currentGameKey.value = 'gomoku'
       const fallbackMode: GameMode = isSoloOnly.value ? 'solo' : 'ai'
       currentMode.value = fallbackMode
@@ -2243,6 +2975,7 @@ async function bootLan(): Promise<void> {
     if (st.selfPeer?.peerId) selfPeerId.value = st.selfPeer.peerId
     peers.value = Array.isArray(st.peers) ? st.peers : []
     room.value = normalizeRoomPerspective(st.room ?? null)
+    reconcileBossControlFromRoom(room.value)
     firewallHint.value = Boolean(st.firewallHint)
     backgroundEnabled.value = st.backgroundEnabled !== false
     if (typeof st.muted === 'boolean') {
@@ -2297,9 +3030,25 @@ function onTabsWheel(e: WheelEvent): void {
 }
 
 function onKeydown(e: KeyboardEvent): void {
+  if (e.isComposing || e.keyCode === 229) return
+  if (e.code === 'F9' || (e.code === 'KeyB' && e.altKey && e.shiftKey)) {
+    if (canBossStealth.value) {
+      e.preventDefault()
+      e.stopPropagation()
+      if (e.repeat) return
+      void toggleBossStealth()
+      return
+    }
+  }
   if (e.code === 'Escape') {
     e.preventDefault()
+    e.stopPropagation()
+    if (e.repeat) return
     toggleStealth()
+    return
+  }
+  if (effectivePaused.value) {
+    e.preventDefault()
     return
   }
   if (e.code === 'Tab') {
@@ -2328,7 +3077,7 @@ onMounted(() => {
   window.addEventListener('pageshow', onPageShow)
   document.addEventListener('visibilitychange', onVisibilityChange)
   resetIdleAwayTimer()
-  addLog('arcade.boot -> 工作台已就绪（共 19 款游戏）', 'ok')
+  addLog(`arcade.boot -> 工作台已就绪（共 ${GAMES_MANIFEST.length} 款游戏）`, 'ok')
   void bootLan()
 })
 
@@ -2353,6 +3102,14 @@ onBeforeUnmount(() => {
     window.clearTimeout(leaveConfirmTimer)
     leaveConfirmTimer = null
   }
+  if (bossRetryTimer !== null) {
+    window.clearTimeout(bossRetryTimer)
+    bossRetryTimer = null
+  }
+  if (recoveredFinishTimer !== null) {
+    window.clearTimeout(recoveredFinishTimer)
+    recoveredFinishTimer = null
+  }
   for (const unsub of unsubscribers) {
     try { unsub() } catch { /* ignore */ }
   }
@@ -2365,20 +3122,12 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="plugin-arcade-shell">
-    <PluginWindowChrome
-      plugin-id="cn.opsdeck.ide-arcade"
-      window-id="main"
-      :title="windowTitleText"
-      :subtitle="windowSubtitleText"
-      icon="grid"
-    />
-
     <div class="arcade-root">
       <div class="vscode-app">
-        <!-- 顶部 IDE / 设计稿伪装栏 -->
-        <header class="titlebar">
+        <!-- 单层原生 IDE / 设计稿顶栏（融合窗口拖拽与控制三键） -->
+        <header class="titlebar" @pointerdown="onTitlebarPointerDown" @dblclick="onTitlebarDblClick">
           <div class="titlebar-left only-vscode">
-            <span class="vscode-icon">❖</span>
+            <IdeIcons name="vscode-logo" :size="16" />
             <nav class="menu-bar">
               <span>File</span><span>Edit</span><span>Selection</span><span>View</span>
               <span>Go</span><span>Run</span><span>Terminal</span><span>Help</span>
@@ -2386,64 +3135,116 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="titlebar-left only-idea">
-            <span class="ij-badge">IJ</span>
-            <span class="ij-widget">backend-core ▾</span>
-            <span class="ij-widget">⎇ main ▾</span>
+            <IdeIcons name="idea-logo" :size="20" />
+            <span class="ij-hamburger" title="主菜单"><IdeIcons name="menu-hamburger" :size="15" /></span>
+            <nav class="ij-menu-bar">
+              <span class="ij-menu-item">文件(F)</span>
+              <span class="ij-menu-item">编辑(E)</span>
+              <span class="ij-menu-item">视图(V)</span>
+              <span class="ij-menu-item">导航(N)</span>
+              <span class="ij-menu-item">代码(C)</span>
+              <span class="ij-menu-item">重构(R)</span>
+              <span class="ij-menu-item">构建(B)</span>
+              <span class="ij-menu-item">运行(U)</span>
+              <span class="ij-menu-item">工具(T)</span>
+              <span class="ij-menu-item">Git(G)</span>
+              <span class="ij-menu-item">窗口(W)</span>
+              <span class="ij-menu-item">帮助(H)</span>
+            </nav>
+            <span class="ij-project-pill">
+              <span class="ij-project-badge" :class="{ 'is-idea-grad': stealthMode }">{{ stealthMode ? 'GT' : 'BC' }}</span>
+              <span>{{ stealthMode ? 'git_train' : 'backend-core' }}</span>
+            </span>
+            <span class="ij-branch-pill">
+              <IdeIcons name="branch" :size="13" />
+              <span class="ij-branch-text">{{ stealthMode ? 'dev_test' : 'main' }}</span>
+            </span>
           </div>
 
           <div class="titlebar-left only-design">
-            <span class="figma-logo" title="Figma">◈</span>
+            <IdeIcons name="figma-logo" :size="18" />
             <div class="figma-tools">
-              <span class="fig-tool active" title="Move (V)">↖</span>
-              <span class="fig-tool" title="Frame (F)">#</span>
-              <span class="fig-tool" title="Rectangle (R)">□</span>
-              <span class="fig-tool" title="Pen (P)">✒</span>
-              <span class="fig-tool" title="Text (T)">T</span>
-              <span class="fig-tool" title="Hand (H)">✋</span>
-              <span class="fig-tool" title="Comment (C)">💬</span>
+              <span class="fig-tool active" title="Move (V)"><IdeIcons name="tool-move" :size="14" /></span>
+              <span class="fig-tool" title="Frame (F)"><IdeIcons name="tool-frame" :size="14" /></span>
+              <span class="fig-tool" title="Rectangle (R)"><IdeIcons name="tool-rect" :size="14" /></span>
+              <span class="fig-tool" title="Pen (P)"><IdeIcons name="tool-pen" :size="14" /></span>
+              <span class="fig-tool" title="Text (T)"><IdeIcons name="tool-text" :size="14" /></span>
+              <span class="fig-tool" title="Hand (H)"><IdeIcons name="tool-hand" :size="14" /></span>
+              <span class="fig-tool" title="Comment (C)"><IdeIcons name="tool-comment" :size="14" /></span>
             </div>
           </div>
 
           <div class="titlebar-left only-jsdesign">
-            <span class="jsd-logo" title="即时设计">即</span>
+            <span class="jsd-logo" title="即时设计"><IdeIcons name="jsd-logo" :size="18" /></span>
             <div class="jsd-tools">
-              <span class="jsd-tool active" title="选择 (V)">↖</span>
-              <span class="jsd-tool" title="画板 (A)">❏</span>
-              <span class="jsd-tool" title="矩形 (R)">□</span>
-              <span class="jsd-tool" title="钢笔 (P)">✒</span>
-              <span class="jsd-tool" title="文本 (T)">T</span>
-              <span class="jsd-tool" title="资源库">❖</span>
+              <span class="jsd-tool active" title="选择 (V)"><IdeIcons name="tool-move" :size="14" /></span>
+              <span class="jsd-tool" title="画板 (A)"><IdeIcons name="tool-artboard" :size="14" /></span>
+              <span class="jsd-tool" title="矩形 (R)"><IdeIcons name="tool-rect" :size="14" /></span>
+              <span class="jsd-tool" title="钢笔 (P)"><IdeIcons name="tool-pen" :size="14" /></span>
+              <span class="jsd-tool" title="文本 (T)"><IdeIcons name="tool-text" :size="14" /></span>
+              <span class="jsd-tool" title="资源库"><IdeIcons name="tool-library" :size="14" /></span>
             </div>
           </div>
 
-          <div class="titlebar-center">
-            <div class="command-search" title="按 Esc 一键切换纯工作内容伪装" @click="toggleStealth()">
-              <span class="only-vscode">⌕</span>
+          <div class="titlebar-center titlebar-drag">
+            <div
+              v-if="currentTheme !== 'idea'"
+              class="command-search"
+              :title="stealthMode ? '' : '按 Esc 一键切换纯工作内容伪装'"
+              @click="stealthMode ? undefined : toggleStealth()"
+              @dblclick.stop="onStealthResumeDblClick"
+            >
+              <IdeIcons v-if="currentTheme === 'vscode'" name="search" :size="12" />
               <span>{{ titlebarFileText }}</span>
             </div>
           </div>
 
           <div class="titlebar-right">
             <div class="ij-run-group only-idea">
-              <span class="ij-config-pill">SpringBootApp ▾</span>
-              <span class="ij-run-btn" title="Run">▶</span>
-              <span class="ij-debug-btn" title="Debug">🐞</span>
-              <span class="ij-tool-icon" title="Build Project">🔨</span>
+              <span class="ij-config-pill">
+                <IdeIcons name="java-service" :size="13" />
+                <span>{{ stealthMode ? 'RuoYiAdminApplication' : 'SpringBootApp' }}</span>
+                <IdeIcons name="chevron-down" :size="11" />
+              </span>
+              <span class="ij-run-btn" title="Run"><IdeIcons name="run-play" :size="15" /></span>
+              <span class="ij-debug-btn" title="Debug"><IdeIcons name="debug-bug" :size="15" /></span>
+              <span class="ij-more-btn" title="More Actions"><IdeIcons name="more-vert" :size="14" /></span>
+              <span class="ij-toolbar-sep"></span>
+              <span class="ij-action-btn" title="Translation"><IdeIcons name="translate" :size="15" /></span>
+              <span class="ij-action-btn" title="Build Project"><IdeIcons name="build-hammer" :size="15" /></span>
+              <span class="ij-action-btn" title="Search Everywhere"><IdeIcons name="search" :size="15" /></span>
+              <span class="ij-action-btn" title="Settings"><IdeIcons name="settings" :size="15" /></span>
             </div>
             <div class="figma-right-group only-design">
-              <span class="figma-avatar">D</span>
+              <div class="figma-avatar-stack">
+                <span class="figma-avatar">D</span>
+              </div>
               <span class="figma-share-btn">Share</span>
-              <span class="figma-zoom">100% ▾</span>
+              <span class="figma-zoom">100% <IdeIcons name="chevron-down" :size="11" /></span>
             </div>
             <div class="jsd-right-group only-jsdesign">
-              <span class="jsd-avatar">设</span>
+              <div class="jsd-avatar-stack">
+                <span class="jsd-avatar">设</span>
+              </div>
               <span class="jsd-share-btn">分享协作</span>
-              <span class="jsd-play-btn" title="演示原型">▶</span>
-              <span class="jsd-zoom">100% ▾</span>
+              <span class="jsd-play-btn" title="演示原型"><IdeIcons name="play-proto" :size="11" /></span>
+              <span class="jsd-zoom">100% <IdeIcons name="chevron-down" :size="11" /></span>
             </div>
+            <button
+              v-if="canBossStealth && !stealthMode"
+              type="button"
+              id="btn-boss-stealth"
+              class="boss-stealth-btn stealth-hide"
+              :class="{ 'is-active': hostBossPaused }"
+              title="一键让全员进入伪装并暂停对局（F9 或 Alt+Shift+B；伪装态再按一次或双击顶栏/状态栏恢复）"
+              @click="toggleBossStealth()"
+            >
+              <IdeIcons :name="hostBossPaused ? 'play-sm' : 'shield'" :size="13" />
+              <span>{{ hostBossPaused ? '全员恢复' : '全员伪装' }}</span>
+            </button>
             <select
               id="theme-select"
-              class="theme-select"
+              class="theme-select stealth-hide"
               :value="currentTheme"
               title="切换工作台伪装风格"
               @change="onThemeSelect"
@@ -2453,58 +3254,114 @@ onBeforeUnmount(() => {
               <option value="design">Theme: Figma</option>
               <option value="jsdesign">Theme: 即时设计</option>
             </select>
-            <button type="button" id="btn-stealth-toggle" class="win-pill" @click="toggleStealth()">
+            <button type="button" id="btn-stealth-toggle" class="win-pill stealth-hide" @click="toggleStealth()">
               Esc: 伪装
             </button>
+            <div class="win-controls-group">
+              <button type="button" class="win-ctrl-btn" aria-label="最小化" @click="winOp('minimize')">
+                <IdeIcons name="win-min" :size="11" />
+              </button>
+              <button type="button" class="win-ctrl-btn" aria-label="最大化或还原" @click="winOp('maximize')">
+                <IdeIcons name="win-max" :size="11" />
+              </button>
+              <button type="button" class="win-ctrl-btn win-ctrl-close" aria-label="关闭窗口" @click="winOp('close')">
+                <IdeIcons name="win-close" :size="11" />
+              </button>
+            </div>
           </div>
         </header>
 
         <!-- 工作区主体 -->
         <div class="workbench">
           <aside class="activity-bar">
-            <button
-              type="button"
-              class="act-item"
-              :class="{ active: activeSide === 'explorer' }"
-              title="游戏列表"
-              @click="activeSide = 'explorer'"
-            >
-              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 4h6l2 2h8v14H4z"/></svg>
-            </button>
-            <button
-              type="button"
-              class="act-item act-lan-btn"
-              :class="{ active: activeSide === 'online' }"
-              title="局域网联机"
-              @click="activeSide = 'online'"
-            >
-              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
-              <span v-if="!stealthMode && onlinePeerCount > 0" class="act-badge">{{ onlinePeerCount > 9 ? '9+' : onlinePeerCount }}</span>
-            </button>
-            <button
-              type="button"
-              class="act-item"
-              :class="{ active: activeSide === 'stats' }"
-              title="本地战绩与最高分"
-              @click="activeSide = 'stats'"
-            >
-              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0V4zM7 6H4v2a3 3 0 0 0 3 3M17 6h3v2a3 3 0 0 1-3 3"/></svg>
-            </button>
-            <button
-              type="button"
-              class="act-item"
-              :class="{ active: activeSide === 'info' }"
-              title="说明与快捷键"
-              @click="activeSide = 'info'"
-            >
-              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>
-            </button>
+            <template v-if="stealthMode && currentTheme === 'idea'">
+              <button type="button" class="act-item active" title="项目"><IdeIcons name="idea-project" :size="18" /></button>
+              <button type="button" class="act-item" title="提交"><IdeIcons name="commit" :size="18" /></button>
+              <button type="button" class="act-item" title="结构"><IdeIcons name="structure" :size="18" /></button>
+              <button type="button" class="act-item" title="更多"><IdeIcons name="idea-more" :size="18" /></button>
+              <div class="act-bottom">
+                <button type="button" class="act-item" title="调试"><IdeIcons name="idea-debug-tab" :size="17" /></button>
+                <button type="button" class="act-item" title="服务"><IdeIcons name="services" :size="17" /></button>
+                <button type="button" class="act-item" title="终端"><IdeIcons name="terminal" :size="17" /></button>
+                <button type="button" class="act-item" title="问题"><IdeIcons name="problems" :size="17" /></button>
+              </div>
+            </template>
+            <template v-else-if="stealthMode && currentTheme === 'vscode'">
+              <button type="button" class="act-item active" title="Explorer"><IdeIcons name="vsc-files" :size="20" /></button>
+              <button type="button" class="act-item" title="Search"><IdeIcons name="vsc-search" :size="20" /></button>
+              <button type="button" class="act-item" title="Source Control"><IdeIcons name="vsc-scm" :size="20" /></button>
+              <button type="button" class="act-item" title="Run and Debug"><IdeIcons name="vsc-debug" :size="20" /></button>
+              <button type="button" class="act-item" title="Extensions"><IdeIcons name="vsc-ext" :size="20" /></button>
+              <div class="act-bottom">
+                <button type="button" class="act-item" title="Accounts"><IdeIcons name="vsc-account" :size="20" /></button>
+                <button type="button" class="act-item" title="Manage"><IdeIcons name="settings" :size="20" /></button>
+              </div>
+            </template>
+            <template v-else>
+              <button
+                type="button"
+                class="act-item"
+                :class="{ active: activeSide === 'explorer' }"
+                title="游戏列表"
+                @click="activeSide = 'explorer'"
+              >
+                <IdeIcons :name="currentTheme === 'idea' ? 'idea-project' : 'vsc-files'" :size="19" />
+              </button>
+              <button
+                type="button"
+                class="act-item act-lan-btn"
+                :class="{ active: activeSide === 'online' }"
+                title="局域网联机"
+                @click="activeSide = 'online'"
+              >
+                <IdeIcons name="globe" :size="19" />
+                <span v-if="!stealthMode && onlinePeerCount > 0" class="act-badge">{{ onlinePeerCount > 9 ? '9+' : onlinePeerCount }}</span>
+              </button>
+              <button
+                type="button"
+                class="act-item"
+                :class="{ active: activeSide === 'stats' }"
+                title="本地战绩与最高分"
+                @click="activeSide = 'stats'"
+              >
+                <IdeIcons name="trophy" :size="19" />
+              </button>
+              <button
+                type="button"
+                class="act-item"
+                :class="{ active: activeSide === 'info' }"
+                title="说明与快捷键"
+                @click="activeSide = 'info'"
+              >
+                <IdeIcons name="info" :size="19" />
+              </button>
+              <div v-if="currentTheme === 'vscode'" class="act-bottom">
+                <button type="button" class="act-item" title="Accounts"><IdeIcons name="vsc-account" :size="19" /></button>
+                <button type="button" class="act-item" title="Settings"><IdeIcons name="settings" :size="19" /></button>
+              </div>
+            </template>
           </aside>
 
           <aside class="sidebar">
-            <div class="sidebar-header">{{ sidebarTitle }}</div>
+            <div class="sidebar-header">
+              <span class="sidebar-title">{{ sidebarTitle }}</span>
+              <div v-if="stealthMode && (currentTheme === 'idea' || currentTheme === 'vscode')" class="sidebar-actions">
+                <button type="button" class="sidebar-act-btn" title="新建" @click="expandAllStealthTree">
+                  <IdeIcons name="plus" :size="13" />
+                </button>
+                <button type="button" class="sidebar-act-btn" title="展开全部" @click="expandAllStealthTree">
+                  <IdeIcons name="expand-all" :size="13" />
+                </button>
+                <button type="button" class="sidebar-act-btn" title="全部折叠" @click="collapseAllStealthTree">
+                  <IdeIcons name="collapse-all" :size="13" />
+                </button>
+                <button type="button" class="sidebar-act-btn" title="更多">
+                  <IdeIcons name="more-vert" :size="13" />
+                </button>
+              </div>
+            </div>
 
-            <!-- 视图 1：19 款游戏 + 对战模式 -->
+            <!-- 视图 1：游戏列表与对战模式 -->
             <div class="side-view" :class="{ active: activeSide === 'explorer' }">
               <div class="tree-section game-only-section">
                 <div class="tree-section-title">{{ brand.treeLabel }}</div>
@@ -2518,24 +3375,52 @@ onBeforeUnmount(() => {
                   >
                     <span class="file-icon">{{ brand.icon }}</span>
                     <span class="file-name">{{ brand.files[g.key] }}</span>
-                    <span class="file-cn">{{ g.standaloneWindow ? '3D ' : '' }}{{ g.short }}</span>
+                    <span class="file-cn">{{ g.short }}</span>
                   </li>
                 </ul>
               </div>
 
-              <!-- 伪装模式专用文件树 -->
+              <!-- 伪装模式专用多级可折叠文件树 / 设计图层树 -->
               <div class="tree-section stealth-only-section hidden" id="stealth-tree-section">
-                <div class="tree-section-title">{{ brand.stealthTreeLabel }}</div>
-                <ul class="file-tree">
-                  <li
-                    v-for="(file, idx) in brand.stealthFiles"
-                    :key="file"
-                    :class="{ active: idx === 0 }"
+                <div v-if="isDesignTheme" class="design-pages-sec">
+                  <div class="design-sec-head">
+                    <span>{{ currentTheme === 'jsdesign' ? '页面' : 'Pages' }}</span>
+                    <IdeIcons name="plus" :size="12" />
+                  </div>
+                  <div
+                    v-for="page in designPages"
+                    :key="page"
+                    class="design-page-item"
+                    :class="{ active: activeDesignPage === page }"
+                    @click="selectDesignPage(page)"
                   >
-                    <span class="file-icon">{{ brand.icon }}</span>
-                    <span class="file-name">{{ file }}</span>
-                  </li>
-                </ul>
+                    {{ page }}
+                  </div>
+                </div>
+                <div v-if="isDesignTheme" class="design-sec-head" style="padding: 8px 10px 4px;">
+                  <span>{{ currentTheme === 'jsdesign' ? '图层' : 'Layers' }}</span>
+                </div>
+                <div class="stealth-tree-list">
+                  <div
+                    v-for="row in flattenedStealthTree"
+                    :key="row.node.id"
+                    class="stealth-tree-row"
+                    :class="{ 'is-active': isStealthNodeActive(row.node) }"
+                    :style="{ '--depth': row.depth }"
+                    @click="selectStealthNode(row.node)"
+                  >
+                    <span
+                      class="st-chev"
+                      :class="{ 'is-open': row.isExpanded, 'is-empty': !row.hasChildren }"
+                    >
+                      <IdeIcons v-if="row.hasChildren" name="chevron-right" :size="12" />
+                    </span>
+                    <span class="st-icon" :class="treeNodeIconClass(row.node.kind)">
+                      <IdeIcons :name="treeNodeIcon(row.node.kind)" :size="14" />
+                    </span>
+                    <span class="st-label">{{ row.node.label }}</span>
+                  </div>
+                </div>
               </div>
 
               <div class="tree-section game-only-section" id="mode-sidebar-section">
@@ -2959,10 +3844,10 @@ onBeforeUnmount(() => {
             <div class="side-view" :class="{ active: activeSide === 'info' }">
               <div class="guide-doc">
                 <h4>// 云舵摸鱼游戏中心 (v1.3.0)</h4>
-                <p>内置 <strong>19 款</strong>经典休闲与棋牌游戏，支持单机 AI、本地双人同屏、<strong>原生局域网联机</strong>以及全游戏通用聊天与快捷挑衅（含 6 人「开发研讨室」闲聊大厅与双端限流防刷）。</p>
+                <p>内置 <strong>{{ GAMES_MANIFEST.length }} 款</strong>经典休闲与棋牌游戏，支持单机 AI、本地双人同屏、<strong>原生局域网联机</strong>以及全游戏通用聊天与快捷挑衅（含 6 人「开发研讨室」闲聊大厅与双端限流防刷）。</p>
                 <h4>// 局域网自动发现与邀请</h4>
                 <p>自动发现同网段在线同事，支持手动输入 <code>IP</code> 或 <code>IP:端口</code> 探测（适应企业 Wi-Fi 隔离）。房主可建房、查看实时邀请回执、开启 AI 补位（斗地主/麻将/泡泡堂等）。</p>
-                <p>纯单机游戏（消消乐、蜘蛛纸牌、天天酷跑、植物大战僵尸、CS 枪击 3A）不支持联机。</p>
+                <p>纯单机游戏（消消乐、蜘蛛纸牌、天天酷跑、植物大战僵尸）不支持联机。</p>
                 <h4>// 零 GPU 后台常驻侦测</h4>
                 <p>开启「后台常驻侦测」后，关闭主窗会彻底销毁 WebView 释放内存与 GPU，仅在 Rust 原生层保留极轻量侦测。收到邀请时弹出右下角 <code>360×184</code> 液态玻璃卡片，支持 30s 倒计时、接受/拒绝/勿扰以及收到与接受双端合成提示音（可在联机面板静音）。</p>
                 <h4>// Esc 防社死伪装与存储</h4>
@@ -2985,9 +3870,29 @@ onBeforeUnmount(() => {
                 <span class="file-icon">{{ brand.icon }}</span>
                 <span class="tab-name">{{ brand.files[g.key] }}</span>
               </div>
-              <div class="editor-tab stealth-tab active hidden" id="stealth-active-tab">
-                <span class="file-icon">{{ brand.icon }}</span>
-                <span>{{ brand.stealthTab }}</span>
+              <template v-if="stealthMode && !isDesignTheme">
+                <div
+                  v-for="tab in activeStealthTabs"
+                  :key="tab.id"
+                  class="editor-tab stealth-tab"
+                  :class="{ active: activeStealthFileId === tab.id }"
+                  @click="selectStealthTab(tab.id)"
+                >
+                  <span class="tab-file-ico"><IdeIcons :name="tab.icon" :size="14" /></span>
+                  <span class="tab-name">{{ tab.label }}</span>
+                  <button
+                    type="button"
+                    class="tab-close"
+                    aria-label="关闭标签"
+                    @click.stop="closeStealthTab(tab.id)"
+                  >
+                    <IdeIcons name="close" :size="11" />
+                  </button>
+                </div>
+              </template>
+              <div v-else-if="stealthMode && isDesignTheme" class="editor-tab stealth-tab active" id="stealth-active-tab">
+                <span class="tab-file-ico"><IdeIcons :name="currentTheme === 'jsdesign' ? 'layer-frame' : 'tool-frame'" :size="13" /></span>
+                <span>{{ activeDesignPage }}</span>
               </div>
               <div class="tab-spacer"></div>
               <div class="tab-mode-badge" id="tab-mode-badge">{{ modeBadgeText }}</div>
@@ -3039,7 +3944,7 @@ onBeforeUnmount(() => {
                     v-if="!isLoungeRoom"
                     type="button"
                     class="ide-btn"
-                    :disabled="Boolean(currentMeta.standaloneWindow) || isRoomPlaying"
+                    :disabled="isRoomPlaying"
                     :title="isRoomPlaying ? '联机对局不支持悔棋' : '悔棋'"
                     @click="handleUndo"
                   >
@@ -3212,6 +4117,17 @@ onBeforeUnmount(() => {
 
                 <div v-show="!isRoomLobbyView" ref="stageRef" class="stage-container" id="stage-container" @pointerdown="markSoloActive"></div>
 
+                <!-- 联机房主暂停期间，单个成员按 Esc 退出自己伪装时显示拦截蒙层，防止抢跑 -->
+                <div v-if="showGuestPauseOverlay" class="boss-pause-overlay">
+                  <div class="boss-pause-card">
+                    <div class="boss-pause-icon"><IdeIcons name="pause" :size="20" /></div>
+                    <div class="boss-pause-title">对局已暂停</div>
+                    <div class="boss-pause-desc">
+                      {{ isHost ? '你已开启全员伪装暂停，点击顶部「全员恢复」或按 F9 / Alt+Shift+B 继续对局。' : '房主已临时暂停本局，等待房主恢复后自动继续。' }}
+                    </div>
+                  </div>
+                </div>
+
                 <ChatOverlay
                   v-if="!isLoungeRoom"
                   ref="chatOverlayRef"
@@ -3243,96 +4159,24 @@ onBeforeUnmount(() => {
 
             <!-- Esc 伪装工作视图 -->
             <main v-show="stealthMode" class="stealth-code-view" id="stealth-code-view">
-              <div class="breadcrumbs-bar">
-                <span>{{ brand.stealthCrumb }}</span>
+              <div v-show="!isDesignTheme" class="breadcrumbs-bar idea-hide-top-crumb">
+                <span>{{ stealthCrumbText }}</span>
               </div>
-              <pre v-show="!isDesignTheme" class="pure-code-block">{{ stealthCode }}</pre>
-              <div v-show="isDesignTheme" class="figma-stealth-canvas">
-                <div class="fig-canvas-row">
-                  <div class="fig-artboard fig-mobile-frame">
-                    <div class="fig-artboard-label">
-                      {{ currentTheme === 'jsdesign' ? '❏ 移动端 / 首页工作台 — 375 × 812' : '# iOS / Home Dashboard — 375 × 812' }}
-                    </div>
-                    <div class="mock-phone">
-                      <div class="mock-statusbar"><span>9:41</span><span>5G · 100%</span></div>
-                      <div class="mock-app-header">
-                        <div>
-                          <div class="mock-sub">Good Afternoon</div>
-                          <div class="mock-h2">Workspace Overview</div>
-                        </div>
-                        <span class="mock-avatar">UI</span>
-                      </div>
-                      <div class="mock-hero-card">
-                        <div class="mock-hero-label">Monthly Active Revenue</div>
-                        <div class="mock-hero-num">¥ 128,450.00</div>
-                        <div class="mock-hero-badge">▲ +18.4% vs last month</div>
-                      </div>
-                      <div class="mock-quick-grid">
-                        <div class="mock-q-item"><span class="mock-q-dot" style="background:#e5f3ff;color:#0d99ff;">⚡</span><small>Analytics</small></div>
-                        <div class="mock-q-item"><span class="mock-q-dot" style="background:#e8ffea;color:#00b42a;">◈</span><small>Assets</small></div>
-                        <div class="mock-q-item"><span class="mock-q-dot" style="background:#fff7e8;color:#ff7d00;">★</span><small>Campaign</small></div>
-                        <div class="mock-q-item"><span class="mock-q-dot" style="background:#f5e8ff;color:#722ed1;">❖</span><small>Members</small></div>
-                      </div>
-                      <div class="mock-list-title">Recent Deliverables</div>
-                      <div class="mock-list-item"><span>Checkout Flow v3.2</span><span class="mock-pill green">Approved</span></div>
-                      <div class="mock-list-item"><span>Onboarding Cards</span><span class="mock-pill blue">In Review</span></div>
-                      <div class="mock-list-item"><span>Dark Mode Tokens</span><span class="mock-pill gray">Draft</span></div>
-                    </div>
-                  </div>
-                  <div class="fig-artboard fig-web-frame">
-                    <div class="fig-artboard-label"># Web / Analytics SaaS — 1280 × 800</div>
-                    <div class="mock-web">
-                      <div class="mock-kpi-row">
-                        <div class="mock-kpi"><span>Daily Active Users</span><strong>48,290</strong><em class="up">+14.2%</em></div>
-                        <div class="mock-kpi"><span>Conversion Rate</span><strong>6.84%</strong><em class="up">+1.1%</em></div>
-                        <div class="mock-kpi"><span>Avg. Session</span><strong>4m 32s</strong><em class="flat">0.0%</em></div>
-                      </div>
-                      <div class="mock-chart-box">
-                        <div class="mock-chart-head">
-                          <strong>Traffic &amp; Funnel Trend (Q4)</strong>
-                          <span>Last 30 Days ▾</span>
-                        </div>
-                        <svg viewBox="0 0 420 120" width="100%" height="120" class="mock-svg-chart">
-                          <defs>
-                            <linearGradient id="figAreaGrad" x1="0" y1="0" x2="0" y2="1">
-                              <stop offset="0%" stop-color="#0d99ff" stop-opacity="0.28"/>
-                              <stop offset="100%" stop-color="#0d99ff" stop-opacity="0"/>
-                            </linearGradient>
-                          </defs>
-                          <line x1="0" y1="30" x2="420" y2="30" stroke="#eee" stroke-dasharray="3"/>
-                          <line x1="0" y1="65" x2="420" y2="65" stroke="#eee" stroke-dasharray="3"/>
-                          <line x1="0" y1="100" x2="420" y2="100" stroke="#eee"/>
-                          <path d="M0,96 L60,82 L120,88 L180,58 L240,64 L300,36 L360,42 L420,18 L420,110 L0,110 Z" fill="url(#figAreaGrad)"/>
-                          <polyline fill="none" stroke="#0d99ff" stroke-width="2.5" points="0,96 60,82 120,88 180,58 240,64 300,36 360,42 420,18"/>
-                          <circle cx="180" cy="58" r="3.5" fill="#0d99ff"/>
-                          <circle cx="300" cy="36" r="3.5" fill="#0d99ff"/>
-                          <circle cx="420" cy="18" r="4" fill="#0d99ff" stroke="#fff" stroke-width="1.5"/>
-                        </svg>
-                      </div>
-                      <div class="fig-spec-card">
-                        <h4>Design System · Color Tokens &amp; Components</h4>
-                        <div class="fig-swatches">
-                          <div class="fig-swatch"><span style="background:#0d99ff;"></span><small>Primary #0D99FF</small></div>
-                          <div class="fig-swatch"><span style="background:#14ae5c;"></span><small>Success #14AE5C</small></div>
-                          <div class="fig-swatch"><span style="background:#ffcd29;"></span><small>Warn #FFCD29</small></div>
-                          <div class="fig-swatch"><span style="background:#f24822;"></span><small>Danger #F24822</small></div>
-                          <div class="fig-swatch"><span style="background:#1e1e1e;"></span><small>Ink #1E1E1E</small></div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
+              <StealthCodeView
+                :theme="currentTheme"
+                :file-id="activeStealthFileId"
+                @select-layer="onSelectDesignLayer"
+              />
             </main>
 
-            <!-- 底部终端 -->
+            <!-- 底部终端 / Run 面板（Figma 与即时设计下由 skins.css 自动隐藏） -->
             <section class="terminal-panel">
               <div class="terminal-tabs">
                 <span class="term-tab active">{{ brand.term1 }}</span>
                 <span class="term-tab">{{ brand.term2 }}</span>
                 <span class="term-tab only-idea">SERVICES</span>
                 <span class="term-right" id="term-conn-info">
-                  {{ lanSupported ? (lanWsConnected ? `lan · ${onlinePeerCount} peers online` : 'lan · connecting…') : 'local · 19 games ready' }}
+                  {{ lanSupported ? (lanWsConnected ? `lan · ${onlinePeerCount} peers online` : 'lan · connecting…') : `local · ${GAMES_MANIFEST.length} games ready` }}
                 </span>
               </div>
               <div ref="terminalLogRef" class="terminal-body" id="terminal-log">
@@ -3341,50 +4185,134 @@ onBeforeUnmount(() => {
                 </div>
               </div>
               <div class="terminal-body hidden" id="stealth-terminal-log">
-                <div v-for="line in brand.stealthLogs" :key="line" class="log-ok">{{ line }}</div>
+                <div v-if="currentTheme === 'idea'" class="idea-term-layout">
+                  <div class="idea-run-toolbar">
+                    <span class="idea-run-tool is-rerun" title="Rerun"><IdeIcons name="run-play" :size="12" /></span>
+                    <span class="idea-run-tool is-stop" title="Stop"><IdeIcons name="pause" :size="12" /></span>
+                    <span class="idea-run-tool" title="Options"><IdeIcons name="settings" :size="12" /></span>
+                  </div>
+                  <div class="slog-scroll">
+                    <div
+                      v-for="(line, idx) in activeStealthLogs"
+                      :key="idx"
+                      class="slog-line"
+                      :class="`slog-${line.level}`"
+                    >
+                      <span v-if="line.ts" class="slog-ts">{{ line.ts }}</span>
+                      <span v-if="line.prefix" class="slog-pfx">[{{ line.prefix }}]</span>
+                      <span>{{ line.text }}</span>
+                    </div>
+                  </div>
+                </div>
+                <div v-else class="slog-scroll">
+                  <div
+                    v-for="(line, idx) in activeStealthLogs"
+                    :key="idx"
+                    class="slog-line"
+                    :class="`slog-${line.level}`"
+                  >
+                    <span v-if="line.ts" class="slog-ts">{{ line.ts }}</span>
+                    <span v-if="line.prefix" class="slog-pfx">[{{ line.prefix }}]</span>
+                    <span>{{ line.text }}</span>
+                  </div>
+                </div>
               </div>
             </section>
+
+            <!-- IntelliJ IDEA 伪装态底部面包屑条（紧贴状态栏上方，对齐真实 IDEA New UI） -->
+            <div v-if="stealthMode && currentTheme === 'idea' && activeStealthCodeFile" class="idea-bottom-breadcrumbs">
+              <template v-for="(seg, idx) in activeStealthCodeFile.breadcrumb" :key="`${seg}-${idx}`">
+                <span v-if="idx > 0" class="ibc-sep"><IdeIcons name="chevron-right" :size="11" /></span>
+                <span class="ibc-item" :class="{ 'is-current': idx === activeStealthCodeFile.breadcrumb.length - 1 }">
+                  <IdeIcons v-if="idx === activeStealthCodeFile.breadcrumb.length - 1" :name="activeStealthCodeFile.tabIcon" :size="12" />
+                  <span>{{ seg }}</span>
+                </span>
+              </template>
+            </div>
           </div>
 
-          <!-- Figma / 即时设计右侧属性面板 -->
-          <aside class="design-inspector" aria-label="Design Properties">
+          <!-- IntelliJ IDEA 右侧工具窗口窄条 -->
+          <aside class="idea-right-stripe" aria-label="Tool Windows">
+            <button type="button" class="idea-stripe-btn" title="Notifications"><IdeIcons name="bell" :size="16" /></button>
+            <button type="button" class="idea-stripe-btn" title="Database"><IdeIcons name="database" :size="16" /></button>
+            <button type="button" class="idea-stripe-btn" title="Endpoints"><IdeIcons name="endpoints" :size="16" /></button>
+            <button type="button" class="idea-stripe-btn" title="AI Assistant"><IdeIcons name="ai-spark" :size="16" /></button>
+            <button type="button" class="idea-stripe-btn" title="Plugins"><IdeIcons name="plugins" :size="16" /></button>
+            <div class="idea-stripe-bottom">
+              <button type="button" class="idea-stripe-btn" title="Settings"><IdeIcons name="gear" :size="16" /></button>
+            </div>
+          </aside>
+
+          <!-- Figma / 即时设计右侧属性面板（跟随当前选中图层与中英文皮肤动态切换） -->
+          <aside class="design-inspector" :aria-label="currentTheme === 'jsdesign' ? '属性检查器' : 'Design Properties'">
             <div class="insp-tabs">
-              <span class="active">Design</span>
-              <span>Prototype</span>
-              <span>Inspect</span>
+              <span class="insp-tab active">{{ currentTheme === 'jsdesign' ? '设计' : 'Design' }}</span>
+              <span class="insp-tab">{{ currentTheme === 'jsdesign' ? '原型' : 'Prototype' }}</span>
+              <span class="insp-tab">{{ currentTheme === 'jsdesign' ? '标注' : 'Inspect' }}</span>
             </div>
             <div class="insp-sec">
-              <div class="insp-title">Frame</div>
+              <div class="insp-sec-head">
+                <span class="insp-title">{{ currentTheme === 'jsdesign' ? '位置与尺寸' : 'Frame' }}</span>
+              </div>
               <div class="insp-grid-2">
-                <div class="insp-field"><span>X</span><strong>120</strong></div>
-                <div class="insp-field"><span>Y</span><strong>84</strong></div>
-                <div class="insp-field"><span>W</span><strong>1240</strong></div>
-                <div class="insp-field"><span>H</span><strong>780</strong></div>
+                <div class="insp-field"><span>X</span><strong>{{ activeDesignLayer.frame.x }}</strong></div>
+                <div class="insp-field"><span>Y</span><strong>{{ activeDesignLayer.frame.y }}</strong></div>
+                <div class="insp-field"><span>W</span><strong>{{ activeDesignLayer.frame.w }}</strong></div>
+                <div class="insp-field"><span>H</span><strong>{{ activeDesignLayer.frame.h }}</strong></div>
               </div>
             </div>
             <div class="insp-sec">
-              <div class="insp-title">Auto Layout</div>
-              <div class="insp-row"><span>Direction</span><strong>Vertical ↓</strong></div>
-              <div class="insp-row"><span>Gap</span><strong>16 px</strong></div>
-              <div class="insp-row"><span>Padding</span><strong>24 px</strong></div>
+              <div class="insp-sec-head">
+                <span class="insp-title">{{ currentTheme === 'jsdesign' ? '自动布局' : 'Auto Layout' }}</span>
+                <span class="insp-plus-btn">+</span>
+              </div>
+              <div class="insp-row"><span>{{ currentTheme === 'jsdesign' ? '方向' : 'Direction' }}</span><strong>{{ activeDesignLayer.layout.direction }}</strong></div>
+              <div class="insp-row"><span>{{ currentTheme === 'jsdesign' ? '间距' : 'Gap' }}</span><strong>{{ activeDesignLayer.layout.gap }}</strong></div>
+              <div class="insp-row"><span>{{ currentTheme === 'jsdesign' ? '内边距' : 'Padding' }}</span><strong>{{ activeDesignLayer.layout.padding }}</strong></div>
+              <div class="insp-row"><span>{{ currentTheme === 'jsdesign' ? '圆角' : 'Radius' }}</span><strong>{{ activeDesignLayer.radius }}</strong></div>
             </div>
             <div class="insp-sec">
-              <div class="insp-title">Fill</div>
-              <div class="insp-color-row"><i style="background:#ffffff;border:1px solid #ccc;"></i><span>FFFFFF</span><small>100%</small></div>
+              <div class="insp-sec-head">
+                <span class="insp-title">{{ currentTheme === 'jsdesign' ? '填充' : 'Fill' }}</span>
+                <span class="insp-plus-btn">+</span>
+              </div>
+              <div class="insp-color-row">
+                <i class="insp-swatch" :style="{ background: activeDesignLayer.fill }"></i>
+                <span>{{ activeDesignLayer.fill.replace('#', '').toUpperCase() }}</span>
+                <span class="insp-opacity">{{ activeDesignLayer.opacity }}</span>
+              </div>
+            </div>
+            <div class="insp-sec">
+              <div class="insp-sec-head">
+                <span class="insp-title">{{ currentTheme === 'jsdesign' ? '描边' : 'Stroke' }}</span>
+                <span class="insp-plus-btn">+</span>
+              </div>
+              <div class="insp-row"><span>{{ currentTheme === 'jsdesign' ? '边框' : 'Border' }}</span><strong>{{ activeDesignLayer.stroke }}</strong></div>
+            </div>
+            <div class="insp-sec">
+              <div class="insp-sec-head">
+                <span class="insp-title">{{ currentTheme === 'jsdesign' ? '导出' : 'Export' }}</span>
+                <span class="insp-plus-btn">+</span>
+              </div>
+              <div class="insp-effect-row"><span>{{ activeDesignLayer.exportLabel }}</span></div>
+              <button type="button" class="insp-export-btn">{{ currentTheme === 'jsdesign' ? '导出画板' : 'Export Frame' }}</button>
             </div>
           </aside>
         </div>
 
         <!-- 底部状态栏 -->
-        <footer class="statusbar" id="statusbar">
+        <footer class="statusbar" id="statusbar" @dblclick="onStealthResumeDblClick">
           <div class="status-left">
-            <span>⎇ main*</span>
-            <span>{{ stealthMode ? brand.stealthTab : (isLoungeRoom ? 'dev-room.log' : (brand.files[currentGameKey] || currentMeta.themeFiles.vscode)) }}</span>
+            <span v-if="currentTheme === 'vscode'" class="vsc-remote-badge"><IdeIcons name="vsc-remote" :size="12" /></span>
+            <span><IdeIcons name="branch" :size="12" /> {{ stealthMode ? (currentTheme === 'idea' ? 'dev_test' : 'main') : 'main*' }}</span>
+            <span v-if="currentTheme === 'vscode'" class="vsc-diag-group">
+              <span><IdeIcons name="vsc-error" :size="12" /> {{ activeStealthCodeFile?.errors ?? 0 }}</span>
+              <span><IdeIcons name="vsc-warn" :size="12" /> {{ activeStealthCodeFile?.warnings ?? 0 }}</span>
+            </span>
+            <span v-else>{{ stealthMode ? (activeStealthCodeFile?.tabLabel || brand.stealthTab) : (isLoungeRoom ? 'dev-room.log' : (brand.files[currentGameKey] || currentMeta.themeFiles.vscode)) }}</span>
             <span id="status-room-badge">
               {{
-                currentMeta.standaloneWindow
-                  ? 'Local 3D Window'
-                  : currentMode === 'online'
+                currentMode === 'online'
                     ? (room ? `LAN #${room.roomCode} (${room.members.length}/${room.maxPlayers})` : 'LAN Lobby')
                     : currentMode === 'local'
                       ? 'Local 2P'
@@ -3395,11 +4323,14 @@ onBeforeUnmount(() => {
             </span>
           </div>
           <div class="status-right">
-            <span>v1.3.0</span>
-            <span>UTF-8</span>
-            <span>{{ brand.lang }}</span>
-            <span class="only-idea">512 / 2048M</span>
-            <span class="status-clickable" id="status-stealth-btn" @click="toggleStealth()">Clean View (Esc)</span>
+            <span class="sb-metric">{{ stealthMode && activeStealthCodeFile ? activeStealthCodeFile.cursorPos : 'Ln 1, Col 1' }}</span>
+            <span class="sb-metric">{{ stealthMode && activeStealthCodeFile ? activeStealthCodeFile.eol : 'CRLF' }}</span>
+            <span class="sb-metric">{{ stealthMode && activeStealthCodeFile ? activeStealthCodeFile.encoding : 'UTF-8' }}</span>
+            <span class="sb-metric">{{ stealthMode && activeStealthCodeFile ? activeStealthCodeFile.indent : (currentTheme === 'idea' ? '4 个空格' : 'Spaces: 2') }}</span>
+            <span class="only-vscode sb-metric">{{ brand.lang }}</span>
+            <span class="only-idea sb-mem-pill">512 / 2048M</span>
+            <span v-if="!stealthMode" class="status-clickable" id="status-stealth-btn" @click="toggleStealth()">Clean View (Esc)</span>
+            <span class="sb-metric"><IdeIcons name="bell" :size="12" /></span>
           </div>
         </footer>
       </div>

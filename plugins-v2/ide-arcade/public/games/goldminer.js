@@ -22,6 +22,7 @@ window.Games.createGoldMiner = function (ctx) {
   let level = 1, targetScore = 650, timeLeft = 60, state = "playing";
   let items = [], miners = [], particles = [], floatTexts = [], pebbles = [];
   let rafId = null, lastTs = 0, gearAngle = 0;
+  let paused = false, destroyed = false;
 
   const wrap = document.createElement("div");
   wrap.className = "pk-wrap";
@@ -110,14 +111,15 @@ window.Games.createGoldMiner = function (ctx) {
     updateHud();
   }
 
-  function launchHook(m, broadcast = true) {
-    if (!m || state !== "playing" || m.mode !== "swing") return;
+  function launchHook(m, broadcast = true, fromRemote = false) {
+    // 暂停时仅放行远程回放指令，且禁止向外广播
+    if ((paused && !fromRemote) || destroyed || !m || state !== "playing" || m.mode !== "swing") return;
     m.mode = "extend";
     if (isOnline && broadcast && m.idx === myIdx) ctx.sendAction({ idx: myIdx, angle: m.angle }, "gm_launch");
   }
 
-  function useBomb(m, broadcast = true) {
-    if (!m || state !== "playing" || m.mode !== "retract" || !m.grab || m.bombs <= 0) return;
+  function useBomb(m, broadcast = true, fromRemote = false) {
+    if ((paused && !fromRemote) || destroyed || !m || state !== "playing" || m.mode !== "retract" || !m.grab || m.bombs <= 0) return;
     m.bombs--;
     const hx = m.x + Math.sin(m.angle) * m.len, hy = m.y + Math.cos(m.angle) * m.len;
     spawnBoom(hx, hy);
@@ -147,8 +149,10 @@ window.Games.createGoldMiner = function (ctx) {
         <button type="button" class="ide-btn ide-btn-primary" id="gm-retry-btn" style="padding:8px 22px;">↺ 从第 1 关重新开挖</button>
       `;
       document.getElementById("gm-retry-btn").addEventListener("click", () => {
+        if (paused || destroyed) return;
         const seed = Date.now();
         initGame(seed);
+        startLoop();
         if (isOnline) ctx.sendAction({ seed }, "gm_reset");
       });
       return;
@@ -169,6 +173,7 @@ window.Games.createGoldMiner = function (ctx) {
     `;
     shopEl.querySelectorAll(".gm-buy").forEach((b) => {
       b.addEventListener("click", () => {
+        if (paused || destroyed) return;
         const cost = Number(b.dataset.cost);
         if (me.score < cost) return;
         me.score -= cost;
@@ -181,8 +186,10 @@ window.Games.createGoldMiner = function (ctx) {
       });
     });
     document.getElementById("gm-next-lv").addEventListener("click", () => {
+      if (paused || destroyed) return;
       const seed = (level + 1) * 7919 + 4399;
       setupLevel(level + 1, seed);
+      startLoop();
       if (isOnline) ctx.sendAction({ lv: level, seed }, "gm_next");
     });
   }
@@ -386,17 +393,35 @@ window.Games.createGoldMiner = function (ctx) {
     g.globalAlpha = 1;
   }
 
+  function stopLoop() {
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+  }
+
+  function startLoop() {
+    if (destroyed || paused || rafId !== null) return;
+    lastTs = 0;
+    rafId = requestAnimationFrame(loop);
+  }
+
   function loop(ts) {
+    if (destroyed || paused) {
+      rafId = null;
+      return;
+    }
     if (!lastTs) lastTs = ts;
     const dt = Math.min((ts - lastTs) / 1000, 0.05);
     lastTs = ts;
     update(dt);
     draw();
-    rafId = requestAnimationFrame(loop);
+    if (!destroyed && !paused) rafId = requestAnimationFrame(loop);
+    else rafId = null;
   }
 
   function onKeyDown(e) {
-    if (ctx.isStealth()) return;
+    if (paused || destroyed || ctx.isStealth()) return;
     if (["Space", "ArrowDown", "ArrowUp"].includes(e.code)) e.preventDefault();
     if (isLocal) {
       if (e.code === "KeyS") launchHook(miners[0], false);
@@ -411,35 +436,56 @@ window.Games.createGoldMiner = function (ctx) {
   canvas.addEventListener("mousedown", () => launchHook(miners[myIdx], true));
   window.addEventListener("keydown", onKeyDown);
   document.getElementById("gm-restart").addEventListener("click", () => {
+    if (paused || destroyed) return;
     const seed = Date.now();
     initGame(seed);
+    startLoop();
     if (isOnline) ctx.sendAction({ seed }, "gm_reset");
   });
 
   initGame(Number.isFinite(ctx.initData?.seed) ? ctx.initData.seed : 439901);
-  rafId = requestAnimationFrame(loop);
+  startLoop();
 
   return {
     undo() {},
+    setPaused(nextPaused) {
+      const next = Boolean(nextPaused);
+      if (destroyed || next === paused) return;
+      paused = next;
+      if (paused) {
+        stopLoop();
+      } else {
+        lastTs = 0;
+        if (state === "playing") startLoop();
+      }
+    },
     onRemoteAction(payload, type) {
-      if (!payload) return;
+      if (destroyed || !payload) return;
       if (type === "gm_launch" && Number.isInteger(payload.idx) && miners[payload.idx] && payload.idx !== myIdx) {
         if (Number.isFinite(payload.angle)) {
           miners[payload.idx].angle = Math.max(-1.24, Math.min(1.24, payload.angle));
         }
-        launchHook(miners[payload.idx], false);
+        launchHook(miners[payload.idx], false, true);
+        if (paused) draw();
       } else if (type === "gm_bomb" && Number.isInteger(payload.idx) && miners[payload.idx] && payload.idx !== myIdx) {
-        useBomb(miners[payload.idx], false);
+        useBomb(miners[payload.idx], false, true);
+        if (paused) draw();
       } else if (type === "gm_next") {
         const lv = Number.isInteger(payload.lv) && payload.lv >= 1 ? payload.lv : level + 1;
         const seed = Number.isFinite(payload.seed) ? payload.seed : lv * 7919 + 4399;
         setupLevel(lv, seed);
+        if (!paused) startLoop();
+        else draw();
       } else if (type === "gm_reset") {
         initGame(Number.isFinite(payload.seed) ? payload.seed : 439901);
+        if (!paused) startLoop();
+        else draw();
       }
     },
     destroy() {
-      if (rafId) cancelAnimationFrame(rafId);
+      destroyed = true;
+      paused = true;
+      stopLoop();
       window.removeEventListener("keydown", onKeyDown);
     },
   };

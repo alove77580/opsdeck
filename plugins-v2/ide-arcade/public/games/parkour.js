@@ -69,6 +69,8 @@ window.Games.createParkour = function (ctx) {
   let bonusCoinTimer = 0;
   let rafId = null;
   let lastTs = 0;
+  let paused = false;
+  let destroyed = false;
 
   const wrap = document.createElement("div");
   wrap.className = "pk-wrap";
@@ -101,7 +103,7 @@ window.Games.createParkour = function (ctx) {
   }
 
   function doJump() {
-    if (gameOver) return;
+    if (paused || destroyed || gameOver) return;
     if (player.jumpsLeft > 0) {
       player.sliding = false;
       player.vy = player.jumpsLeft === 2 ? -535 : -485;
@@ -111,7 +113,7 @@ window.Games.createParkour = function (ctx) {
   }
 
   function doSlide(active) {
-    if (gameOver) return;
+    if (paused || destroyed || gameOver) return;
     if (active) {
       player.sliding = true;
       player.slideTimer = 0.6;
@@ -768,15 +770,33 @@ window.Games.createParkour = function (ctx) {
     }
   }
 
+  function stopLoop() {
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+  }
+
+  function startLoop() {
+    if (destroyed || paused || !running || rafId !== null) return;
+    lastTs = 0;
+    rafId = requestAnimationFrame(loop);
+  }
+
   function loop(ts) {
+    if (destroyed || paused || !running) {
+      rafId = null;
+      return;
+    }
     if (!lastTs) lastTs = ts;
     const dt = Math.min((ts - lastTs) / 1000, 0.05);
     lastTs = ts;
     update(dt);
     draw();
-    rafId = requestAnimationFrame(loop);
+    if (!destroyed && !paused && running) rafId = requestAnimationFrame(loop);
+    else rafId = null;
   }
-  rafId = requestAnimationFrame(loop);
+  startLoop();
 
   document.getElementById("pk-btn-jump").addEventListener("click", doJump);
   const slideBtn = document.getElementById("pk-btn-slide");
@@ -784,13 +804,14 @@ window.Games.createParkour = function (ctx) {
   slideBtn.addEventListener("pointerup", () => doSlide(false));
   const bgBtn = document.getElementById("pk-btn-bg");
   bgBtn.addEventListener("click", () => {
+    if (paused || destroyed) return;
     bgIdx = (bgIdx + 1) % BG_THEMES.length;
     localStorage.setItem(BG_KEY, BG_THEMES[bgIdx].id);
     bgBtn.textContent = `🖼️ 背景: ${BG_THEMES[bgIdx].name}`;
   });
 
   function onKeyDown(e) {
-    if (ctx.isStealth()) return;
+    if (paused || destroyed || ctx.isStealth()) return;
     if (e.code === "Space" || e.code === "ArrowUp" || e.code === "KeyW") {
       e.preventDefault();
       doJump();
@@ -809,9 +830,23 @@ window.Games.createParkour = function (ctx) {
 
   return {
     undo() {},
+    setPaused(nextPaused) {
+      const next = Boolean(nextPaused);
+      if (destroyed || next === paused) return;
+      paused = next;
+      if (paused) {
+        player.sliding = false;
+        stopLoop();
+      } else {
+        lastTs = 0;
+        if (running && !gameOver) startLoop();
+      }
+    },
     destroy() {
+      destroyed = true;
+      paused = true;
       running = false;
-      if (rafId) cancelAnimationFrame(rafId);
+      stopLoop();
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     },

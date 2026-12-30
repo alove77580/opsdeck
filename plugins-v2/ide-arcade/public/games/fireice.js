@@ -85,6 +85,8 @@ window.Games.createFireIce = function (ctx) {
   let fire = null, ice = null, animT = 0;
   const keys = {};
   let rafId = null, lastTs = 0, syncTimer = null, levelTimer = null;
+  let paused = false, destroyed = false, pendingLevel = null;
+  let syncBusy = false, lastSentKey = "", lastSentAt = 0;
 
   const wrap = document.createElement("div");
   wrap.className = "pk-wrap";
@@ -106,11 +108,26 @@ window.Games.createFireIce = function (ctx) {
   const canvas = document.getElementById("fi-canvas");
   const g = canvas.getContext("2d");
 
-  function clearLevelTimer() {
-    if (levelTimer) {
+  function clearLevelTimer(keepPending = false) {
+    if (levelTimer !== null) {
       clearTimeout(levelTimer);
       levelTimer = null;
     }
+    if (!keepPending) pendingLevel = null;
+  }
+
+  function scheduleLevelAdvance(targetLv, delayMs) {
+    clearLevelTimer();
+    pendingLevel = { lv: targetLv, remainingMs: Math.max(50, delayMs), startedAt: Date.now() };
+    if (destroyed || paused) return;
+    levelTimer = setTimeout(() => {
+      const nextLv = pendingLevel ? pendingLevel.lv : targetLv;
+      levelTimer = null;
+      pendingLevel = null;
+      if (destroyed || paused) return;
+      loadLevel(nextLv);
+      if (isOnline && isHost) ctx.sendAction({ lv: lvIdx }, "fi_lv");
+    }, pendingLevel.remainingMs);
   }
 
   function loadLevel(i) {
@@ -182,19 +199,11 @@ window.Games.createFireIce = function (ctx) {
       const hBox = { x: hz.x + 6, y: hz.y + 3, w: Math.max(16, hz.w - 12), h: hz.h };
       if (overlap(fire, hBox) && (hz.kind === "water" || hz.kind === "acid")) {
         deadMsg = "🔥 火娃掉进了水/毒池！1.2秒后重试...";
-        clearLevelTimer();
-        levelTimer = setTimeout(() => {
-          loadLevel(lvIdx);
-          if (isOnline && isHost) ctx.sendAction({ lv: lvIdx }, "fi_lv");
-        }, 1200);
+        scheduleLevelAdvance(lvIdx, 1200);
       }
       if (overlap(ice, hBox) && (hz.kind === "lava" || hz.kind === "acid")) {
         deadMsg = "🧊 冰娃掉进了岩浆/毒池！1.2秒后重试...";
-        clearLevelTimer();
-        levelTimer = setTimeout(() => {
-          loadLevel(lvIdx);
-          if (isOnline && isHost) ctx.sendAction({ lv: lvIdx }, "fi_lv");
-        }, 1200);
+        scheduleLevelAdvance(lvIdx, 1200);
       }
     }
 
@@ -203,11 +212,7 @@ window.Games.createFireIce = function (ctx) {
     if (fIn && iIn) {
       won = true;
       ctx.log(`fireice -> 🎉 通关 ${lv.name}！`, "ok");
-      clearLevelTimer();
-      levelTimer = setTimeout(() => {
-        loadLevel(lvIdx + 1);
-        if (isOnline && isHost) ctx.sendAction({ lv: lvIdx }, "fi_lv");
-      }, 1600);
+      scheduleLevelAdvance(lvIdx + 1, 1600);
     }
     updateHud();
   }
@@ -358,69 +363,129 @@ window.Games.createFireIce = function (ctx) {
     }
   }
 
-  function loop(ts) {
-    if (!lastTs) lastTs = ts;
-    const dt = Math.min((ts - lastTs) / 1000, 0.05);
-    lastTs = ts;
-    update(dt);
-    draw();
+  function stopLoop() {
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+  }
+
+  function startLoop() {
+    if (destroyed || paused || rafId !== null) return;
+    lastTs = 0;
     rafId = requestAnimationFrame(loop);
   }
 
-  function onKeyDown(e) {
-    if (ctx.isStealth()) return;
-    if (["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.code)) e.preventDefault();
-    keys[e.code] = true;
+  function stopSync() {
+    if (syncTimer !== null) {
+      clearInterval(syncTimer);
+      syncTimer = null;
+    }
   }
-  function onKeyUp(e) { keys[e.code] = false; }
-  window.addEventListener("keydown", onKeyDown);
-  window.addEventListener("keyup", onKeyUp);
-  document.getElementById("fi-restart").addEventListener("click", () => { loadLevel(lvIdx); if (isOnline) ctx.sendAction({ lv: lvIdx }, "fi_lv"); });
-  document.getElementById("fi-next").addEventListener("click", () => { loadLevel(lvIdx + 1); if (isOnline) ctx.sendAction({ lv: lvIdx }, "fi_lv"); });
 
-  if (isOnline) {
-    let busy = false;
-    let lastSentKey = "";
-    let lastSentAt = 0;
+  function startSync() {
+    if (!isOnline || destroyed || paused || syncTimer !== null) return;
     syncTimer = setInterval(async () => {
-      if (busy || ctx.isStealth()) return;
+      if (syncBusy || destroyed || paused || ctx.isStealth()) return;
       const ch = myChar === "fire" ? fire : ice;
       if (!ch) return;
       const x = Math.round(ch.x), y = Math.round(ch.y);
       const key = `${lvIdx}:${x}:${y}`;
       const now = Date.now();
       if (key === lastSentKey && now - lastSentAt < 1000) return;
-      busy = true;
+      syncBusy = true;
       lastSentKey = key;
       lastSentAt = now;
       try { await ctx.sendAction({ who: myChar, x, y }, "pvp_state"); }
       catch { /* ignore relay errors */ }
-      finally { busy = false; }
+      finally { syncBusy = false; }
     }, 90);
   }
 
+  function loop(ts) {
+    if (destroyed || paused) {
+      rafId = null;
+      return;
+    }
+    if (!lastTs) lastTs = ts;
+    const dt = Math.min((ts - lastTs) / 1000, 0.05);
+    lastTs = ts;
+    update(dt);
+    draw();
+    if (!destroyed && !paused) rafId = requestAnimationFrame(loop);
+    else rafId = null;
+  }
+
+  function onKeyDown(e) {
+    if (paused || destroyed || ctx.isStealth()) return;
+    if (["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.code)) e.preventDefault();
+    keys[e.code] = true;
+  }
+  function onKeyUp(e) { keys[e.code] = false; }
+  window.addEventListener("keydown", onKeyDown);
+  window.addEventListener("keyup", onKeyUp);
+  document.getElementById("fi-restart").addEventListener("click", () => {
+    if (paused || destroyed) return;
+    loadLevel(lvIdx);
+    if (isOnline) ctx.sendAction({ lv: lvIdx }, "fi_lv");
+  });
+  document.getElementById("fi-next").addEventListener("click", () => {
+    if (paused || destroyed) return;
+    loadLevel(lvIdx + 1);
+    if (isOnline) ctx.sendAction({ lv: lvIdx }, "fi_lv");
+  });
+
   loadLevel(Number.isInteger(ctx.initData?.lv) ? ctx.initData.lv : 0);
-  rafId = requestAnimationFrame(loop);
+  startLoop();
+  startSync();
 
   return {
     undo() {},
+    setPaused(nextPaused) {
+      const next = Boolean(nextPaused);
+      if (destroyed || next === paused) return;
+      paused = next;
+      if (paused) {
+        for (const k of Object.keys(keys)) keys[k] = false;
+        stopLoop();
+        stopSync();
+        if (pendingLevel && levelTimer !== null) {
+          pendingLevel.remainingMs = Math.max(50, pendingLevel.remainingMs - (Date.now() - pendingLevel.startedAt));
+          clearLevelTimer(true);
+        }
+      } else {
+        lastTs = 0;
+        startLoop();
+        startSync();
+        if (pendingLevel) {
+          scheduleLevelAdvance(pendingLevel.lv, pendingLevel.remainingMs);
+        }
+      }
+    },
     onRemoteAction(payload, type) {
-      if (!payload) return;
+      if (destroyed || !payload) return;
       if (type === "pvp_state") {
         if (payload.who !== "fire" && payload.who !== "ice") return;
         const ch = payload.who === "fire" ? fire : ice;
         if (payload.who !== myChar && ch) {
           if (Number.isFinite(payload.x)) ch.x = Math.max(0, Math.min(W - ch.w, payload.x));
           if (Number.isFinite(payload.y)) ch.y = Math.max(0, Math.min(H - ch.h, payload.y));
+          if (paused) draw();
         }
       } else if (type === "fi_lv" && Number.isInteger(payload.lv)) {
+        // 暂停回放期间仍应用远程切关并清理待执行切关定时器，不启动主循环与同步
         loadLevel(payload.lv);
+        lastSentKey = "";
+        lastSentAt = 0;
+        if (paused) draw();
       }
     },
     destroy() {
+      destroyed = true;
+      paused = true;
       clearLevelTimer();
-      if (rafId) cancelAnimationFrame(rafId);
-      if (syncTimer) clearInterval(syncTimer);
+      stopLoop();
+      stopSync();
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     },

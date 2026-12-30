@@ -27,6 +27,9 @@ window.Games.createBomberman = function (ctx) {
   let gameOver = false, banner = "";
   const keys = {};
   let rafId = null, lastTs = 0, syncTimer = null;
+  let paused = false, destroyed = false;
+  let syncBusy = false;
+  const lastSent = new Map();
 
   const wrap = document.createElement("div");
   wrap.className = "pk-wrap";
@@ -435,17 +438,65 @@ window.Games.createBomberman = function (ctx) {
     }
   }
 
+  function stopLoop() {
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+  }
+
+  function startLoop() {
+    if (destroyed || paused || rafId !== null) return;
+    lastTs = 0;
+    rafId = requestAnimationFrame(loop);
+  }
+
+  function stopSync() {
+    if (syncTimer !== null) {
+      clearInterval(syncTimer);
+      syncTimer = null;
+    }
+  }
+
+  function startSync() {
+    if (!isOnline || destroyed || paused || gameOver || syncTimer !== null) return;
+    syncTimer = setInterval(async () => {
+      if (syncBusy || destroyed || paused || gameOver || ctx.isStealth()) return;
+      const toSync = players.filter((p) => p && (p.idx === mySeat || (isHost && p.isAi)));
+      if (toSync.length === 0) return;
+      const now = Date.now();
+      syncBusy = true;
+      try {
+        for (const p of toSync) {
+          if (destroyed || paused || gameOver) break;
+          const x = +p.x.toFixed(2), y = +p.y.toFixed(2);
+          const key = `${x}:${y}:${p.alive ? 1 : 0}`;
+          const prev = lastSent.get(p.idx);
+          if (prev && prev.key === key && now - prev.at < 1000) continue;
+          lastSent.set(p.idx, { key, at: now });
+          await ctx.sendAction({ seat: p.idx, x, y, alive: p.alive }, "pvp_state");
+        }
+      } catch { /* ignore relay errors */ }
+      finally { syncBusy = false; }
+    }, 105);
+  }
+
   function loop(ts) {
+    if (destroyed || paused) {
+      rafId = null;
+      return;
+    }
     if (!lastTs) lastTs = ts;
     const dt = Math.min((ts - lastTs) / 1000, 0.05);
     lastTs = ts;
     update(dt);
     draw();
-    rafId = requestAnimationFrame(loop);
+    if (!destroyed && !paused) rafId = requestAnimationFrame(loop);
+    else rafId = null;
   }
 
   function onKeyDown(e) {
-    if (ctx.isStealth()) return;
+    if (paused || destroyed || ctx.isStealth()) return;
     if (["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.code)) e.preventDefault();
     keys[e.code] = true;
     if (e.code === "Space") placeBomb(findPlayerBySeat(mySeat), true);
@@ -455,43 +506,48 @@ window.Games.createBomberman = function (ctx) {
   window.addEventListener("keydown", onKeyDown);
   window.addEventListener("keyup", onKeyUp);
   document.getElementById("bm-restart").addEventListener("click", () => {
+    if (paused || destroyed) return;
     const seed = Date.now();
     initArena(seed);
+    startLoop();
+    startSync();
     if (isOnline) ctx.sendAction({ seed }, "bm_reset");
   });
 
-  if (isOnline) {
-    let busy = false;
-    const lastSent = new Map();
-    syncTimer = setInterval(async () => {
-      if (busy || gameOver || ctx.isStealth()) return;
-      const toSync = players.filter((p) => p && (p.idx === mySeat || (isHost && p.isAi)));
-      if (toSync.length === 0) return;
-      const now = Date.now();
-      busy = true;
-      try {
-        for (const p of toSync) {
-          const x = +p.x.toFixed(2), y = +p.y.toFixed(2);
-          const key = `${x}:${y}:${p.alive ? 1 : 0}`;
-          const prev = lastSent.get(p.idx);
-          if (prev && prev.key === key && now - prev.at < 1000) continue;
-          lastSent.set(p.idx, { key, at: now });
-          await ctx.sendAction({ seat: p.idx, x, y, alive: p.alive }, "pvp_state");
-        }
-      } catch { /* ignore relay errors */ }
-      finally { busy = false; }
-    }, 105);
-  }
-
   initArena(Number.isFinite(ctx.initData?.seed) ? ctx.initData.seed : 20264399);
-  rafId = requestAnimationFrame(loop);
+  startLoop();
+  startSync();
 
   return {
     undo() {},
+    setPaused(nextPaused) {
+      const next = Boolean(nextPaused);
+      if (destroyed || next === paused) return;
+      paused = next;
+      if (paused) {
+        for (const k of Object.keys(keys)) keys[k] = false;
+        stopLoop();
+        stopSync();
+      } else {
+        lastTs = 0;
+        if (!gameOver) {
+          startLoop();
+          startSync();
+        }
+      }
+    },
     onRemoteAction(payload, type) {
-      if (!payload) return;
+      if (destroyed || !payload) return;
       if (type === "bm_reset") {
+        // 暂停回放期间仍重置对局模型，但保持循环与同步停止直到恢复
         initArena(Number.isFinite(payload.seed) ? payload.seed : 20264399);
+        lastSent.clear();
+        if (!paused) {
+          startLoop();
+          startSync();
+        } else {
+          draw();
+        }
         return;
       }
       if (!Number.isInteger(payload.seat) || payload.seat === mySeat) return;
@@ -502,18 +558,23 @@ window.Games.createBomberman = function (ctx) {
         if (Number.isFinite(payload.x)) p.x = Math.max(0.5, Math.min(COLS - 0.5, payload.x));
         if (Number.isFinite(payload.y)) p.y = Math.max(0.5, Math.min(ROWS - 0.5, payload.y));
         if (typeof payload.alive === "boolean") p.alive = payload.alive;
+        updateHud();
+        if (paused) draw();
       } else if (type === "bm_bomb") {
         const r = Number.isInteger(payload.r) ? payload.r : -1;
         const c = Number.isInteger(payload.c) ? payload.c : -1;
         const range = Number.isInteger(payload.range) ? Math.max(1, Math.min(6, payload.range)) : 2;
         if (r >= 0 && r < ROWS && c >= 0 && c < COLS && !bombs.some((b) => b.r === r && b.c === c)) {
           bombs.push({ r, c, owner: payload.seat, range, timer: 2.35, passThrough: new Set([payload.seat]) });
+          if (paused) draw();
         }
       }
     },
     destroy() {
-      if (rafId) cancelAnimationFrame(rafId);
-      if (syncTimer) clearInterval(syncTimer);
+      destroyed = true;
+      paused = true;
+      stopLoop();
+      stopSync();
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     },

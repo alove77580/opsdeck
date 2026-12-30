@@ -26,6 +26,8 @@ window.Games.createSlither = function (ctx) {
   let me = null, aiSnakes = [], remoteSnakes = new Map(), orbs = [];
   let mouseX = W / 2, mouseY = H / 2, boosting = false, dead = false, kills = 0;
   let rafId = null, lastTs = 0, syncTimer = null;
+  let paused = false, destroyed = false, pausedAtMs = 0;
+  let syncBusy = false, lastSentKey = "", lastSentAt = 0;
 
   const wrap = document.createElement("div");
   wrap.className = "pk-wrap";
@@ -244,59 +246,132 @@ window.Games.createSlither = function (ctx) {
     }
   }
 
+  function stopLoop() {
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+  }
+
+  function startLoop() {
+    if (destroyed || paused || rafId !== null) return;
+    lastTs = 0;
+    rafId = requestAnimationFrame(loop);
+  }
+
+  function stopSync() {
+    if (syncTimer !== null) {
+      clearInterval(syncTimer);
+      syncTimer = null;
+    }
+  }
+
+  async function sendSyncNow(force = false) {
+    if (!isOnline || syncBusy || destroyed || paused || !me || ctx.isStealth()) return;
+    const head = me.segs[0] || { x: 0, y: 0 };
+    const key = `${me.alive ? 1 : 0}:${Math.round(head.x)}:${Math.round(head.y)}:${+me.ang.toFixed(2)}:${Math.floor(me.score)}`;
+    const now = Date.now();
+    if (!me.alive && lastSentKey.startsWith("0:")) return;
+    if (!force && key === lastSentKey && now - lastSentAt < 1000) return;
+    syncBusy = true;
+    lastSentKey = key;
+    lastSentAt = now;
+    try {
+      const step = Math.max(1, Math.floor(me.segs.length / 22));
+      const pts = [];
+      for (let i = 0; i < me.segs.length; i += step) pts.push([Math.round(me.segs[i].x), Math.round(me.segs[i].y)]);
+      await ctx.sendAction({ id: myId, name: myName, ang: +me.ang.toFixed(2), score: Math.floor(me.score), alive: me.alive, pts }, "pvp_state");
+    } catch { /* ignore relay errors */ }
+    finally { syncBusy = false; }
+  }
+
+  function startSync() {
+    if (!isOnline || destroyed || paused || dead || syncTimer !== null) return;
+    syncTimer = setInterval(() => {
+      void sendSyncNow(false);
+    }, 120);
+  }
+
   canvas.addEventListener("mousemove", (e) => {
+    if (paused || destroyed) return;
     const rect = canvas.getBoundingClientRect();
     mouseX = (e.clientX - rect.left) * (W / rect.width);
     mouseY = (e.clientY - rect.top) * (H / rect.height);
   });
-  canvas.addEventListener("mousedown", () => { boosting = true; });
+  canvas.addEventListener("mousedown", () => {
+    if (paused || destroyed) return;
+    boosting = true;
+  });
   function onMouseUp() { boosting = false; }
   window.addEventListener("mouseup", onMouseUp);
-  function onKeyDown(e) { if (e.code === "Space") { e.preventDefault(); boosting = true; } }
+  function onKeyDown(e) {
+    if (paused || destroyed || ctx.isStealth()) return;
+    if (e.code === "Space") { e.preventDefault(); boosting = true; }
+  }
   function onKeyUp(e) { if (e.code === "Space") boosting = false; }
   window.addEventListener("keydown", onKeyDown);
   window.addEventListener("keyup", onKeyUp);
-  document.getElementById("sl-restart").addEventListener("click", () => { dead = false; me = makeSnake(myName, SKINS[0], true); });
-
-  if (isOnline) {
-    let busy = false;
-    let lastSentKey = "";
-    let lastSentAt = 0;
-    syncTimer = setInterval(async () => {
-      if (busy || !me || ctx.isStealth()) return;
-      const head = me.segs[0] || { x: 0, y: 0 };
-      const key = `${me.alive ? 1 : 0}:${Math.round(head.x)}:${Math.round(head.y)}:${+me.ang.toFixed(2)}:${Math.floor(me.score)}`;
-      const now = Date.now();
-      if (!me.alive && lastSentKey.startsWith("0:")) return;
-      if (key === lastSentKey && now - lastSentAt < 1000) return;
-      busy = true;
-      lastSentKey = key;
-      lastSentAt = now;
-      try {
-        const step = Math.max(1, Math.floor(me.segs.length / 22));
-        const pts = [];
-        for (let i = 0; i < me.segs.length; i += step) pts.push([Math.round(me.segs[i].x), Math.round(me.segs[i].y)]);
-        await ctx.sendAction({ id: myId, name: myName, ang: +me.ang.toFixed(2), score: Math.floor(me.score), alive: me.alive, pts }, "pvp_state");
-      } catch { /* ignore relay errors */ }
-      finally { busy = false; }
-    }, 120);
-  }
+  document.getElementById("sl-restart").addEventListener("click", () => {
+    if (paused || destroyed) return;
+    dead = false;
+    me = makeSnake(myName, SKINS[0], true);
+    lastSentKey = "";
+    startLoop();
+    startSync();
+  });
 
   function loop(ts) {
+    if (destroyed || paused) {
+      rafId = null;
+      return;
+    }
     if (!lastTs) lastTs = ts;
     const dt = Math.min((ts - lastTs) / 1000, 0.05);
     lastTs = ts;
     update(dt);
     draw();
-    rafId = requestAnimationFrame(loop);
+    if (!destroyed && !paused) rafId = requestAnimationFrame(loop);
+    else rafId = null;
   }
 
   initArena();
-  rafId = requestAnimationFrame(loop);
+  startLoop();
+  startSync();
 
   return {
     undo() {},
+    setPaused(nextPaused) {
+      const next = Boolean(nextPaused);
+      if (destroyed || next === paused) return;
+      paused = next;
+      if (paused) {
+        // 仅在由运行切入暂停时记录时间戳，避免重复暂停覆盖起点
+        pausedAtMs = Date.now();
+        boosting = false;
+        stopLoop();
+        stopSync();
+      } else {
+        // 恢复时顺延远端蛇时间戳，防止长暂停后被 6s 超时误清理
+        const now = Date.now();
+        if (pausedAtMs > 0) {
+          const pauseDelta = Math.max(0, now - pausedAtMs);
+          pausedAtMs = 0;
+          for (const rs of remoteSnakes.values()) {
+            rs.updatedAt = Math.min(now, (rs.updatedAt || 0) + pauseDelta);
+          }
+        }
+        lastTs = 0;
+        lastSentKey = "";
+        lastSentAt = 0;
+        if (!dead) {
+          startLoop();
+          startSync();
+          void sendSyncNow(true);
+        }
+      }
+    },
     onRemoteAction(payload, type) {
+      if (destroyed) return;
       if (type && type !== "pvp_state") return;
       if (payload && typeof payload.id === "string" && payload.id.length > 0 && payload.id !== myId) {
         const segs = Array.isArray(payload.pts)
@@ -314,11 +389,14 @@ window.Games.createSlither = function (ctx) {
           segs,
           updatedAt: Date.now(),
         });
+        if (paused) draw();
       }
     },
     destroy() {
-      if (rafId) cancelAnimationFrame(rafId);
-      if (syncTimer) clearInterval(syncTimer);
+      destroyed = true;
+      paused = true;
+      stopLoop();
+      stopSync();
       window.removeEventListener("mouseup", onMouseUp);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);

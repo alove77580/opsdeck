@@ -16,7 +16,56 @@ window.Games.createWeiqi = function (ctx) {
   let finished = false;
   let aiThinking = false;
   let aiTimer = null;
+  let pendingAi = null; // 待执行的 AI 落子任务：{ fn, remainingMs, startedAt }
+  let paused = false;
+  let destroyed = false;
   const undoStack = [];
+
+  // 暂停或销毁期间拦截出站联机消息
+  function safeSendAction(payload, actionType) {
+    if (paused || destroyed || typeof ctx.sendAction !== "function") return;
+    ctx.sendAction(payload, actionType);
+  }
+
+  function clearPendingAi() {
+    if (aiTimer) {
+      clearTimeout(aiTimer);
+      aiTimer = null;
+    }
+    pendingAi = null;
+  }
+
+  function pausePendingAi() {
+    if (aiTimer) {
+      clearTimeout(aiTimer);
+      aiTimer = null;
+    }
+    if (pendingAi && pendingAi.startedAt !== null) {
+      const elapsed = Date.now() - pendingAi.startedAt;
+      pendingAi.remainingMs = Math.max(0, pendingAi.remainingMs - elapsed);
+      pendingAi.startedAt = null;
+    }
+  }
+
+  function startPendingAiTimer() {
+    if (paused || destroyed || finished || !pendingAi || aiTimer) return;
+    pendingAi.startedAt = Date.now();
+    const waitMs = Math.max(0, pendingAi.remainingMs);
+    aiTimer = setTimeout(() => {
+      const task = pendingAi;
+      aiTimer = null;
+      pendingAi = null;
+      if (paused || destroyed || finished || !task) return;
+      task.fn();
+    }, waitMs);
+  }
+
+  function scheduleAiTask(fn, delayMs) {
+    clearPendingAi();
+    if (destroyed || finished) return;
+    pendingAi = { fn, remainingMs: Math.max(0, delayMs), startedAt: null };
+    if (!paused) startPendingAiTimer();
+  }
 
   const myRole = ctx.myRole || ctx.role;
   const isHost = myRole === "host" || (!myRole && ctx.seat === 0);
@@ -259,7 +308,8 @@ window.Games.createWeiqi = function (ctx) {
   }
 
   function applyAction(act, fromRemote = false) {
-    if (finished || !act) return;
+    if (destroyed || finished || !act) return;
+    if (!fromRemote && paused) return;
 
     if (act.type === "pass") {
       undoStack.push({ board: cloneBoard(board), turn, lastMove, prevBoardHash, captures: { ...captures }, consecutivePasses });
@@ -298,22 +348,25 @@ window.Games.createWeiqi = function (ctx) {
     }
 
     if (!fromRemote && ctx.mode === "online") {
-      ctx.sendAction(act, "move");
+      safeSendAction(act, "move");
     }
 
     if (!finished && ctx.mode === "ai" && turn === 2) {
       aiThinking = true;
-      aiTimer = setTimeout(() => {
+      scheduleAiTask(() => {
         aiThinking = false;
         const m = pickAiMove();
         if (m) applyAction({ type: "place", r: m.r, c: m.c }, true);
         else applyAction({ type: "pass" }, true);
       }, 240);
+    } else {
+      clearPendingAi();
+      aiThinking = false;
     }
   }
 
   canvas.addEventListener("click", (e) => {
-    if (finished || aiThinking) return;
+    if (paused || destroyed || finished || aiThinking) return;
     if (ctx.mode === "online" && turn !== myColor) return;
     const rect = canvas.getBoundingClientRect();
     const c = Math.round((e.clientX - rect.left - PAD) / CELL);
@@ -323,7 +376,7 @@ window.Games.createWeiqi = function (ctx) {
   });
 
   ctx.setExtraButton("⏸ 停一手 (Pass)", () => {
-    if (finished || aiThinking) return;
+    if (paused || destroyed || finished || aiThinking) return;
     if (ctx.mode === "online" && turn !== myColor) return;
     applyAction({ type: "pass" }, false);
   });
@@ -333,6 +386,7 @@ window.Games.createWeiqi = function (ctx) {
 
   return {
     undo() {
+      if (paused || destroyed) return;
       if (ctx.mode === "online") {
         ctx.log("联机对战模式下暂不支持本地悔棋。", "warn");
         return;
@@ -356,14 +410,28 @@ window.Games.createWeiqi = function (ctx) {
       ctx.log("weiqi.undo() executed.", "warn");
     },
     onRemoteAction(payload, actionType) {
+      if (destroyed) return;
+      // 暂停状态下仍应用权威远端落子/停手，仅延后 AI 思考定时器
       if (actionType && actionType !== "move") return;
       if (payload) applyAction(payload, true);
     },
-    destroy() {
-      if (aiTimer) {
-        clearTimeout(aiTimer);
-        aiTimer = null;
+    setPaused(nextPaused) {
+      const next = Boolean(nextPaused);
+      if (destroyed || next === paused) return;
+      paused = next;
+      if (paused) {
+        pausePendingAi();
+      } else if (!finished && ctx.mode === "ai" && turn === 2 && pendingAi) {
+        startPendingAiTimer();
+      } else {
+        clearPendingAi();
+        aiThinking = false;
       }
+    },
+    destroy() {
+      destroyed = true;
+      clearPendingAi();
+      aiThinking = false;
     },
   };
 };

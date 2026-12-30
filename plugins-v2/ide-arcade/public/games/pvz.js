@@ -19,6 +19,7 @@ window.Games.createPvz = function (ctx) {
   let cds = {}, skySunTimer = 4.2, spawnTimer = 5.5, kills = 0, targetKills = 28;
   let gameOver = false, won = false, animT = 0, hoverCell = null;
   let rafId = null, lastTs = 0;
+  let paused = false, destroyed = false;
 
   const wrap = document.createElement("div");
   wrap.className = "pk-wrap";
@@ -53,6 +54,7 @@ window.Games.createPvz = function (ctx) {
     btn.dataset.id = p.id;
     btn.innerHTML = `<span>${p.icon} ${p.name}</span><small style="color:#fde047;">$${p.cost}</small><span class="pvz-cd" style="font-size:10px;color:#94a3b8;"></span>`;
     btn.addEventListener("click", () => {
+      if (paused || destroyed) return;
       shovel = false;
       selected = p.id;
       syncCardStates();
@@ -343,6 +345,7 @@ window.Games.createPvz = function (ctx) {
   }
 
   canvas.addEventListener("mousemove", (e) => {
+    if (paused || destroyed) return;
     const rect = canvas.getBoundingClientRect();
     const mx = (e.clientX - rect.left) * (W / rect.width);
     const my = (e.clientY - rect.top) * (H / rect.height);
@@ -352,7 +355,7 @@ window.Games.createPvz = function (ctx) {
   canvas.addEventListener("mouseleave", () => { hoverCell = null; });
 
   canvas.addEventListener("mousedown", (e) => {
-    if (gameOver || won) return;
+    if (paused || destroyed || gameOver || won) return;
     const rect = canvas.getBoundingClientRect();
     const mx = (e.clientX - rect.left) * (W / rect.width);
     const my = (e.clientY - rect.top) * (H / rect.height);
@@ -381,20 +384,64 @@ window.Games.createPvz = function (ctx) {
     syncCardStates();
   });
 
-  shovelBtn.addEventListener("click", () => { shovel = !shovel; syncCardStates(); });
-  document.getElementById("pvz-restart").addEventListener("click", resetGame);
+  shovelBtn.addEventListener("click", () => {
+    if (paused || destroyed) return;
+    shovel = !shovel;
+    syncCardStates();
+  });
+  document.getElementById("pvz-restart").addEventListener("click", () => {
+    if (paused || destroyed) return;
+    resetGame();
+    startLoop();
+  });
+
+  function stopLoop() {
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+  }
+
+  function startLoop() {
+    if (destroyed || paused || rafId !== null) return;
+    lastTs = 0;
+    rafId = requestAnimationFrame(loop);
+  }
 
   function loop(ts) {
+    if (destroyed || paused) {
+      rafId = null;
+      return;
+    }
     if (!lastTs) lastTs = ts;
     const dt = Math.min((ts - lastTs) / 1000, 0.05);
     lastTs = ts;
     update(dt);
     draw();
-    rafId = requestAnimationFrame(loop);
+    if (!destroyed && !paused) rafId = requestAnimationFrame(loop);
+    else rafId = null;
   }
 
   resetGame();
-  rafId = requestAnimationFrame(loop);
+  startLoop();
 
-  return { undo() {}, destroy() { if (rafId) cancelAnimationFrame(rafId); } };
+  return {
+    undo() {},
+    setPaused(nextPaused) {
+      const next = Boolean(nextPaused);
+      if (destroyed || next === paused) return;
+      paused = next;
+      if (paused) {
+        stopLoop();
+      } else {
+        lastTs = 0;
+        if (!gameOver && !won) startLoop();
+      }
+    },
+    destroy() {
+      destroyed = true;
+      paused = true;
+      stopLoop();
+    },
+  };
 };

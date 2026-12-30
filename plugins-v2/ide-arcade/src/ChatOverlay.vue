@@ -297,7 +297,7 @@ defineExpose({ blurInputs })
     </form>
   </div>
 
-  <!-- 悬浮覆盖层：全 19 款游戏 + 房间大厅通用 -->
+  <!-- 悬浮覆盖层：全部游戏与房间大厅通用 -->
   <div v-else class="chat-overlay-root">
     <!-- 顶部弹幕气泡（点击穿透，不挡棋盘/牌桌） -->
     <div v-if="danmakuEnabled && danmakuItems.length" class="chat-danmaku-layer" aria-hidden="true">

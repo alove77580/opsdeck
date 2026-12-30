@@ -103,6 +103,8 @@ window.Games.create2048 = function (ctx) {
   let oppScore = 0;
   let oppOver = false;
   let aiInterval = null;
+  let paused = false;
+  let destroyed = false;
 
   const wrap = document.createElement("div");
   wrap.className = "g2048-wrap";
@@ -172,7 +174,7 @@ window.Games.create2048 = function (ctx) {
   }
 
   function stepPlayer(dir) {
-    if (gameOver || ctx.isStealth()) return;
+    if (paused || destroyed || gameOver || ctx.isStealth()) return;
     const res = moveGrid(grid, dir);
     if (!res.moved) return;
 
@@ -243,14 +245,24 @@ window.Games.create2048 = function (ctx) {
     renderAll();
   }
 
-  if (ctx.mode === "ai") {
+  function stopAiTimer() {
+    if (aiInterval !== null) {
+      clearInterval(aiInterval);
+      aiInterval = null;
+    }
+  }
+
+  function startAiTimer() {
+    if (ctx.mode !== "ai" || destroyed || paused || gameOver || oppOver || aiInterval !== null) return;
     aiInterval = setInterval(() => {
-      if (!ctx.isStealth() && !gameOver && Math.random() < 0.85) stepAi();
+      if (!destroyed && !paused && !ctx.isStealth() && !gameOver && !oppOver && Math.random() < 0.85) stepAi();
     }, 580);
   }
 
+  startAiTimer();
+
   function onKeyDown(e) {
-    if (ctx.isStealth()) return;
+    if (paused || destroyed || ctx.isStealth()) return;
     const map = {
       ArrowUp: "up", KeyW: "up",
       ArrowDown: "down", KeyS: "down",
@@ -269,15 +281,27 @@ window.Games.create2048 = function (ctx) {
 
   return {
     undo() {
-      if (!prevSnap) return;
+      if (paused || destroyed || !prevSnap) return;
       grid = prevSnap.grid;
       score = prevSnap.score;
       prevSnap = null;
       gameOver = false;
+      startAiTimer();
       renderAll();
       ctx.log("grid2048.undo() executed.", "warn");
     },
+    setPaused(nextPaused) {
+      const next = Boolean(nextPaused);
+      if (destroyed || next === paused) return;
+      paused = next;
+      if (paused) {
+        stopAiTimer();
+      } else {
+        if (ctx.mode === "ai" && !gameOver && !oppOver) startAiTimer();
+      }
+    },
     onRemoteAction(payload, actionType) {
+      if (destroyed) return;
       if (actionType && actionType !== "score_sync") return;
       if (
         payload &&
@@ -285,18 +309,18 @@ window.Games.create2048 = function (ctx) {
         payload.grid.length === 4 &&
         payload.grid.every((row) => Array.isArray(row) && row.length === 4)
       ) {
-        oppGrid = payload.grid;
+        // 暂停回放期间照常同步对手棋盘与得分，不启动 AI 定时器
+        oppGrid = payload.grid.map((row) => row.slice());
         oppScore = Number.isFinite(payload.score) ? payload.score : 0;
         oppOver = Boolean(payload.gameOver);
         renderAll();
       }
     },
     destroy() {
+      destroyed = true;
+      paused = true;
       window.removeEventListener("keydown", onKeyDown);
-      if (aiInterval) {
-        clearInterval(aiInterval);
-        aiInterval = null;
-      }
+      stopAiTimer();
     },
   };
 };

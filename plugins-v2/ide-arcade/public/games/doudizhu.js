@@ -57,7 +57,49 @@ window.Games.createDoudizhu = function (ctx) {
   let winnerSeat = deal.winnerSeat ?? -1;
   let selectedIds = new Set();
   let aiTimer = null;
+  let pendingAi = null; // 待执行的 AI 托管任务：{ fn, key, remainingMs, startedAt }
+  let paused = false;
+  let destroyed = false;
   let reported = false;
+
+  // 暂停或销毁期间统一拦截出站联机消息
+  function safeSendAction(payload, actionType) {
+    if (paused || destroyed || typeof ctx.sendAction !== "function") return;
+    ctx.sendAction(payload, actionType);
+  }
+
+  function clearPendingAi() {
+    if (aiTimer) {
+      clearTimeout(aiTimer);
+      aiTimer = null;
+    }
+    pendingAi = null;
+  }
+
+  function pausePendingAi() {
+    if (aiTimer) {
+      clearTimeout(aiTimer);
+      aiTimer = null;
+    }
+    if (pendingAi && pendingAi.startedAt !== null) {
+      const elapsed = Date.now() - pendingAi.startedAt;
+      pendingAi.remainingMs = Math.max(0, pendingAi.remainingMs - elapsed);
+      pendingAi.startedAt = null;
+    }
+  }
+
+  function startPendingAiTimer() {
+    if (paused || destroyed || phase === "gameover" || !pendingAi || aiTimer) return;
+    pendingAi.startedAt = Date.now();
+    const waitMs = Math.max(0, pendingAi.remainingMs);
+    aiTimer = setTimeout(() => {
+      const task = pendingAi;
+      aiTimer = null;
+      pendingAi = null;
+      if (paused || destroyed || phase === "gameover" || !task) return;
+      task.fn();
+    }, waitMs);
+  }
 
   const myRole = ctx.myRole || ctx.role || (ctx.seat === 0 ? "host" : "guest");
   const isHost = myRole === "host";
@@ -399,7 +441,7 @@ window.Games.createDoudizhu = function (ctx) {
     // 绑定选牌点击
     tableEl.querySelectorAll("#ddz-hand-area .ddz-card").forEach((node) => {
       node.addEventListener("click", () => {
-        if (!isMyTurn || phase !== "playing") return;
+        if (paused || destroyed || !isMyTurn || phase !== "playing") return;
         const cid = Number(node.dataset.cid);
         if (selectedIds.has(cid)) selectedIds.delete(cid);
         else selectedIds.add(cid);
@@ -418,6 +460,7 @@ window.Games.createDoudizhu = function (ctx) {
 
     if (hintBtn) {
       hintBtn.addEventListener("click", () => {
+        if (paused || destroyed) return;
         const prev = lastPlay && lastPlay.seat !== turn ? lastPlay.pattern : null;
         const suggestion = findBeatingPlay(hands[turn], prev);
         selectedIds.clear();
@@ -432,6 +475,7 @@ window.Games.createDoudizhu = function (ctx) {
 
     if (playBtn) {
       playBtn.addEventListener("click", () => {
+        if (paused || destroyed) return;
         const chosen = hands[turn].filter((c) => selectedIds.has(c.id));
         const pat = analyzePattern(chosen);
         const prev = lastPlay && lastPlay.seat !== turn ? lastPlay.pattern : null;
@@ -453,7 +497,8 @@ window.Games.createDoudizhu = function (ctx) {
   }
 
   function applyAuthoritativeState(state) {
-    if (!state || !Array.isArray(state.hands)) return;
+    if (destroyed || !state || !Array.isArray(state.hands)) return;
+    // 暂停期间仍同步权威牌局状态，AI 行动由 scheduleAiIfNeeded 延后至恢复
     hands = state.hands.map((h) => sortHand(h));
     kitty = Array.isArray(state.kitty) ? state.kitty.slice() : kitty;
     phase = state.phase || phase;
@@ -470,11 +515,12 @@ window.Games.createDoudizhu = function (ctx) {
   }
 
   function applyAction(act, fromRemote = false) {
-    if (phase === "gameover" || !act) return;
+    if (destroyed || phase === "gameover" || !act) return;
+    if (!fromRemote && paused) return;
 
     // 服务端权威模式下，本地出牌/叫地主直接发送指令给服务端校验，等待按座位裁剪的 auth_state 推送
     if (isAuthoritative && !fromRemote) {
-      ctx.sendAction(act, "move");
+      safeSendAction(act, "move");
       return;
     }
 
@@ -551,23 +597,28 @@ window.Games.createDoudizhu = function (ctx) {
     render();
 
     if (!fromRemote && ctx.mode === "online") {
-      ctx.sendAction(act, "move");
+      safeSendAction(act, "move");
     }
 
     scheduleAiIfNeeded();
   }
 
-  function scheduleAiIfNeeded() {
-    if (aiTimer) clearTimeout(aiTimer);
-    if (phase === "gameover") return;
-    if (!isAiSeat(turn)) return;
-    // 联机模式仅由房主端触发托管 AI 并广播，避免重复出牌
-    if (ctx.mode === "online" && !isHost) return;
+  function scheduleAiIfNeeded(preserveIfSameState = false) {
+    if (destroyed || phase === "gameover" || !isAiSeat(turn) || (ctx.mode === "online" && !isHost)) {
+      clearPendingAi();
+      return;
+    }
+    const key = `${phase}:${turn}:${landlord}:${lastPlay ? lastPlay.seat : -1}`;
+    if (preserveIfSameState && pendingAi && pendingAi.key === key) {
+      if (!paused) startPendingAiTimer();
+      return;
+    }
+    clearPendingAi();
 
-    aiTimer = setTimeout(() => {
+    const fn = () => {
       if (isAuthoritative) {
         // 联机权威模式下，由服务端根据隐藏的真实 AI 手牌决策，避免任何客户端窥牌
-        ctx.sendAction({}, "ai_step");
+        safeSendAction({}, "ai_step");
         return;
       }
       if (phase === "bidding") {
@@ -589,7 +640,14 @@ window.Games.createDoudizhu = function (ctx) {
           applyAction({ type: "pass", seat: turn }, ctx.mode !== "online");
         }
       }
-    }, 1150 + Math.floor(Math.random() * 600));
+    };
+    pendingAi = {
+      fn,
+      key,
+      remainingMs: 1150 + Math.floor(Math.random() * 600),
+      startedAt: null,
+    };
+    if (!paused) startPendingAiTimer();
   }
 
   render();
@@ -597,9 +655,12 @@ window.Games.createDoudizhu = function (ctx) {
 
   return {
     undo() {
+      if (paused || destroyed) return;
       ctx.log("斗地主暂不支持悔棋。", "warn");
     },
     onRemoteAction(payload, actionType) {
+      if (destroyed) return;
+      // 暂停期间仍应用远端动作，仅延后 AI 定时出牌
       if (actionType && actionType !== "move") return;
       if (payload) applyAction(payload, true);
     },
@@ -607,14 +668,26 @@ window.Games.createDoudizhu = function (ctx) {
       applyAuthoritativeState(state);
     },
     onPeerReady() {
+      if (destroyed) return;
       render();
-      scheduleAiIfNeeded();
+      scheduleAiIfNeeded(true);
+    },
+    setPaused(nextPaused) {
+      const next = Boolean(nextPaused);
+      if (destroyed || next === paused) return;
+      paused = next;
+      if (paused) {
+        pausePendingAi();
+      } else if (phase !== "gameover" && isAiSeat(turn) && (ctx.mode !== "online" || isHost)) {
+        if (pendingAi) startPendingAiTimer();
+        else scheduleAiIfNeeded();
+      } else {
+        clearPendingAi();
+      }
     },
     destroy() {
-      if (aiTimer) {
-        clearTimeout(aiTimer);
-        aiTimer = null;
-      }
+      destroyed = true;
+      clearPendingAi();
     },
   };
 };

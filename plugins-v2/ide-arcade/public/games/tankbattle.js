@@ -16,6 +16,8 @@ window.Games.createTankBattle = function (ctx) {
   let wave = 1, enemiesLeft = 12, spawnTimer = 1, freezeTimer = 0, fortTimer = 0, gameOver = false, banner = "";
   const keys = {};
   let rafId = null, lastTs = 0, syncTimer = null;
+  let paused = false, destroyed = false;
+  let syncBusy = false, lastSentKey = "", lastSentAt = 0;
 
   const wrap = document.createElement("div");
   wrap.className = "pk-wrap";
@@ -399,17 +401,61 @@ window.Games.createTankBattle = function (ctx) {
     }
   }
 
+  function stopLoop() {
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+  }
+
+  function startLoop() {
+    if (destroyed || paused || rafId !== null) return;
+    lastTs = 0;
+    rafId = requestAnimationFrame(loop);
+  }
+
+  function stopSync() {
+    if (syncTimer !== null) {
+      clearInterval(syncTimer);
+      syncTimer = null;
+    }
+  }
+
+  function startSync() {
+    if (!isOnline || destroyed || paused || gameOver || syncTimer !== null) return;
+    syncTimer = setInterval(async () => {
+      if (syncBusy || destroyed || paused || gameOver || ctx.isStealth()) return;
+      const p = players[myIdx];
+      if (!p) return;
+      const x = Math.round(p.x), y = Math.round(p.y);
+      const key = `${x}:${y}:${p.dir}:${p.alive ? 1 : 0}`;
+      const now = Date.now();
+      if (key === lastSentKey && now - lastSentAt < 1000) return;
+      syncBusy = true;
+      lastSentKey = key;
+      lastSentAt = now;
+      try { await ctx.sendAction({ idx: myIdx, x, y, dir: p.dir, alive: p.alive }, "pvp_state"); }
+      catch { /* ignore relay errors */ }
+      finally { syncBusy = false; }
+    }, 95);
+  }
+
   function loop(ts) {
+    if (destroyed || paused) {
+      rafId = null;
+      return;
+    }
     if (!lastTs) lastTs = ts;
     const dt = Math.min((ts - lastTs) / 1000, 0.05);
     lastTs = ts;
     update(dt);
     draw();
-    rafId = requestAnimationFrame(loop);
+    if (!destroyed && !paused) rafId = requestAnimationFrame(loop);
+    else rafId = null;
   }
 
   function onKeyDown(e) {
-    if (ctx.isStealth()) return;
+    if (paused || destroyed || ctx.isStealth()) return;
     if (["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.code)) e.preventDefault();
     keys[e.code] = true;
   }
@@ -417,40 +463,49 @@ window.Games.createTankBattle = function (ctx) {
   window.addEventListener("keydown", onKeyDown);
   window.addEventListener("keyup", onKeyUp);
   document.getElementById("tk-restart").addEventListener("click", () => {
+    if (paused || destroyed) return;
     initStage(1, false);
+    lastSentKey = "";
+    startLoop();
+    startSync();
     if (isOnline) ctx.sendAction({}, "tk_reset");
   });
 
-  if (isOnline) {
-    let busy = false;
-    let lastSentKey = "";
-    let lastSentAt = 0;
-    syncTimer = setInterval(async () => {
-      if (busy || gameOver || ctx.isStealth()) return;
-      const p = players[myIdx];
-      if (!p) return;
-      const x = Math.round(p.x), y = Math.round(p.y);
-      const key = `${x}:${y}:${p.dir}:${p.alive ? 1 : 0}`;
-      const now = Date.now();
-      if (key === lastSentKey && now - lastSentAt < 1000) return;
-      busy = true;
-      lastSentKey = key;
-      lastSentAt = now;
-      try { await ctx.sendAction({ idx: myIdx, x, y, dir: p.dir, alive: p.alive }, "pvp_state"); }
-      catch { /* ignore relay errors */ }
-      finally { busy = false; }
-    }, 95);
-  }
-
   initStage(1, false);
-  rafId = requestAnimationFrame(loop);
+  startLoop();
+  startSync();
 
   return {
     undo() {},
+    setPaused(nextPaused) {
+      const next = Boolean(nextPaused);
+      if (destroyed || next === paused) return;
+      paused = next;
+      if (paused) {
+        for (const k of Object.keys(keys)) keys[k] = false;
+        stopLoop();
+        stopSync();
+      } else {
+        lastTs = 0;
+        if (!gameOver) {
+          startLoop();
+          startSync();
+        }
+      }
+    },
     onRemoteAction(payload, type) {
-      if (!payload) return;
+      if (destroyed || !payload) return;
       if (type === "tk_reset") {
+        // 暂停回放期间仍重置战场，但保持循环与同步停止直到恢复
         initStage(1, false);
+        lastSentKey = "";
+        lastSentAt = 0;
+        if (!paused) {
+          startLoop();
+          startSync();
+        } else {
+          draw();
+        }
         return;
       }
       if (!Number.isInteger(payload.idx) || !players[payload.idx] || payload.idx === myIdx) return;
@@ -460,16 +515,21 @@ window.Games.createTankBattle = function (ctx) {
         if (Number.isFinite(payload.y)) target.y = Math.max(0, Math.min(H - target.h, payload.y));
         if (Number.isInteger(payload.dir) && payload.dir >= 0 && payload.dir <= 3) target.dir = payload.dir;
         if (typeof payload.alive === "boolean") target.alive = payload.alive;
+        updateHud();
+        if (paused) draw();
       } else if (type === "tk_fire") {
         if (Number.isFinite(payload.x)) target.x = Math.max(0, Math.min(W - target.w, payload.x));
         if (Number.isFinite(payload.y)) target.y = Math.max(0, Math.min(H - target.h, payload.y));
         if (Number.isInteger(payload.dir) && payload.dir >= 0 && payload.dir <= 3) target.dir = payload.dir;
         fireTank(target, true, false);
+        if (paused) draw();
       }
     },
     destroy() {
-      if (rafId) cancelAnimationFrame(rafId);
-      if (syncTimer) clearInterval(syncTimer);
+      destroyed = true;
+      paused = true;
+      stopLoop();
+      stopSync();
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     },

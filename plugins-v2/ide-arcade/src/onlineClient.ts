@@ -49,6 +49,16 @@ export interface OutgoingInvite {
   expiresAt: number
 }
 
+/**
+ * 房主全员伪装暂停权威状态快照（由新版宿主维护并随房间快照下发）。
+ */
+export interface BossControlState {
+  roundId: number
+  controlSeq: number
+  paused: boolean
+  ts: number
+}
+
 export interface RoomSnapshot {
   roomId: string
   roomCode: string
@@ -63,6 +73,7 @@ export interface RoomSnapshot {
   mySeat: number
   phase: 'lobby' | 'playing'
   roundId?: number
+  bossControl?: BossControlState | null
   fillWithAi: boolean
   members: RoomMember[]
   invites: OutgoingInvite[]
@@ -481,8 +492,15 @@ export class OnlineLanClient {
     return (await this.requireLan().startGame({ initData })) as { room: RoomSnapshot }
   }
 
-  async sendAction(actionType: string, payload: unknown): Promise<{ ok: boolean; throttled?: boolean }> {
-    return (await this.requireLan().sendAction({ actionType, payload })) as { ok: boolean; throttled?: boolean }
+  async sendAction(
+    actionType: string,
+    payload: unknown
+  ): Promise<{ ok: boolean; throttled?: boolean; bossControl?: BossControlState }> {
+    return (await this.requireLan().sendAction({ actionType, payload })) as {
+      ok: boolean
+      throttled?: boolean
+      bossControl?: BossControlState
+    }
   }
 
   async endGame(reason?: string): Promise<{ room: RoomSnapshot }> {

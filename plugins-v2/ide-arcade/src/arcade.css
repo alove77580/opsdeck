@@ -2545,7 +2545,7 @@ body[data-theme="jsdesign"] .sp-board {
   box-shadow: 0 0 0 2px #facc15;
 }
 
-/* ================= 天天酷跑 & CS枪击 通用画布样式 ================= */
+/* ================= 天天酷跑画布样式 ================= */
 .pk-wrap {
   display: flex;
   flex-direction: column;
@@ -2573,8 +2573,7 @@ body[data-theme="jsdesign"] .sp-board {
   font-weight: 700;
 }
 
-.pk-canvas,
-.cs-canvas {
+.pk-canvas {
   width: 100%;
   max-width: 680px;
   height: auto;
@@ -2582,21 +2581,6 @@ body[data-theme="jsdesign"] .sp-board {
   border: 1px solid var(--border);
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.3);
   display: block;
-}
-
-.cs3d-canvas {
-  width: 100%;
-  max-width: 900px;
-  height: auto;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.35);
-  display: block;
-  cursor: crosshair;
-}
-
-.cs-canvas {
-  cursor: none;
 }
 
 .pk-controls {
@@ -2613,73 +2597,7 @@ body[data-theme="jsdesign"] .sp-board {
   color: var(--text-muted);
 }
 
-/* ================= CS:GO 买枪商店浮层 ================= */
-.csg-stage-wrap {
-  position: relative;
-  width: 100%;
-  max-width: 900px;
-}
-
-.csg-buy-modal {
-  position: absolute;
-  inset: 16px;
-  background: rgba(15, 23, 42, 0.94);
-  border: 1px solid #475569;
-  border-radius: 8px;
-  padding: 14px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  color: #f1f5f9;
-  z-index: 15;
-}
-
-.csg-buy-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  font-size: 13px;
-}
-
-.csg-buy-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
-  flex: 1;
-}
-
-.csg-buy-item {
-  background: #1e293b;
-  border: 1px solid #334155;
-  border-radius: 6px;
-  padding: 8px;
-  color: #f8fafc;
-  cursor: pointer;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 3px;
-  font-family: inherit;
-  font-size: 12px;
-}
-
-.csg-buy-item:hover:not(:disabled) {
-  border-color: #38bdf8;
-  background: #273549;
-}
-
-.csg-buy-item:disabled {
-  opacity: 0.42;
-  cursor: not-allowed;
-}
-
-.csg-buy-item small {
-  color: #94a3b8;
-  font-size: 10.5px;
-}
-
-
-/* ================= 全局游戏内 UI 精致美化（保留 CS:GO 与 Esc 伪装不变） ================= */
+/* ================= 全局游戏内 UI 精致美化（保留 Esc 伪装） ================= */
 .pk-wrap {
   display: flex;
   flex-direction: column;
@@ -3046,26 +2964,6 @@ body[data-theme="jsdesign"] .sp-board {
 .arcade-root { flex: 1 1 auto; min-height: 0; width: 100%; overflow: hidden; }
 .arcade-root .vscode-app { height: 100%; width: 100%; }
 
-/* CS 3D tactical launcher inside IDE stage */
-.cs3d-launcher { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; padding: 24px; background: radial-gradient(circle at 20% 20%, rgba(255,179,71,0.12), transparent 50%), radial-gradient(circle at 80% 80%, rgba(56,189,248,0.08), transparent 45%), #0b0d0f; color: #e8e4da; overflow: auto; }
-.cs3d-card { width: min(680px, 100%); background: rgba(20, 24, 27, 0.92); border: 1px solid rgba(232, 228, 218, 0.16); border-top: 3px solid #ffb347; border-radius: 6px; padding: 28px; box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5); display: flex; flex-direction: column; gap: 18px; }
-.cs3d-card-eyebrow { display: flex; align-items: center; gap: 10px; font-size: 11px; letter-spacing: .16em; color: #8d9aa3; text-transform: uppercase; }
-.cs3d-card-tag { padding: 3px 8px; background: #ffb347; color: #0b0d0f; font-weight: 800; border-radius: 2px; letter-spacing: .06em; }
-.cs3d-card h2 { font-size: 26px; font-weight: 800; letter-spacing: .04em; color: #e8e4da; margin: 0; }
-.cs3d-card-desc { font-size: 13px; line-height: 1.65; color: rgba(232, 228, 218, 0.78); margin: 0; }
-.cs3d-opts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
-.cs3d-opt-box { background: rgba(11, 13, 15, 0.65); border: 1px solid rgba(232, 228, 218, 0.14); border-radius: 4px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
-.cs3d-opt-box label { font-size: 11px; color: #8d9aa3; letter-spacing: .06em; }
-.cs3d-opt-row { display: flex; gap: 6px; flex-wrap: wrap; }
-.cs3d-pill { appearance: none; border: 1px solid rgba(232, 228, 218, 0.22); background: transparent; color: rgba(232, 228, 218, 0.85); padding: 4px 10px; border-radius: 3px; font-size: 12px; cursor: pointer; font-family: inherit; }
-.cs3d-pill:hover { border-color: #ffb347; color: #fff; }
-.cs3d-pill.active { background: #ffb347; border-color: #ffb347; color: #0b0d0f; font-weight: 700; }
-.cs3d-launch-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.cs3d-launch-btn { appearance: none; background: #ffb347; color: #0b0d0f; border: 0; padding: 11px 26px; font-size: 14px; font-weight: 800; letter-spacing: .08em; border-radius: 4px; cursor: pointer; font-family: inherit; }
-.cs3d-launch-btn:hover { background: #ffc977; }
-.cs3d-launch-note { font-size: 11px; color: #8d9aa3; }
-.cs3d-keys { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 14px; padding-top: 12px; border-top: 1px solid rgba(232, 228, 218, 0.12); font-size: 12px; color: rgba(232, 228, 218, 0.72); }
-.cs3d-keys kbd { display: inline-block; padding: 1px 5px; margin-right: 4px; border: 1px solid rgba(232, 228, 218, 0.3); border-radius: 2px; font-size: 10px; color: #ffb347; background: rgba(11, 13, 15, 0.7); }
 .stats-row { display: flex; justify-content: space-between; align-items: center; padding: 5px 8px; border-bottom: 1px solid rgba(255,255,255,0.06); font-size: 12px; gap: 8px; }
 .stats-row:last-child { border-bottom: 0; }
 .stats-badge { padding: 1px 6px; border-radius: 3px; font-size: 10px; font-weight: 600; }
