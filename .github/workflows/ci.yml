@@ -90,6 +90,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+          cache: npm
+          cache-dependency-path: plugins-v2/release-preflight/package-lock.json
+      - name: 安装发布前体检器插件依赖
+        working-directory: plugins-v2/release-preflight
+        run: npm ci --no-audit --no-fund
       - run: node --test tests/batch1_scripts.test.cjs tests/mac_plugins.test.cjs tests/nginx_manager_plugin.test.mjs tests/release_preflight_plugin.test.mjs tests/ops_toolbox_plugin.test.mjs
 
   plugins:
