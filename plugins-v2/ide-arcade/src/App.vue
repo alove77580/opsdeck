@@ -228,6 +228,10 @@ const crumbText = computed(() => {
   return brand.value.crumbPrefix + (brand.value.files[currentGameKey.value] || currentMeta.value.themeFiles.vscode)
 })
 
+const windowTitleText = computed(() => brand.value.appName)
+
+const windowSubtitleText = computed(() => (stealthMode.value ? brand.value.stealthTab : brand.value.project))
+
 const titlebarFileText = computed(() => {
   if (stealthMode.value) return `${brand.value.project} — ${brand.value.stealthTab}`
   return `${brand.value.project} — ${brand.value.files[currentGameKey.value] || currentMeta.value.themeFiles.vscode}`
@@ -317,6 +321,7 @@ function syncBodyFlags(): void {
   document.body.dataset.theme = currentTheme.value
   document.body.classList.toggle('stealth-mode', stealthMode.value)
   document.body.classList.toggle('solo-only-game', isSoloOnly.value)
+  document.title = `${windowTitleText.value} — ${windowSubtitleText.value}`
 }
 
 function computeEffectiveStatus(): PresenceStatus {
@@ -1534,8 +1539,8 @@ onBeforeUnmount(() => {
     <PluginWindowChrome
       plugin-id="cn.opsdeck.ide-arcade"
       window-id="main"
-      title="云舵 · 摸鱼游戏中心"
-      subtitle="后台常驻零 GPU 侦测 · 关闭释放内存"
+      :title="windowTitleText"
+      :subtitle="windowSubtitleText"
       icon="grid"
     />
 
@@ -2071,7 +2076,7 @@ onBeforeUnmount(() => {
             <!-- 视图 4：插件说明 -->
             <div class="side-view" :class="{ active: activeSide === 'info' }">
               <div class="guide-doc">
-                <h4>// 云舵摸鱼游戏中心 (v1.1.0)</h4>
+                <h4>// 云舵摸鱼游戏中心 (v1.1.1)</h4>
                 <p>内置 <strong>19 款</strong>经典休闲与棋牌游戏，支持单机 AI、本地双人同屏以及 <strong>原生局域网联机</strong>。</p>
                 <h4>// 局域网自动发现与邀请</h4>
                 <p>自动发现同网段在线同事，支持手动输入 <code>IP</code> 或 <code>IP:端口</code> 探测（适应企业 Wi-Fi 隔离）。房主可建房、查看实时邀请回执、开启 AI 补位（斗地主/麻将/泡泡堂等）。</p>
