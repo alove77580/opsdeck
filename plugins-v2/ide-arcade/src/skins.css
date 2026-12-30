@@ -1,0 +1,2321 @@
+/* 作者：Lethe；创建日期：2026-12-30。 */
+/* IDE Arcade 皮肤精修层（在 main.ts 中紧随 arcade.css 导入）
+ * 覆盖范围：单层原生标题栏与窗口控制、IntelliJ IDEA New UI、VS Code Dark Modern、
+ * Figma、即时设计、StealthCodeView 语法高亮、Design 标尺画板与响应式规则。
+ */
+
+/* ================= 1. 单层原生标题栏、窗口控制与隐身/暂停层 ================= */
+.arcade-root .titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 0 0 0 10px;
+  min-width: 0;
+  flex-shrink: 0;
+  position: relative;
+  user-select: none;
+}
+
+.titlebar-drag {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: default;
+}
+
+.arcade-root .titlebar-left,
+.arcade-root .titlebar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.arcade-root .titlebar-center {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 10px;
+}
+
+.arcade-root .editor-surface,
+.arcade-root .stage-container {
+  position: relative;
+}
+
+/* 右侧贴边窗口控制按钮组 */
+.win-controls-group {
+  display: flex;
+  align-items: stretch;
+  height: 100%;
+  flex-shrink: 0;
+  margin-left: 2px;
+}
+
+.win-ctrl-btn {
+  width: 42px;
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: #cccccc;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.win-ctrl-btn svg {
+  width: 12px;
+  height: 12px;
+  stroke: currentColor;
+  fill: none;
+  display: block;
+  pointer-events: none;
+}
+
+.win-ctrl-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+}
+
+.win-ctrl-btn:active {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.win-ctrl-close:hover {
+  background: #e81123;
+  color: #ffffff;
+}
+
+.win-ctrl-close:hover svg {
+  stroke: #ffffff;
+}
+
+.win-ctrl-close:active {
+  background: #c50f1f;
+}
+
+/* 浅色标题栏窗口按钮（即时设计） */
+body[data-theme="jsdesign"] .win-ctrl-btn {
+  color: #4e5969;
+}
+
+body[data-theme="jsdesign"] .win-ctrl-btn:hover {
+  background: rgba(0, 0, 0, 0.06);
+  color: #1d2129;
+}
+
+body[data-theme="jsdesign"] .win-ctrl-btn:active {
+  background: rgba(0, 0, 0, 0.1);
+}
+
+body[data-theme="jsdesign"] .win-ctrl-close:hover {
+  background: #e81123;
+  color: #ffffff;
+}
+
+body[data-theme="jsdesign"] .win-ctrl-close:hover svg {
+  stroke: #ffffff;
+}
+
+/* 伪装模式统一隐藏（沿用 arcade.css 隐身规则的 !important 级别） */
+body.stealth-mode .stealth-hide,
+body.stealth-mode #theme-select,
+body.stealth-mode #btn-stealth-toggle,
+body.stealth-mode #btn-boss-stealth,
+body.stealth-mode .game-only-section,
+body.stealth-mode .act-badge,
+body.stealth-mode .chat-overlay-root,
+body.stealth-mode .chat-toolbar-group,
+body.stealth-mode .boss-pause-overlay {
+  display: none !important;
+}
+
+/* 低调房主老板键切换按钮 */
+.boss-stealth-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: #9da0a8;
+  font-size: 11px;
+  font-family: inherit;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.boss-stealth-btn svg {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+}
+
+.boss-stealth-btn:hover {
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(255, 255, 255, 0.24);
+  color: #e5e7eb;
+}
+
+.boss-stealth-btn.is-active {
+  background: rgba(53, 116, 240, 0.18);
+  border-color: rgba(53, 116, 240, 0.45);
+  color: #8ab4f8;
+}
+
+body[data-theme="jsdesign"] .boss-stealth-btn,
+body[data-theme="design"] .editor-column .boss-stealth-btn {
+  border-color: rgba(0, 0, 0, 0.12);
+  background: rgba(0, 0, 0, 0.04);
+  color: #4e5969;
+}
+
+body[data-theme="jsdesign"] .boss-stealth-btn:hover,
+body[data-theme="design"] .editor-column .boss-stealth-btn:hover {
+  background: rgba(0, 0, 0, 0.08);
+  border-color: rgba(0, 0, 0, 0.2);
+  color: #1d2129;
+}
+
+body[data-theme="jsdesign"] .boss-stealth-btn.is-active,
+body[data-theme="design"] .editor-column .boss-stealth-btn.is-active {
+  background: #e8f3ff;
+  border-color: rgba(51, 112, 255, 0.42);
+  color: #3370ff;
+}
+
+/* 房主暂停遮罩（仅非伪装模式可见，拦截棋盘点击） */
+.boss-pause-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(15, 17, 21, 0.62);
+  backdrop-filter: blur(4px);
+}
+
+.boss-pause-card {
+  min-width: 260px;
+  max-width: 360px;
+  padding: 20px 24px;
+  border-radius: 10px;
+  background: #23262c;
+  border: 1px solid #3c4048;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.48);
+  color: #dfe1e5;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  font-family: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+.boss-pause-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.08);
+  color: #9da0a8;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 2px;
+}
+
+.boss-pause-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: #f0f2f5;
+}
+
+.boss-pause-desc {
+  font-size: 12px;
+  color: #9da0a8;
+  line-height: 1.5;
+}
+
+body[data-theme="design"] .boss-pause-overlay,
+body[data-theme="jsdesign"] .boss-pause-overlay {
+  background: rgba(15, 23, 42, 0.34);
+}
+
+body[data-theme="design"] .boss-pause-card,
+body[data-theme="jsdesign"] .boss-pause-card {
+  background: #ffffff;
+  border-color: #e5e6eb;
+  color: #1d2129;
+  box-shadow: 0 16px 40px rgba(15, 23, 42, 0.14);
+}
+
+body[data-theme="design"] .boss-pause-title,
+body[data-theme="jsdesign"] .boss-pause-title {
+  color: #1d2129;
+}
+
+body[data-theme="design"] .boss-pause-desc,
+body[data-theme="jsdesign"] .boss-pause-desc {
+  color: #4e5969;
+}
+
+body[data-theme="design"] .boss-pause-icon,
+body[data-theme="jsdesign"] .boss-pause-icon {
+  background: #f2f3f5;
+  color: #4e5969;
+}
+
+/* 跨主题共享结构默认隐藏，仅在对应皮肤中显示 */
+.idea-right-stripe,
+.idea-bottom-breadcrumbs,
+.idea-run-toolbar,
+.vsc-remote-badge {
+  display: none;
+}
+
+/* 侧栏顶部统一结构与图标动作区 */
+.arcade-root .sidebar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.sidebar-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.sidebar-act-btn {
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: #9da0a8;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: default;
+}
+
+.sidebar-act-btn svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.sidebar-act-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #dfe1e5;
+}
+
+body[data-theme="design"] .sidebar-act-btn,
+body[data-theme="jsdesign"] .sidebar-act-btn {
+  color: #6b7280;
+}
+
+body[data-theme="design"] .sidebar-act-btn:hover,
+body[data-theme="jsdesign"] .sidebar-act-btn:hover {
+  background: rgba(0, 0, 0, 0.06);
+  color: #1d2129;
+}
+
+/* 可折叠伪装目录树通用结构 */
+.stealth-tree-list {
+  list-style: none;
+  margin: 0;
+  padding: 2px 0;
+  font-family: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+.stealth-tree-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  margin: 1px 6px;
+  padding-left: calc(8px + var(--depth, 0) * 14px);
+  padding-right: 8px;
+  border-radius: 4px;
+  font-size: 13px;
+  color: #dfe1e5;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.stealth-tree-row:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.stealth-tree-row.is-active {
+  background: #2e436e;
+  color: #ffffff;
+}
+
+.st-chev {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #868a91;
+  font-size: 10px;
+  flex-shrink: 0;
+  transition: transform 120ms ease;
+}
+
+.st-chev.is-open {
+  transform: rotate(90deg);
+}
+
+.st-chev.is-empty {
+  visibility: hidden;
+}
+
+.st-icon {
+  width: 15px;
+  height: 15px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 9.5px;
+  font-weight: 700;
+  border-radius: 3px;
+}
+
+.st-icon.is-module {
+  background: #7c5dfa;
+  color: #ffffff;
+  font-size: 9px;
+}
+
+.st-icon.is-pkg,
+.st-icon.is-folder {
+  background: transparent;
+  color: #868a91;
+}
+
+.st-icon.is-class {
+  background: rgba(53, 116, 240, 0.22);
+  color: #56a8f5;
+  border: 1px solid rgba(86, 168, 245, 0.48);
+  border-radius: 50%;
+  font-size: 9px;
+}
+
+.st-icon.is-service,
+.st-icon.is-interface {
+  background: rgba(87, 150, 92, 0.22);
+  color: #6aab73;
+  border: 1px solid rgba(106, 171, 115, 0.48);
+  border-radius: 50%;
+  font-size: 9px;
+}
+
+.st-icon.is-ts {
+  background: transparent;
+  color: #3178c6;
+  font-size: 9px;
+  font-weight: 800;
+}
+
+.st-icon.is-frame,
+.st-icon.is-component {
+  background: transparent;
+  color: #7b61ff;
+}
+
+.st-icon.is-text {
+  background: transparent;
+  color: #6b7280;
+}
+
+.st-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.st-badge {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: #6f737a;
+  flex-shrink: 0;
+}
+
+/* 标签页内图标与关闭按钮 */
+.tab-file-ico {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.tab-close {
+  width: 16px;
+  height: 16px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: #868a91;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: 2px;
+  padding: 0;
+  font-size: 13px;
+  line-height: 1;
+  opacity: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: opacity 100ms ease, background-color 100ms ease, color 100ms ease;
+}
+
+.editor-tab.active .tab-close,
+.editor-tab:hover .tab-close {
+  opacity: 1;
+}
+
+.tab-close:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+
+/* 活动栏底部固定图标组 */
+.act-bottom {
+  margin-top: auto;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+/* ================= 2. IntelliJ IDEA New UI ================= */
+body[data-theme="idea"],
+body[data-theme="idea"] .arcade-root {
+  --bg-editor: #1e1f22;
+  --bg-sidebar: #2b2d30;
+  --bg-activity: #2b2d30;
+  --bg-titlebar: #2b2d30;
+  --bg-tab-inactive: #2b2d30;
+  --bg-panel: #1e1f22;
+  --border: #393b40;
+  --border-subtle: #393b40;
+  --status-blue: #2b2d30;
+  --status-purple: #2b2d30;
+  --text-main: #bcbec4;
+  --text-muted: #6f737a;
+}
+
+body[data-theme="idea"] .arcade-root .titlebar {
+  height: 40px;
+  background: #2b2d30;
+  border-bottom: 1px solid #393b40;
+  color: #dfe1e5;
+  font-family: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 12.5px;
+  overflow: hidden;
+}
+
+.arcade-root .titlebar {
+  overflow: hidden;
+}
+
+.arcade-root .titlebar-left,
+.arcade-root .titlebar-right {
+  min-width: 0;
+}
+
+.ij-config-pill > span {
+  max-width: 152px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ij-menu-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.ij-hamburger {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #ced0d6;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: default;
+}
+
+.ij-hamburger svg {
+  width: 16px;
+  height: 16px;
+}
+
+.ij-hamburger:hover {
+  background: #393b40;
+  color: #ffffff;
+}
+
+.ij-menu-item {
+  padding: 4px 6px;
+  border-radius: 5px;
+  font-size: 12px;
+  color: #ced0d6;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.ij-menu-item:hover {
+  background: #393b40;
+  color: #ffffff;
+}
+
+.ij-project-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 7px 0 4px;
+  border-radius: 6px;
+  color: #dfe1e5;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.ij-project-pill:hover {
+  background: #393b40;
+}
+
+.ij-project-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  background: linear-gradient(135deg, #5a78e8 0%, #38b2ac 100%);
+  color: #ffffff;
+  font-weight: 700;
+  font-size: 10.5px;
+  letter-spacing: -0.3px;
+  flex-shrink: 0;
+}
+
+.ij-project-badge.is-idea-grad {
+  background: linear-gradient(135deg, #fe315d 0%, #f97a12 52%, #087cfa 100%);
+}
+
+.ij-branch-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: transparent;
+  color: #dfe1e5;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.ij-branch-pill:hover {
+  background: #393b40;
+}
+
+.ij-branch-pill svg {
+  width: 14px;
+  height: 14px;
+  color: #9da0a8;
+  flex-shrink: 0;
+}
+
+.ij-toolbar-sep {
+  width: 1px;
+  height: 18px;
+  background: #393b40;
+  margin: 0 4px;
+  flex-shrink: 0;
+}
+
+body[data-theme="idea"] .arcade-root .ij-run-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-right: 0;
+  flex-shrink: 0;
+}
+
+body[data-theme="idea"] .arcade-root .ij-config-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: #393b40;
+  color: #dfe1e5;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: default;
+}
+
+body[data-theme="idea"] .arcade-root .ij-config-pill:hover {
+  background: #43454a;
+}
+
+body[data-theme="idea"] .arcade-root .ij-run-btn,
+body[data-theme="idea"] .arcade-root .ij-debug-btn,
+body[data-theme="idea"] .arcade-root .ij-tool-icon,
+.ij-more-btn,
+.ij-action-btn {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: default;
+  flex-shrink: 0;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+body[data-theme="idea"] .arcade-root .ij-run-btn svg,
+body[data-theme="idea"] .arcade-root .ij-debug-btn svg,
+body[data-theme="idea"] .arcade-root .ij-tool-icon svg,
+.ij-more-btn svg,
+.ij-action-btn svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+body[data-theme="idea"] .arcade-root .ij-run-btn {
+  color: #57965c;
+  background: transparent;
+}
+
+body[data-theme="idea"] .arcade-root .ij-run-btn:hover {
+  background: rgba(87, 150, 92, 0.16);
+}
+
+body[data-theme="idea"] .arcade-root .ij-debug-btn {
+  color: #db5860;
+  background: transparent;
+}
+
+body[data-theme="idea"] .arcade-root .ij-debug-btn:hover {
+  background: rgba(219, 88, 96, 0.16);
+}
+
+body[data-theme="idea"] .arcade-root .ij-tool-icon,
+.ij-more-btn,
+.ij-action-btn {
+  color: #9da0a8;
+}
+
+body[data-theme="idea"] .arcade-root .ij-tool-icon:hover,
+.ij-more-btn:hover,
+.ij-action-btn:hover {
+  background: #393b40;
+  color: #dfe1e5;
+}
+
+body[data-theme="idea"] .win-ctrl-btn {
+  color: #ced0d6;
+}
+
+body[data-theme="idea"] .win-ctrl-btn:hover {
+  background: #393b40;
+  color: #ffffff;
+}
+
+body[data-theme="idea"] .win-ctrl-close:hover {
+  background: #e81123;
+  color: #ffffff;
+}
+
+/* 双侧工具窗栏（左 Stripe + 右 Stripe） */
+body[data-theme="idea"] .arcade-root .activity-bar {
+  width: 40px;
+  background: #2b2d30;
+  border-right: 1px solid #393b40;
+  padding: 6px 0;
+  gap: 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+body[data-theme="idea"] .arcade-root .act-item {
+  width: 28px;
+  height: 28px;
+  border-left: none;
+  border-radius: 6px;
+  color: #9da0a8;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+}
+
+body[data-theme="idea"] .arcade-root .act-item:hover {
+  background: #393b40;
+  color: #dfe1e5;
+}
+
+body[data-theme="idea"] .arcade-root .act-item.active {
+  background: #3574f0;
+  color: #ffffff;
+  border-left-color: transparent;
+}
+
+body[data-theme="idea"] .arcade-root .act-item.active svg {
+  stroke: #ffffff;
+}
+
+body[data-theme="idea"] .idea-right-stripe {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 40px;
+  background: #2b2d30;
+  border-left: 1px solid #393b40;
+  padding: 6px 0;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.idea-stripe-btn {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #9da0a8;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: default;
+}
+
+.idea-stripe-btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+.idea-stripe-btn:hover {
+  background: #393b40;
+  color: #dfe1e5;
+}
+
+.idea-stripe-btn.active {
+  background: #3574f0;
+  color: #ffffff;
+}
+
+.idea-stripe-bottom {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+/* IDEA 侧边栏（252px） */
+body[data-theme="idea"] .arcade-root .sidebar {
+  width: 252px;
+  background: #2b2d30;
+  border-right: 1px solid #393b40;
+  color: #dfe1e5;
+  font-family: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+body[data-theme="idea"] .arcade-root .sidebar-header {
+  height: 34px;
+  padding: 0 8px 0 12px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0;
+  color: #dfe1e5;
+  border-bottom: 1px solid #393b40;
+}
+
+body[data-theme="idea"] .arcade-root .tree-section {
+  border-bottom: 1px solid #35373c;
+  padding: 4px 0;
+}
+
+body[data-theme="idea"] .arcade-root .file-tree li {
+  height: 24px;
+  margin: 1px 6px;
+  padding: 0 8px;
+  border-radius: 4px;
+  font-family: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 13px;
+  color: #dfe1e5;
+}
+
+body[data-theme="idea"] .arcade-root .file-tree li:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+body[data-theme="idea"] .arcade-root .file-tree li.active {
+  background: #2e436e;
+  color: #ffffff;
+  font-weight: 500;
+  border-radius: 4px;
+  margin: 1px 6px;
+  padding: 0 8px;
+}
+
+/* IDEA 编辑标签栏（38px） */
+body[data-theme="idea"] .arcade-root .editor-tabs {
+  height: 38px;
+  background: #2b2d30;
+  border-bottom: 1px solid #393b40;
+  padding: 0 2px;
+  gap: 0;
+  align-items: stretch;
+}
+
+body[data-theme="idea"] .arcade-root .editor-tab {
+  background: transparent;
+  color: #9da0a8;
+  border-right: none;
+  border-top: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  padding: 0 10px 0 12px;
+  gap: 6px;
+  font-family: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 12.5px;
+}
+
+body[data-theme="idea"] .arcade-root .editor-tab:hover {
+  background: rgba(255, 255, 255, 0.04);
+  color: #dfe1e5;
+}
+
+body[data-theme="idea"] .arcade-root .editor-tab.active {
+  background: #1e1f22;
+  color: #dfe1e5;
+  border-top: none;
+  border-bottom: 2px solid #3574f0;
+  font-weight: 500;
+}
+
+/* IDEA 伪装模式下隐藏顶部面包屑，改为底栏上方路径条 */
+body.stealth-mode[data-theme="idea"] .idea-hide-top-crumb {
+  display: none !important;
+}
+
+body.stealth-mode[data-theme="idea"] .idea-bottom-breadcrumbs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 12px;
+  background: #1e1f22;
+  border-top: 1px solid #393b40;
+  font-family: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 11.5px;
+  color: #868a91;
+  flex-shrink: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.ibc-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  color: #868a91;
+  cursor: default;
+}
+
+.ibc-item:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: #dfe1e5;
+}
+
+.ibc-item.is-current {
+  color: #bcbec4;
+}
+
+.ibc-sep {
+  color: #6f737a;
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+/* IDEA Run 控制台与左侧窄工具栏 */
+body[data-theme="idea"] .arcade-root .terminal-panel {
+  height: 112px;
+  background: #1e1f22;
+  border-top: 1px solid #393b40;
+}
+
+body.stealth-mode[data-theme="idea"] .arcade-root .terminal-panel {
+  height: 156px;
+}
+
+.idea-term-layout {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+body[data-theme="idea"] .idea-run-toolbar {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 28px;
+  padding: 6px 0;
+  background: #2b2d30;
+  border-right: 1px solid #393b40;
+  flex-shrink: 0;
+}
+
+.idea-run-tool {
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: #9da0a8;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: default;
+}
+
+.idea-run-tool svg {
+  width: 13px;
+  height: 13px;
+}
+
+.idea-run-tool:hover {
+  background: #393b40;
+  color: #dfe1e5;
+}
+
+.idea-run-tool.is-rerun {
+  color: #57965c;
+}
+
+.idea-run-tool.is-stop {
+  color: #db5860;
+}
+
+body[data-theme="idea"] .arcade-root .terminal-tabs {
+  height: 28px;
+  background: #2b2d30;
+  border-bottom: 1px solid #393b40;
+  font-family: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 12px;
+  color: #9da0a8;
+}
+
+body[data-theme="idea"] .arcade-root .term-tab {
+  height: 100%;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 2px;
+  border-bottom: 2px solid transparent;
+}
+
+body[data-theme="idea"] .arcade-root .term-tab.active {
+  color: #dfe1e5;
+  border-bottom: 2px solid #3574f0;
+  padding-bottom: 0;
+  font-weight: 500;
+}
+
+/* Spring Boot 启动日志着色 */
+.slog-scroll {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  padding: 2px 8px;
+}
+
+.slog-line {
+  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.56;
+  white-space: nowrap;
+}
+
+.slog-ts {
+  color: #7a7e85;
+  margin-right: 8px;
+}
+
+.slog-pfx {
+  margin-right: 8px;
+}
+
+.slog-spring {
+  color: #6aab73;
+  font-weight: 600;
+}
+
+.slog-info {
+  color: #bcbec4;
+}
+
+.slog-ok {
+  color: #6aab73;
+}
+
+.slog-warn {
+  color: #e5c07b;
+}
+
+.slog-err {
+  color: #f75464;
+}
+
+.slog-muted {
+  color: #7a7e85;
+}
+
+.slog-header {
+  color: #56a8f5;
+  font-weight: 600;
+}
+
+body.stealth-mode[data-theme="vscode"] .arcade-root .terminal-panel {
+  height: 162px;
+}
+
+body.stealth-mode[data-theme="idea"] .arcade-root .terminal-panel {
+  height: 176px;
+}
+
+/* IDEA 状态栏（24px） */
+body[data-theme="idea"] .arcade-root .statusbar,
+body[data-theme="idea"] .arcade-root .statusbar.stealth-active {
+  height: 24px;
+  background: #2b2d30;
+  border-top: 1px solid #393b40;
+  color: #9da0a8;
+  font-family: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 11.5px;
+  padding: 0 10px;
+}
+
+body[data-theme="idea"] .arcade-root .status-left,
+body[data-theme="idea"] .arcade-root .status-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.sb-metric {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #9da0a8;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.sb-mem-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.05);
+  color: #9da0a8;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ================= 3. VS Code Dark Modern ================= */
+body[data-theme="vscode"],
+body[data-theme="vscode"] .arcade-root {
+  --bg-editor: #1f1f1f;
+  --bg-sidebar: #181818;
+  --bg-activity: #181818;
+  --bg-titlebar: #181818;
+  --bg-tab-inactive: #181818;
+  --bg-panel: #181818;
+  --border: #2b2b2b;
+  --border-subtle: #2b2b2b;
+  --status-blue: #181818;
+  --status-purple: #181818;
+  --text-main: #cccccc;
+  --text-muted: #8b8b8b;
+}
+
+body[data-theme="vscode"] .arcade-root .titlebar {
+  height: 35px;
+  background: #181818;
+  border-bottom: 1px solid #2b2b2b;
+  color: #cccccc;
+  font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 12px;
+}
+
+body[data-theme="vscode"] .arcade-root .menu-bar {
+  gap: 2px;
+}
+
+body[data-theme="vscode"] .arcade-root .menu-bar span {
+  padding: 3px 7px;
+  border-radius: 4px;
+  font-size: 12px;
+  color: #cccccc;
+}
+
+body[data-theme="vscode"] .arcade-root .menu-bar span:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+body[data-theme="vscode"] .arcade-root .command-search {
+  max-width: 460px;
+  height: 22px;
+  background: #242424;
+  border: 1px solid #3c3c3c;
+  border-radius: 6px;
+  color: #cccccc;
+  font-size: 12px;
+}
+
+body[data-theme="vscode"] .arcade-root .command-search:hover {
+  background: #2a2a2a;
+  border-color: #4b4b4b;
+  color: #ffffff;
+}
+
+body[data-theme="vscode"] .arcade-root .activity-bar {
+  width: 48px;
+  background: #181818;
+  border-right: 1px solid #2b2b2b;
+  padding: 4px 0 6px;
+  gap: 2px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+body[data-theme="vscode"] .arcade-root .act-item {
+  width: 48px;
+  height: 44px;
+  border-left: 2px solid transparent;
+  color: #868686;
+}
+
+body[data-theme="vscode"] .arcade-root .act-item:hover {
+  color: #ffffff;
+}
+
+body[data-theme="vscode"] .arcade-root .act-item.active {
+  color: #ffffff;
+  border-left-color: #ffffff;
+}
+
+body[data-theme="vscode"] .arcade-root .sidebar {
+  width: 248px;
+  background: #181818;
+  border-right: 1px solid #2b2b2b;
+  color: #cccccc;
+}
+
+body[data-theme="vscode"] .arcade-root .sidebar-header {
+  height: 35px;
+  padding: 0 8px 0 16px;
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: 0.7px;
+  color: #cccccc;
+  border-bottom: 1px solid transparent;
+}
+
+body[data-theme="vscode"] .arcade-root .file-tree li {
+  height: 22px;
+  padding: 0 12px;
+  font-size: 13px;
+  color: #cccccc;
+}
+
+body[data-theme="vscode"] .arcade-root .file-tree li:hover {
+  background: #2a2d2e;
+}
+
+body[data-theme="vscode"] .arcade-root .file-tree li.active {
+  background: #04395e;
+  color: #ffffff;
+  font-weight: 400;
+}
+
+body[data-theme="vscode"] .stealth-tree-row {
+  height: 22px;
+  margin: 0;
+  border-radius: 0;
+  padding-left: calc(8px + var(--depth, 0) * 12px);
+  font-size: 13px;
+  color: #cccccc;
+}
+
+body[data-theme="vscode"] .stealth-tree-row:hover {
+  background: #2a2d2e;
+}
+
+body[data-theme="vscode"] .stealth-tree-row.is-active {
+  background: #04395e;
+  color: #ffffff;
+}
+
+body[data-theme="vscode"] .stealth-tree-row.is-inactive-sel {
+  background: #37373d;
+  color: #ffffff;
+}
+
+body[data-theme="vscode"] .arcade-root .editor-tabs {
+  height: 35px;
+  background: #181818;
+  border-bottom: 1px solid #2b2b2b;
+}
+
+body[data-theme="vscode"] .arcade-root .editor-tab {
+  background: #181818;
+  color: #9d9d9d;
+  border-right: 1px solid #2b2b2b;
+  border-top: 1px solid transparent;
+  padding: 0 8px 0 12px;
+  gap: 6px;
+  font-size: 12.5px;
+}
+
+body[data-theme="vscode"] .arcade-root .editor-tab:hover {
+  background: #1f1f1f;
+  color: #cccccc;
+}
+
+body[data-theme="vscode"] .arcade-root .editor-tab.active {
+  background: #1f1f1f;
+  color: #ffffff;
+  border-top: 1px solid #0078d4;
+}
+
+body[data-theme="vscode"] .arcade-root .terminal-panel {
+  background: #181818;
+  border-top: 1px solid #2b2b2b;
+}
+
+body[data-theme="vscode"] .arcade-root .terminal-tabs {
+  height: 32px;
+  background: #181818;
+  border-bottom: 1px solid #2b2b2b;
+  font-size: 11px;
+  letter-spacing: 0.4px;
+}
+
+body[data-theme="vscode"] .arcade-root .term-tab.active {
+  color: #ffffff;
+  border-bottom: 1px solid #0078d4;
+}
+
+body[data-theme="vscode"] .arcade-root .statusbar,
+body[data-theme="vscode"] .arcade-root .statusbar.stealth-active {
+  height: 22px;
+  background: #181818;
+  border-top: 1px solid #2b2b2b;
+  color: #cccccc;
+  font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 12px;
+  padding: 0 10px 0 0;
+}
+
+body[data-theme="vscode"] .arcade-root .status-left {
+  gap: 10px;
+  height: 100%;
+}
+
+body[data-theme="vscode"] .arcade-root .status-right {
+  gap: 12px;
+  height: 100%;
+}
+
+body[data-theme="vscode"] .vsc-remote-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 100%;
+  background: #0078d4;
+  color: #ffffff;
+  margin-right: 4px;
+  flex-shrink: 0;
+}
+
+body[data-theme="vscode"] .vsc-remote-badge:hover {
+  background: #1a88dc;
+}
+
+.vsc-diag-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: #cccccc;
+}
+
+/* ================= 4. Figma ================= */
+body[data-theme="design"] .arcade-root .activity-bar,
+body[data-theme="design"] .arcade-root .statusbar,
+body[data-theme="design"] .arcade-root .terminal-panel,
+body[data-theme="design"] .arcade-root .idea-right-stripe {
+  display: none;
+}
+
+body[data-theme="design"] .arcade-root .titlebar {
+  height: 42px;
+  background: #2c2c2c;
+  border-bottom: 1px solid #1e1e1e;
+  color: #f5f5f5;
+  font-family: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+body[data-theme="design"] .arcade-root .figma-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+body[data-theme="design"] .arcade-root .fig-tool {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: #e5e5e5;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: default;
+}
+
+body[data-theme="design"] .arcade-root .fig-tool svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+body[data-theme="design"] .arcade-root .fig-tool:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+body[data-theme="design"] .arcade-root .fig-tool.active {
+  background: #0d99ff;
+  color: #ffffff;
+}
+
+body[data-theme="design"] .arcade-root .command-search {
+  background: transparent;
+  border-color: transparent;
+  color: #f5f5f5;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.figma-avatar-stack,
+.jsd-avatar-stack {
+  display: inline-flex;
+  align-items: center;
+}
+
+.figma-avatar-stack .figma-avatar + .figma-avatar {
+  margin-left: -6px;
+  border: 1.5px solid #2c2c2c;
+}
+
+.jsd-avatar-stack .jsd-avatar + .jsd-avatar {
+  margin-left: -6px;
+  border: 1.5px solid #ffffff;
+}
+
+body[data-theme="design"] .arcade-root .figma-share-btn {
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 6px;
+  background: #0d99ff;
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+}
+
+body[data-theme="design"] .win-ctrl-btn {
+  color: #e5e5e5;
+}
+
+body[data-theme="design"] .win-ctrl-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+
+body[data-theme="design"] .win-ctrl-close:hover {
+  background: #e81123;
+  color: #ffffff;
+}
+
+body[data-theme="design"] .arcade-root .editor-tabs {
+  height: 34px;
+  background: #f5f5f5;
+  border-bottom: 1px solid #e5e5e5;
+  padding: 0 6px;
+  gap: 2px;
+  align-items: center;
+}
+
+body.stealth-mode[data-theme="design"] .arcade-root .editor-tabs {
+  height: 30px;
+}
+
+body[data-theme="design"] .arcade-root .editor-tab {
+  height: 26px;
+  border-radius: 5px;
+  border: none;
+  background: transparent;
+  color: #666666;
+  padding: 0 10px;
+  font-size: 11.5px;
+}
+
+body[data-theme="design"] .arcade-root .editor-tab:hover {
+  background: #eaeaea;
+  color: #1e1e1e;
+}
+
+body[data-theme="design"] .arcade-root .editor-tab.active {
+  background: #ffffff;
+  color: #1e1e1e;
+  border-top: none;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+body[data-theme="design"] .arcade-root .sidebar {
+  width: 248px;
+  background: #ffffff;
+  border-right: 1px solid #e5e5e5;
+  color: #1e1e1e;
+}
+
+body[data-theme="design"] .arcade-root .sidebar-header {
+  height: 36px;
+  padding: 0 8px 0 12px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0;
+  color: #1e1e1e;
+  border-bottom: 1px solid #e5e5e5;
+}
+
+/* Figma / 即时设计 共享 Pages 区块与轻量图层树 */
+.design-pages-sec {
+  border-bottom: 1px solid #e5e5e5;
+  padding: 6px 0 8px;
+}
+
+.design-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 12px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #333333;
+}
+
+.design-page-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 12px;
+  margin: 1px 6px;
+  border-radius: 4px;
+  font-size: 12px;
+  color: #333333;
+  cursor: default;
+}
+
+.design-page-item:hover {
+  background: #f2f4f7;
+}
+
+.design-page-item.active {
+  background: #e5f3ff;
+  color: #0d99ff;
+  font-weight: 500;
+}
+
+body[data-theme="design"] .stealth-tree-row {
+  height: 24px;
+  font-size: 12px;
+  color: #333333;
+}
+
+body[data-theme="design"] .stealth-tree-row:hover {
+  background: #f2f4f7;
+}
+
+body[data-theme="design"] .stealth-tree-row.is-active {
+  background: #e5f3ff;
+  color: #0d99ff;
+  font-weight: 500;
+}
+
+body[data-theme="design"] .st-chev {
+  color: #8c8c8c;
+}
+
+/* 右侧属性检查器（Figma & 即时设计共用骨架） */
+body[data-theme="design"] .arcade-root .design-inspector,
+body[data-theme="jsdesign"] .arcade-root .design-inspector {
+  display: flex;
+  flex-direction: column;
+  width: 248px;
+  background: #ffffff;
+  border-left: 1px solid #e5e5e5;
+  color: #1e1e1e;
+  font-family: "Inter", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 11.5px;
+  flex-shrink: 0;
+  overflow-y: auto;
+}
+
+.arcade-root .design-inspector .insp-tabs {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  height: 38px;
+  padding: 0 12px;
+  border-bottom: 1px solid #ececec;
+  flex-shrink: 0;
+}
+
+.insp-tab {
+  height: 100%;
+  display: inline-flex;
+  align-items: center;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #8c8c8c;
+  border-bottom: 2px solid transparent;
+  cursor: default;
+}
+
+.insp-tab.active {
+  color: #1e1e1e;
+  font-weight: 600;
+  border-bottom-color: #1e1e1e;
+}
+
+.insp-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 600;
+  color: #333333;
+}
+
+.insp-plus-btn {
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: #757575;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  line-height: 1;
+  cursor: default;
+}
+
+.insp-plus-btn:hover {
+  background: #f2f3f5;
+  color: #1e1e1e;
+}
+
+.arcade-root .design-inspector .insp-field {
+  background: #f5f5f5;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  padding: 4px 7px;
+  font-size: 11px;
+  color: #757575;
+}
+
+.arcade-root .design-inspector .insp-field:hover {
+  border-color: #e0e0e0;
+}
+
+.insp-swatch {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.insp-opacity {
+  margin-left: auto;
+  font-size: 11px;
+  color: #666666;
+  font-variant-numeric: tabular-nums;
+}
+
+.insp-effect-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 5px;
+  background: #f8f9fa;
+  font-size: 11px;
+  color: #333333;
+}
+
+.insp-export-btn {
+  width: 100%;
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid #d9d9d9;
+  background: #ffffff;
+  color: #1e1e1e;
+  font-size: 11.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: default;
+}
+
+.insp-export-btn:hover {
+  background: #f5f5f5;
+}
+
+/* ================= 5. 即时设计 (JSDesign) ================= */
+body[data-theme="jsdesign"] .arcade-root .activity-bar,
+body[data-theme="jsdesign"] .arcade-root .statusbar,
+body[data-theme="jsdesign"] .arcade-root .terminal-panel,
+body[data-theme="jsdesign"] .arcade-root .idea-right-stripe {
+  display: none;
+}
+
+body[data-theme="jsdesign"] .arcade-root .titlebar {
+  height: 44px;
+  background: #ffffff;
+  border-bottom: 1px solid #e5e6eb;
+  color: #1d2129;
+  font-family: "PingFang SC", "Microsoft YaHei", "Inter", sans-serif;
+}
+
+body[data-theme="jsdesign"] .arcade-root .jsd-logo {
+  background: linear-gradient(135deg, #ff5f57 0%, #ff2d55 100%);
+  color: #ffffff;
+  border-radius: 6px;
+}
+
+body[data-theme="jsdesign"] .arcade-root .jsd-tool {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #4e5969;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: default;
+}
+
+body[data-theme="jsdesign"] .arcade-root .jsd-tool svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+body[data-theme="jsdesign"] .arcade-root .jsd-tool:hover {
+  background: #f2f3f5;
+  color: #1d2129;
+}
+
+body[data-theme="jsdesign"] .arcade-root .jsd-tool.active {
+  background: #e8f3ff;
+  color: #3370ff;
+}
+
+body[data-theme="jsdesign"] .arcade-root .command-search {
+  height: 26px;
+  background: #f2f3f5;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: #1d2129;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+body[data-theme="jsdesign"] .arcade-root .jsd-share-btn {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 6px;
+  background: #3370ff;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+}
+
+body[data-theme="jsdesign"] .arcade-root .jsd-play-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  background: #f2f3f5;
+  color: #1d2129;
+}
+
+body[data-theme="jsdesign"] .arcade-root .editor-tabs {
+  height: 34px;
+  background: #f7f8fa;
+  border-bottom: 1px solid #e5e6eb;
+  padding: 0 6px;
+  gap: 2px;
+  align-items: center;
+}
+
+body[data-theme="jsdesign"] .arcade-root .editor-tab {
+  height: 26px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: #4e5969;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+body[data-theme="jsdesign"] .arcade-root .editor-tab:hover {
+  background: #ebedf0;
+  color: #1d2129;
+}
+
+body[data-theme="jsdesign"] .arcade-root .editor-tab.active {
+  background: #e8f3ff;
+  color: #3370ff;
+  border-top: none;
+  font-weight: 600;
+}
+
+body[data-theme="jsdesign"] .arcade-root .sidebar {
+  width: 248px;
+  background: #ffffff;
+  border-right: 1px solid #e5e6eb;
+  color: #1d2129;
+}
+
+body[data-theme="jsdesign"] .arcade-root .sidebar-header {
+  height: 36px;
+  padding: 0 8px 0 12px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0;
+  color: #1d2129;
+  border-bottom: 1px solid #e5e6eb;
+}
+
+body[data-theme="jsdesign"] .design-pages-sec {
+  border-bottom-color: #e5e6eb;
+}
+
+body[data-theme="jsdesign"] .design-page-item {
+  border-radius: 6px;
+  color: #1d2129;
+}
+
+body[data-theme="jsdesign"] .design-page-item:hover {
+  background: #f2f3f5;
+}
+
+body[data-theme="jsdesign"] .design-page-item.active {
+  background: #e8f3ff;
+  color: #3370ff;
+  font-weight: 500;
+}
+
+body[data-theme="jsdesign"] .stealth-tree-row {
+  height: 24px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: #1d2129;
+}
+
+body[data-theme="jsdesign"] .stealth-tree-row:hover {
+  background: #f2f3f5;
+}
+
+body[data-theme="jsdesign"] .stealth-tree-row.is-active {
+  background: #e8f3ff;
+  color: #3370ff;
+  font-weight: 500;
+}
+
+body[data-theme="jsdesign"] .st-chev {
+  color: #86909c;
+}
+
+body[data-theme="jsdesign"] .arcade-root .design-inspector {
+  border-left-color: #e5e6eb;
+  color: #1d2129;
+}
+
+body[data-theme="jsdesign"] .insp-tab.active {
+  color: #3370ff;
+  border-bottom-color: #3370ff;
+}
+
+body[data-theme="jsdesign"] .arcade-root .design-inspector .insp-field {
+  background: #f2f3f5;
+  border-radius: 6px;
+  color: #86909c;
+}
+
+body[data-theme="jsdesign"] .arcade-root .design-inspector .insp-field strong {
+  color: #1d2129;
+}
+
+body[data-theme="jsdesign"] .insp-export-btn {
+  border-color: #dcdfe6;
+  border-radius: 6px;
+  color: #1d2129;
+}
+
+/* ================= 6. 语法高亮与 StealthCodeView ================= */
+.stealth-code-editor {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: row;
+  overflow: hidden;
+  background: var(--bg-editor);
+  color: var(--text-main);
+  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.62;
+  position: relative;
+}
+
+body[data-theme="idea"] .stealth-code-editor {
+  background: #1e1f22;
+  color: #bcbec4;
+  font-size: 13px;
+  line-height: 1.68;
+}
+
+body[data-theme="vscode"] .stealth-code-editor {
+  background: #1f1f1f;
+  color: #d4d4d4;
+  font-size: 13px;
+  line-height: 1.62;
+}
+
+/* 默认 / VS Code Dark Modern 语法配色 */
+.sh-kw,
+body[data-theme="vscode"] .sh-kw {
+  color: #569cd6;
+}
+
+.sh-ctrl,
+body[data-theme="vscode"] .sh-ctrl {
+  color: #c586c0;
+}
+
+.sh-ann,
+body[data-theme="vscode"] .sh-ann {
+  color: #dcdcaa;
+}
+
+.sh-str,
+body[data-theme="vscode"] .sh-str {
+  color: #ce9178;
+}
+
+.sh-num,
+body[data-theme="vscode"] .sh-num {
+  color: #b5cea8;
+}
+
+.sh-cm,
+body[data-theme="vscode"] .sh-cm {
+  color: #6a9955;
+}
+
+.sh-type,
+body[data-theme="vscode"] .sh-type {
+  color: #4ec9b0;
+}
+
+.sh-fn,
+body[data-theme="vscode"] .sh-fn {
+  color: #dcdcaa;
+}
+
+.sh-field,
+.sh-prop,
+body[data-theme="vscode"] .sh-field,
+body[data-theme="vscode"] .sh-prop {
+  color: #9cdcfe;
+}
+
+.sh-punct,
+body[data-theme="vscode"] .sh-punct {
+  color: #d4d4d4;
+}
+
+/* IntelliJ IDEA New UI 语法配色 */
+body[data-theme="idea"] .sh-kw,
+body[data-theme="idea"] .sh-ctrl {
+  color: #cf8e6d;
+}
+
+body[data-theme="idea"] .sh-ann {
+  color: #b3ae60;
+}
+
+body[data-theme="idea"] .sh-str {
+  color: #6aab73;
+}
+
+body[data-theme="idea"] .sh-num {
+  color: #2aacb8;
+}
+
+body[data-theme="idea"] .sh-cm {
+  color: #7a7e85;
+  font-style: italic;
+}
+
+body[data-theme="idea"] .sh-type {
+  color: #bcbec4;
+}
+
+body[data-theme="idea"] .sh-fn {
+  color: #56a8f5;
+}
+
+body[data-theme="idea"] .sh-field,
+body[data-theme="idea"] .sh-prop {
+  color: #c77dbb;
+}
+
+body[data-theme="idea"] .sh-punct {
+  color: #bcbec4;
+}
+
+/* VS Code 小地图与 IDEA 右侧检查标记条 */
+.vsc-minimap {
+  width: 72px;
+  flex-shrink: 0;
+  border-left: 1px solid #252525;
+  background: #1f1f1f;
+  padding: 6px 8px;
+  overflow: hidden;
+  opacity: 0.72;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  user-select: none;
+}
+
+.idea-marker-rail {
+  width: 12px;
+  flex-shrink: 0;
+  background: #1e1f22;
+  border-left: 1px solid #2b2d30;
+  position: relative;
+  user-select: none;
+}
+
+/* ================= 7. Design 标尺伪装画布 ================= */
+.design-stealth-canvas {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  grid-template-rows: 20px minmax(0, 1fr);
+  background: #e5e5e5;
+  position: relative;
+  overflow: hidden;
+  font-family: "Inter", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+body[data-theme="jsdesign"] .design-stealth-canvas {
+  background: #f2f3f5;
+}
+
+.design-ruler-corner {
+  grid-column: 1;
+  grid-row: 1;
+  background: #f3f3f3;
+  border-right: 1px solid #dcdcdc;
+  border-bottom: 1px solid #dcdcdc;
+}
+
+.design-ruler-top {
+  grid-column: 2;
+  grid-row: 1;
+  background-color: #f3f3f3;
+  background-image:
+    repeating-linear-gradient(to right, rgba(0, 0, 0, 0.16) 0 1px, transparent 1px 10px),
+    repeating-linear-gradient(to right, rgba(0, 0, 0, 0.32) 0 1px, transparent 1px 50px);
+  background-size: 100% 4px, 100% 8px;
+  background-position: bottom left;
+  background-repeat: no-repeat;
+  border-bottom: 1px solid #dcdcdc;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 1px 8px 0;
+  font-size: 9px;
+  color: #8c8c8c;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  user-select: none;
+  position: relative;
+}
+
+.design-ruler-left {
+  grid-column: 1;
+  grid-row: 2;
+  background-color: #f3f3f3;
+  background-image:
+    repeating-linear-gradient(to bottom, rgba(0, 0, 0, 0.16) 0 1px, transparent 1px 10px),
+    repeating-linear-gradient(to bottom, rgba(0, 0, 0, 0.32) 0 1px, transparent 1px 50px);
+  background-size: 4px 100%, 8px 100%;
+  background-position: top right;
+  background-repeat: no-repeat;
+  border-right: 1px solid #dcdcdc;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 8px 0 8px 2px;
+  font-size: 9px;
+  color: #8c8c8c;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  user-select: none;
+  position: relative;
+}
+
+body[data-theme="jsdesign"] .design-ruler-corner,
+body[data-theme="jsdesign"] .design-ruler-top,
+body[data-theme="jsdesign"] .design-ruler-left {
+  background-color: #fafafa;
+  border-color: #e5e6eb;
+  color: #9aa3b2;
+}
+
+.artboard-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  cursor: default;
+  flex-shrink: 0;
+}
+
+.artboard-handle {
+  display: none;
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  background: #ffffff;
+  border: 1.5px solid #0d99ff;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.artboard-wrap.is-selected .artboard-handle {
+  display: block;
+}
+
+body[data-theme="jsdesign"] .artboard-handle {
+  border-color: #3370ff;
+}
+
+.artboard-dim-pill {
+  display: none;
+  position: absolute;
+  left: 50%;
+  bottom: -24px;
+  transform: translateX(-50%);
+  background: #0d99ff;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 3px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.artboard-wrap.is-selected .artboard-dim-pill {
+  display: inline-flex;
+  align-items: center;
+}
+
+body[data-theme="jsdesign"] .artboard-dim-pill {
+  background: #3370ff;
+}
+
+.canvas-float-pill {
+  position: absolute;
+  left: auto;
+  right: 16px;
+  bottom: 14px;
+  transform: none;
+  width: fit-content;
+  z-index: 8;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: rgba(34, 34, 34, 0.88);
+  color: #f5f5f5;
+  font-size: 11.5px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
+  backdrop-filter: blur(8px);
+  white-space: nowrap;
+  user-select: none;
+}
+
+body[data-theme="jsdesign"] .canvas-float-pill {
+  background: rgba(255, 255, 255, 0.94);
+  color: #1d2129;
+  border: 1px solid #e5e6eb;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.1);
+}
+
+/* ================= 8. 响应式规则 ================= */
+@media (max-width: 1380px) {
+  .ij-menu-bar {
+    display: none;
+  }
+}
+
+@media (max-width: 1160px) {
+  .ij-menu-item,
+  .arcade-root .menu-bar,
+  .ij-toolbar-sep,
+  .ij-branch-pill .ij-branch-text,
+  .figma-zoom,
+  .jsd-zoom {
+    display: none;
+  }
+}
+
+/* 在 961px~1180px 区间保持右侧属性检查器可见（覆盖 arcade.css L2095 的 !important） */
+@media (min-width: 961px) {
+  body[data-theme="design"] .arcade-root .design-inspector,
+  body[data-theme="jsdesign"] .arcade-root .design-inspector {
+    display: flex !important;
+  }
+}
+
+@media (max-width: 960px) {
+  .design-inspector,
+  .vsc-minimap {
+    display: none !important;
+  }
+
+  .arcade-root .sidebar,
+  body[data-theme="idea"] .arcade-root .sidebar,
+  body[data-theme="vscode"] .arcade-root .sidebar,
+  body[data-theme="design"] .arcade-root .sidebar,
+  body[data-theme="jsdesign"] .arcade-root .sidebar {
+    width: 212px;
+  }
+}

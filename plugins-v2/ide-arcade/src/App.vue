@@ -2672,6 +2672,17 @@ async function handleEndGame(): Promise<void> {
   const prevRoom = room.value
   const capturedEpoch = joinEpoch
   const capturedRoomId = prevRoom.roomId
+  const capturedRoundId = prevRoom.roundId ?? 0
+  // 校验异步响应返回时仍处于同一加入代次、房间与回合，防止旧回合响应覆盖同房间新回合。
+  const isSameContext = (): boolean => {
+    const cur = room.value
+    return (
+      capturedEpoch === joinEpoch &&
+      cur !== null &&
+      cur.roomId === capturedRoomId &&
+      (cur.roundId ?? 0) === capturedRoundId
+    )
+  }
   abortRecoveredReplay()
   // 结束请求前先冻结并销毁旧实例、清空元数据，防止 await 窗口内旧循环重启或继续发包。
   destroyActiveGame(true)
@@ -2680,29 +2691,43 @@ async function handleEndGame(): Promise<void> {
   resetOnlineRoundTracking()
   try {
     const res = await onlineClient.endGame('host_ended')
-    if (capturedEpoch !== joinEpoch) return
-    room.value = normalizeRoomPerspective(res.room)
-    statusBanner.value = `房间 ${res.room.roomCode} 等待开始`
+    if (!isSameContext()) return
+    const nextRoom = normalizeRoomPerspective(res.room)
+    if (
+      !nextRoom ||
+      nextRoom.roomId !== capturedRoomId ||
+      (nextRoom.roundId ?? 0) < capturedRoundId
+    ) return
+    if (!applyAuthoritativeRoomSnapshot(nextRoom, { source: 'resync', trusted: true })) return
+    statusBanner.value = `房间 ${nextRoom.roomCode} 等待开始`
     syncProfileStatus()
     showToast('已结束本局并返回房间', 'info')
-    addLog(`lan.game.end -> ${res.room.roomCode}`, 'info')
+    addLog(`lan.game.end -> ${nextRoom.roomCode}`, 'info')
   } catch (err) {
-    if (capturedEpoch !== joinEpoch || (room.value && room.value.roomId !== capturedRoomId)) return
-    room.value = prevRoom
+    if (!isSameContext()) return
+    const curRoom = room.value
+    if (curRoom && shouldApplyIncomingRoomSnapshot(curRoom, prevRoom, true)) {
+      room.value = prevRoom
+    }
     try {
       const st = await onlineClient.getState()
-      if (capturedEpoch !== joinEpoch || (room.value && room.value.roomId !== capturedRoomId)) return
+      if (!isSameContext()) return
       const synced = normalizeRoomPerspective(st.room ?? null)
-      if (synced && synced.roomId === capturedRoomId) {
+      if (
+        synced &&
+        synced.roomId === capturedRoomId &&
+        (synced.roundId ?? 0) >= capturedRoundId
+      ) {
         applyAuthoritativeRoomSnapshot(synced, { source: 'resync', trusted: true })
       }
     } catch {
-      if (capturedEpoch === joinEpoch && room.value?.roomId === capturedRoomId) {
+      if (isSameContext()) {
         reconcileBossControlFromRoom(prevRoom, false, true)
       }
     }
-    if (capturedEpoch !== joinEpoch) return
-    statusBanner.value = prevRoom.phase === 'playing' ? `房间 ${prevRoom.roomCode} · 结束请求失败，请重试` : statusBanner.value
+    if (!isSameContext()) return
+    const finalRoom = room.value
+    statusBanner.value = finalRoom?.phase === 'playing' ? `房间 ${finalRoom.roomCode} · 结束请求失败，请重试` : statusBanner.value
     syncProfileStatus()
     showToast(err instanceof Error ? err.message : '结束对局失败', 'warn')
   }

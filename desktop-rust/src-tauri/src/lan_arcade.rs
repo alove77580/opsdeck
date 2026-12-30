@@ -443,6 +443,22 @@ impl RoomState {
             .collect()
     }
 
+    /// 全量恢复（配合 recovered game_start）时附加 replayed: true，确保访客重放不跳过自身历史动作。
+    /// 作者：Lethe；创建日期：2026-12-30。
+    fn collect_replay_after_replayed(&self, last_seq: u64) -> Vec<String> {
+        self.action_log
+            .iter()
+            .filter(|entry| entry.round_id == self.round_id && entry.seq > last_seq)
+            .filter_map(|entry| {
+                let mut parsed: Value = serde_json::from_str(&entry.msg_json).ok()?;
+                if let Some(obj) = parsed.as_object_mut() {
+                    obj.insert("replayed".to_owned(), json!(true));
+                }
+                serde_json::to_string(&parsed).ok()
+            })
+            .collect()
+    }
+
     fn build_game_start_for_peer(&self, peer_id: &str, recovered: bool) -> String {
         let viewer = viewer_room_snapshot(&self.snapshot, peer_id);
         let init_data = self.active_init_data.clone().unwrap_or(Value::Null);
@@ -3763,7 +3779,7 @@ async fn http_lan_room_ws(
         } else if query.round_id != room.round_id {
             if !room.action_log_truncated {
                 initial_messages.push(room.build_game_start_for_peer(&query.peer_id, true));
-                initial_messages.extend(room.collect_replay_after(0));
+                initial_messages.extend(room.collect_replay_after_replayed(0));
                 let viewer = viewer_room_snapshot(&room.snapshot, &query.peer_id);
                 initial_messages.push(json!({ "type": "room_state", "room": viewer }).to_string());
                 room.broadcast_room_state(Some(&query.peer_id));
@@ -5326,12 +5342,14 @@ mod tests {
         assert_eq!(msgs1[0]["room"]["mySeat"], 1);
         assert_eq!(msgs1[1]["type"], "game_action");
         assert_eq!(msgs1[1]["seq"], 1);
+        assert_eq!(msgs1[1]["replayed"], true);
         assert_eq!(msgs1[2]["type"], "game_action");
         assert_eq!(msgs1[2]["seq"], 2);
+        assert_eq!(msgs1[2]["replayed"], true);
         assert_eq!(msgs1[3]["type"], "room_state");
         assert_eq!(msgs1[3]["room"]["roundId"], 1);
 
-        // 2) 房主重开第 2 局并走 1 步；访客持旧 round=1, lastSeq=2 重连 -> 收到 round=2 新局恢复
+        // 2) 房主重开第 2 局并走 1 步，同时记录 1 步访客自身动作；访客持旧 round=1, lastSeq=2 重连 -> 全量补发均带 replayed=true
         host.handle_host_call(
             "lan.startGame",
             &json!({ "initData": { "seed": 222 } }),
@@ -5346,17 +5364,42 @@ mod tests {
         )
         .await
         .unwrap();
-        let msgs2 = connect_and_read(1, 2, 3).await;
+        {
+            let mut st = host.0.state.lock().await;
+            let room = st.room.as_mut().unwrap();
+            let seq = room.next_action_seq;
+            let guest_msg = json!({
+                "type": "game_action",
+                "roomId": room.snapshot.room_id,
+                "roundId": room.round_id,
+                "seq": seq,
+                "fromPeerId": guest_id,
+                "fromSeat": 1,
+                "actionType": "move",
+                "payload": { "x": 9, "y": 9 },
+                "ts": now_ms(),
+            })
+            .to_string();
+            room.next_action_seq = room.next_action_seq.saturating_add(1);
+            room.record_action(room.round_id, seq, guest_msg);
+        }
+        let msgs2 = connect_and_read(1, 2, 4).await;
         assert_eq!(msgs2[0]["type"], "game_start");
         assert_eq!(msgs2[0]["roundId"], 2);
         assert_eq!(msgs2[0]["initData"]["seed"], 222);
         assert_eq!(msgs2[1]["type"], "game_action");
         assert_eq!(msgs2[1]["seq"], 1);
         assert_eq!(msgs2[1]["payload"]["x"], 7);
-        assert_eq!(msgs2[2]["type"], "room_state");
-        assert_eq!(msgs2[2]["room"]["roundId"], 2);
+        assert_eq!(msgs2[1]["replayed"], true);
+        assert_eq!(msgs2[2]["type"], "game_action");
+        assert_eq!(msgs2[2]["seq"], 2);
+        assert_eq!(msgs2[2]["fromPeerId"], guest_id);
+        assert_eq!(msgs2[2]["payload"]["x"], 9);
+        assert_eq!(msgs2[2]["replayed"], true);
+        assert_eq!(msgs2[3]["type"], "room_state");
+        assert_eq!(msgs2[3]["room"]["roundId"], 2);
 
-        // 3) 同局补发：第 2 局再走 1 步，访客以 round=2, lastSeq=1 重连 -> 不重发 game_start，只补 seq=2 + room_state
+        // 3) 同局补发：第 2 局再走 1 步，访客以 round=2, lastSeq=2 重连 -> 不重发 game_start，只补 seq=3 且不附加 replayed
         host.handle_host_call(
             "lan.sendAction",
             &json!({ "actionType": "move", "payload": { "x": 8, "y": 8 } }),
@@ -5364,10 +5407,11 @@ mod tests {
         )
         .await
         .unwrap();
-        let msgs3 = connect_and_read(2, 1, 2).await;
+        let msgs3 = connect_and_read(2, 2, 2).await;
         assert_eq!(msgs3[0]["type"], "game_action");
-        assert_eq!(msgs3[0]["seq"], 2);
+        assert_eq!(msgs3[0]["seq"], 3);
         assert_eq!(msgs3[0]["payload"]["x"], 8);
+        assert!(msgs3[0].get("replayed").is_none());
         assert_eq!(msgs3[1]["type"], "room_state");
         assert_eq!(msgs3[1]["room"]["roundId"], 2);
 
@@ -6444,8 +6488,8 @@ mod tests {
         assert_eq!(g_res["ok"], true);
         assert_eq!(g_res["mode"], "guest_reconnect");
         {
-            let st = guest.0.state.lock().await;
-            let rs = st.room.as_ref().unwrap();
+            let mut st = guest.0.state.lock().await;
+            let rs = st.room.as_mut().unwrap();
             assert!(rs.force_full_resync);
             assert_eq!(rs.last_received_seq, 0);
             rs.abort_guest();
