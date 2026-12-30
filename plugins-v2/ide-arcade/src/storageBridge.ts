@@ -29,6 +29,7 @@ let bridgeInstalled = false;
 let flushTimer: number | null = null;
 const memoryKv: Record<string, string> = {};
 let origSetItemRef: ((key: string, value: string) => void) | null = null;
+let origRemoveItemRef: ((key: string) => void) | null = null;
 
 /**
  * Writes directly via the unpatched Storage.prototype.setItem so callers (e.g.
@@ -37,6 +38,15 @@ let origSetItemRef: ((key: string, value: string) => void) | null = null;
 export function setRawLocalStorageItem(key: string, value: string): void {
   const fn = origSetItemRef ?? Storage.prototype.setItem;
   fn.call(window.localStorage, key, value);
+}
+
+/**
+ * Removes directly via the unpatched Storage.prototype.removeItem so offline
+ * pack switching never triggers storageBridge hooks.
+ */
+export function removeRawLocalStorageItem(key: string): void {
+  const fn = origRemoveItemRef ?? Storage.prototype.removeItem;
+  fn.call(window.localStorage, key);
 }
 
 function getPluginStorage() {
@@ -76,6 +86,7 @@ export async function initStorageBridge(): Promise<void> {
   const origSet = Storage.prototype.setItem;
   const origRemove = Storage.prototype.removeItem;
   origSetItemRef = origSet;
+  origRemoveItemRef = origRemove;
 
   const storage = getPluginStorage();
   if (storage) {

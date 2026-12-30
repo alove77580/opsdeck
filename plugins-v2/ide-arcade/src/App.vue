@@ -3,7 +3,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import IdeIcons from './IdeIcons.vue'
 import StealthCodeView from './StealthCodeView.vue'
 import ChatOverlay from './ChatOverlay.vue'
-import PvzPackView from './PvzPackView.vue'
+import PackGameView from './PackGameView.vue'
+import { OFFLINE_PACKS, PACK_ID_BY_GAME_KEY, type OfflinePackId } from './packConfigs'
 import {
   BOSS_STEALTH_ACTION_TYPE,
   BossStealthTracker,
@@ -353,8 +354,8 @@ const confirmLeaveRoom = ref<boolean>(false)
 const pendingSwitchGameKey = ref<string | null>(null)
 const pendingSwitchMode = ref<'ai' | 'local' | null>(null)
 const packsSupported = ref<boolean>(Boolean(window.opsdeckPlugin?.packs))
-const pvzUseClassicFallback = ref<boolean>(false)
-const pvzPackStatus = ref<PackStatus | null>(null)
+const packFallbackFlags = ref<Partial<Record<OfflinePackId, boolean>>>({})
+const packStatuses = ref<Partial<Record<OfflinePackId, PackStatus | null>>>({})
 let reconnectCountdownTimer: number | null = null
 
 const playedAcceptedInviteIds = new Set<string>()
@@ -508,9 +509,22 @@ const activeRecoverableMatches = computed(() =>
   )
 )
 const isLoungeRoom = computed(() => Boolean(room.value && room.value.gameKey === LOUNGE_GAME_KEY))
-const usePvzPackView = computed(() =>
-  currentGameKey.value === 'pvz' && packsSupported.value && !pvzUseClassicFallback.value && !room.value
+const currentGamePackId = computed<OfflinePackId | null>(() =>
+  PACK_ID_BY_GAME_KEY[currentGameKey.value] ?? null
 )
+const activePackId = computed<OfflinePackId | null>(() => {
+  const pid = currentGamePackId.value
+  if (!pid || !packsSupported.value || room.value) return null
+  if (packFallbackFlags.value[pid]) return null
+  return pid
+})
+const usePackView = computed(() => activePackId.value !== null)
+const currentPackFallbackConfig = computed(() => {
+  const pid = currentGamePackId.value
+  if (!pid || !packsSupported.value || room.value) return null
+  if (!packFallbackFlags.value[pid]) return null
+  return OFFLINE_PACKS[pid]
+})
 const isPlayingRoomRound = computed(() => Boolean(room.value && room.value.phase === 'playing' && !isLoungeRoom.value))
 const effectivePaused = computed(() =>
   Boolean((!room.value && personalStealth.value) || (isPlayingRoomRound.value && hostBossPaused.value))
@@ -2604,16 +2618,15 @@ async function mountGame(
   syncBodyFlags()
   setExtraButton(null)
 
-  if (gameKey === 'pvz' && packsSupported.value && !pvzUseClassicFallback.value && options?.mode !== 'online' && !room.value) {
+  const gamePackId = PACK_ID_BY_GAME_KEY[gameKey]
+  if (gamePackId && packsSupported.value && !packFallbackFlags.value[gamePackId] && options?.mode !== 'online' && !room.value) {
     currentMode.value = 'solo'
     resetOnlineRoundTracking()
     unloadOtherGames(null)
     if (stageRef.value) stageRef.value.innerHTML = ''
-    statusBanner.value = pvzPackStatus.value?.state === 'installed' && pvzPackStatus.value.installedVersion
-      ? `植物大战僵尸 · 离线包 v${pvzPackStatus.value.installedVersion}`
-      : '植物大战僵尸 · 原版离线包'
+    statusBanner.value = formatPackStatusBanner(gamePackId, packStatuses.value[gamePackId] ?? null, true)
     syncBodyFlags()
-    addLog('module.pack -> pvz1 (offline pack view)', 'info')
+    addLog(`module.pack -> ${gamePackId} (offline pack view)`, 'info')
     return
   }
 
@@ -2859,8 +2872,8 @@ async function performSwitchGame(gameKey: string): Promise<void> {
   if (room.value) {
     await doLeaveRoom(true)
   }
-  if (gameKey !== 'pvz') {
-    pvzUseClassicFallback.value = false
+  if (gameKey !== currentGameKey.value) {
+    packFallbackFlags.value = {}
   }
   const meta = GAMES_BY_KEY[gameKey]
   const nextMode: GameMode = meta?.soloOnly ? 'solo' : 'ai'
@@ -2900,35 +2913,45 @@ function cancelPendingSwitch(): void {
   pendingSwitchMode.value = null
 }
 
-function handlePvzFallbackClassic(): void {
-  pvzUseClassicFallback.value = true
-  void mountGame('pvz', { mode: 'solo' })
-}
-
-function handlePvzUsePack(): void {
-  pvzUseClassicFallback.value = false
-  void mountGame('pvz', { mode: 'solo' })
-}
-
-function handlePvzPackStatusChange(next: PackStatus | null): void {
-  pvzPackStatus.value = next
-  if (!usePvzPackView.value || !next) return
+function formatPackStatusBanner(packId: OfflinePackId, next: PackStatus | null, isMountDefault = false): string {
+  const cfg = OFFLINE_PACKS[packId]
+  if (!next) return cfg.title
   if (next.state === 'installed') {
-    statusBanner.value = next.installedVersion ? `植物大战僵尸 · 离线包 v${next.installedVersion}` : '植物大战僵尸 · 原版离线包'
-  } else if (next.state === 'downloading') {
-    const pct = next.totalBytes > 0 ? ` ${Math.min(100, Math.round((next.downloadedBytes / next.totalBytes) * 100))}%` : ''
-    statusBanner.value = `植物大战僵尸 · 离线包下载中${pct}`
-  } else if (next.state === 'verifying') {
-    statusBanner.value = '植物大战僵尸 · 离线包校验中…'
-  } else if (next.state === 'extracting') {
-    statusBanner.value = '植物大战僵尸 · 离线包解压中…'
-  } else if (next.state === 'error') {
-    statusBanner.value = next.installedVersion
-      ? `植物大战僵尸 · 离线包 v${next.installedVersion}（更新失败）`
-      : '植物大战僵尸 · 离线包异常'
-  } else {
-    statusBanner.value = '植物大战僵尸 · 未安装离线包'
+    return next.installedVersion ? `${cfg.gameName} · 离线包 v${next.installedVersion}` : cfg.title
   }
+  if (isMountDefault) return cfg.title
+  if (next.state === 'downloading') {
+    const pct = next.totalBytes > 0 ? ` ${Math.min(100, Math.round((next.downloadedBytes / next.totalBytes) * 100))}%` : ''
+    return `${cfg.gameName} · 离线包下载中${pct}`
+  }
+  if (next.state === 'verifying') {
+    return `${cfg.gameName} · 离线包校验中…`
+  }
+  if (next.state === 'extracting') {
+    return `${cfg.gameName} · 离线包解压中…`
+  }
+  if (next.state === 'error') {
+    return next.installedVersion
+      ? `${cfg.gameName} · 离线包 v${next.installedVersion}（更新失败）`
+      : `${cfg.gameName} · 离线包异常`
+  }
+  return `${cfg.gameName} · 未安装离线包`
+}
+
+function handlePackFallbackClassic(packId: OfflinePackId): void {
+  packFallbackFlags.value = { ...packFallbackFlags.value, [packId]: true }
+  void mountGame(OFFLINE_PACKS[packId].gameKey, { mode: 'solo' })
+}
+
+function handleUsePack(packId: OfflinePackId): void {
+  packFallbackFlags.value = { ...packFallbackFlags.value, [packId]: false }
+  void mountGame(OFFLINE_PACKS[packId].gameKey, { mode: 'solo' })
+}
+
+function handlePackStatusChange(next: PackStatus | null, packId: OfflinePackId): void {
+  packStatuses.value = { ...packStatuses.value, [packId]: next }
+  if (activePackId.value !== packId || !next) return
+  statusBanner.value = formatPackStatusBanner(packId, next)
 }
 
 function selectGame(gameKey: string): void {
@@ -2945,8 +2968,8 @@ function selectGame(gameKey: string): void {
   }
   personalStealth.value = false
   if (!room.value) soloGameActive.value = true
-  if (gameKey !== 'pvz') {
-    pvzUseClassicFallback.value = false
+  if (gameKey !== currentGameKey.value) {
+    packFallbackFlags.value = {}
   }
   void mountGame(gameKey, room.value ? { mode: 'online', roomSnapshot: room.value } : undefined)
   syncProfileStatus()
@@ -5337,15 +5360,15 @@ onBeforeUnmount(() => {
                     </button>
                   </div>
                   <button
-                    v-if="currentGameKey === 'pvz' && packsSupported && pvzUseClassicFallback && !room"
+                    v-if="currentPackFallbackConfig"
                     type="button"
                     class="ide-btn"
-                    @click="handlePvzUsePack"
+                    @click="handleUsePack(currentPackFallbackConfig.packId)"
                   >
-                    原版离线包
+                    {{ currentPackFallbackConfig.usePackLabel }}
                   </button>
                   <button
-                    v-if="extraBtnLabel && !isLoungeRoom && !usePvzPackView"
+                    v-if="extraBtnLabel && !isLoungeRoom && !usePackView"
                     type="button"
                     class="ide-btn"
                     @click="triggerExtraButton"
@@ -5353,7 +5376,7 @@ onBeforeUnmount(() => {
                     {{ extraBtnLabel }}
                   </button>
                   <button
-                    v-if="!isLoungeRoom && !isSpectator && !usePvzPackView"
+                    v-if="!isLoungeRoom && !isSpectator && !usePackView"
                     type="button"
                     class="ide-btn"
                     :disabled="isRoomPlaying"
@@ -5363,7 +5386,7 @@ onBeforeUnmount(() => {
                     ↩ 悔棋
                   </button>
                   <button
-                    v-if="!isLoungeRoom && !isSpectator && !usePvzPackView"
+                    v-if="!isLoungeRoom && !isSpectator && !usePackView"
                     type="button"
                     class="ide-btn ide-btn-primary"
                     :disabled="currentMode === 'online' && Boolean(room) && !isHost"
@@ -5551,16 +5574,18 @@ onBeforeUnmount(() => {
                   </div>
                 </div>
 
-                <PvzPackView
-                  v-if="!isRoomLobbyView && usePvzPackView"
+                <PackGameView
+                  v-if="!isRoomLobbyView && activePackId"
+                  :key="activePackId"
+                  :pack-id="activePackId"
                   :paused="effectivePaused"
                   :muted="muted"
                   :stealth="stealthMode"
-                  @fallback-classic="handlePvzFallbackClassic"
-                  @status-change="handlePvzPackStatusChange"
+                  @fallback-classic="handlePackFallbackClassic"
+                  @status-change="handlePackStatusChange"
                   @toggle-stealth="toggleStealth"
                 />
-                <div v-show="!isRoomLobbyView && !usePvzPackView" ref="stageRef" class="stage-container" id="stage-container" @pointerdown="markSoloActive"></div>
+                <div v-show="!isRoomLobbyView && !usePackView" ref="stageRef" class="stage-container" id="stage-container" @pointerdown="markSoloActive"></div>
 
                 <!-- 联机房主暂停期间，单个成员按 Esc 退出自己伪装时显示拦截蒙层，防止抢跑 -->
                 <div v-if="showGuestPauseOverlay" class="boss-pause-overlay">

@@ -1,5 +1,36 @@
 [
   {
+    "version": "0.2.49",
+    "date": "2026-12-31",
+    "summary": [
+      "插件宿主新增 packs 离线资源包能力，支持校验解包与严格 CSP 隔离托管",
+      "加固离线资源包存档即时回传，避免页面隐藏、暂停或退出时丢失最新进度",
+      "修复托盘菜单退出按钮被挤压裁切及插件市场强制升级弹窗遮挡问题"
+    ],
+    "items": [
+      {
+        "category": "feature",
+        "title": "新增插件 packs 离线资源包宿主能力",
+        "description": "plugin_packs.rs 提供按需下载、SHA-256 与 CRC32 双重校验、无压缩 STORED ZIP 流式解包、隔离 HTTP Range 托管与严格 script-src 'self' CSP；通过注入桥接脚本支持存档同步、音频暂停/静音与 Esc 隐身透传。同时在 plugin_package.rs safe_path 中放行资源文件名常用的 @ 字符（如 Cocos 子资源及 @2x 贴图），仍严格拦截越界与保留名。"
+      },
+      {
+        "category": "fix",
+        "title": "加固离线资源包存档零丢失落盘",
+        "description": "将 PACK_BRIDGE_JS 存档防抖从 250ms 缩短至 100ms，并在页面隐藏（visibilitychange）及收到 pause 指令（老板键隐身/切换游戏）时立即回传存档，降低突发关闭丢档风险。"
+      },
+      {
+        "category": "fix",
+        "title": "修复托盘菜单退出按钮被挤压裁切",
+        "description": "固定托盘弹窗头部与底部退出区域，改为仅中间区域滚动，避免条目较多时退出按钮被挤出可视范围。"
+      },
+      {
+        "category": "fix",
+        "title": "修复插件市场强制升级弹窗被标题栏遮挡",
+        "description": "调整强制升级详情弹窗布局与层级，避免被标题栏遮挡或出现内容裁切。"
+      }
+    ]
+  },
+  {
     "version": "0.2.48",
     "date": "2026-12-30",
     "summary": [

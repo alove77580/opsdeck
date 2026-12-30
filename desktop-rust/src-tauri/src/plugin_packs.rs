@@ -75,7 +75,7 @@ const PACK_BRIDGE_JS: &str = r#"(() => {
     if (!hasParent) return;
     dirty = true;
     if (timer !== null) clearTimeout(timer);
-    timer = setTimeout(postSave, 250);
+    timer = setTimeout(postSave, 100);
   };
 
   const proto = Storage.prototype;
@@ -108,6 +108,9 @@ const PACK_BRIDGE_JS: &str = r#"(() => {
 
   window.addEventListener('pagehide', postSave);
   window.addEventListener('beforeunload', postSave);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) postSave();
+  });
 
   const audioContexts = new Set();
   const pausedMedia = new WeakSet();
@@ -183,8 +186,10 @@ const PACK_BRIDGE_JS: &str = r#"(() => {
   };
 
   const applyControl = action => {
-    if (action === 'pause') controlPaused = true;
-    else if (action === 'resume') controlPaused = false;
+    if (action === 'pause') {
+      controlPaused = true;
+      postSave();
+    } else if (action === 'resume') controlPaused = false;
     else if (action === 'mute') controlMuted = true;
     else if (action === 'unmute') controlMuted = false;
     syncAudioState();

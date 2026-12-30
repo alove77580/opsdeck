@@ -101,7 +101,7 @@ pub fn safe_path(text: &str) -> Result<(), String> {
         || text.len() > 200
         || !text
             .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"_.-/".contains(&c))
+            .all(|c| c.is_ascii_alphanumeric() || b"_.-/@".contains(&c))
     {
         return Err("插件路径无效".into());
     }
@@ -571,6 +571,8 @@ mod tests {
     #[test]
     fn safe_path_and_version_reject_invalid_inputs() {
         assert!(safe_path("assets/index.html").is_ok());
+        assert!(safe_path("assets/main/native/6f/6f01cf7f@b47c0@40c10.png").is_ok());
+        assert!(safe_path("assets/ui@2x.png").is_ok());
         for bad in ["", "../secret", "a/../b", "/abs/path", "a\\b", "a/./b", "中文.js"] {
             assert!(safe_path(bad).is_err(), "应拒绝非法路径: {bad}");
         }

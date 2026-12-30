@@ -1,23 +1,25 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { setRawLocalStorageItem } from './storageBridge'
+import { isPackSaveKey, OFFLINE_PACKS, type OfflinePackId } from './packConfigs'
+import { removeRawLocalStorageItem, setRawLocalStorageItem } from './storageBridge'
 
-const PACK_ID = 'pvz1'
-const SAVE_STORAGE_KEY = 'pack_save_pvz1'
 const POLL_INTERVAL_MS = 500
-const SAVE_DEBOUNCE_MS = 400
+const SAVE_DEBOUNCE_MS = 150
 
 const props = defineProps<{
+  packId: OfflinePackId
   paused: boolean
   muted: boolean
   stealth: boolean
 }>()
 
 const emit = defineEmits<{
-  'fallback-classic': []
-  'status-change': [status: PackStatus | null]
+  'fallback-classic': [packId: OfflinePackId]
+  'status-change': [status: PackStatus | null, packId: OfflinePackId]
   'toggle-stealth': []
 }>()
+
+const packConfig = computed(() => OFFLINE_PACKS[props.packId])
 
 const packsApi = window.opsdeckPlugin?.packs
 const storageApi = window.opsdeckPlugin?.storage
@@ -37,6 +39,8 @@ const importInputRef = ref<HTMLInputElement | null>(null)
 const iframeReady = ref(false)
 const iframeKey = ref(0)
 
+// 跟踪当前实例实际绑定的 packId，确保即使复用组件实例也能把存档落盘到旧包。
+let currentPackId: OfflinePackId = props.packId
 let disposed = false
 let pollTimer: number | null = null
 let saveTimer: number | null = null
@@ -46,6 +50,7 @@ let latestSaveData: Record<string, string> = {}
 let saveDirty = false
 let pendingSaveData: Record<string, string> | null = null
 let hydratedOnce = false
+let saveHydratedCleanly = false
 let loadedVersion: string | null = null
 
 const isBusyState = computed(() => {
@@ -115,6 +120,10 @@ const sourceSummary = computed(() => {
   return '未配置默认资源源，请输入自建服务器或飞牛离线包地址'
 })
 
+function saveStorageKeyFor(packId: OfflinePackId): string {
+  return OFFLINE_PACKS[packId].saveStorageKey
+}
+
 function isSafeEntryUrl(url: string | null): url is string {
   if (!url || typeof url !== 'string') return false
   if (url.startsWith('/') && !url.startsWith('//')) return true
@@ -136,22 +145,32 @@ function setNotice(text: string, tone: 'info' | 'ok' | 'warn' | 'err' = 'info'):
   noticeTone.value = tone
 }
 
-function sanitizeSaveMap(raw: unknown): Record<string, string> {
+function sanitizeSaveMap(raw: unknown, packId: OfflinePackId = currentPackId): Record<string, string> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
   const clean: Record<string, string> = {}
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    if (!k || k.startsWith('ide_') || typeof v !== 'string') continue
+    if (!isPackSaveKey(packId, k) || typeof v !== 'string') continue
     clean[k] = v
   }
   return clean
 }
 
-function readLiveNonIdeLocalStorage(): Record<string, string> {
+function saveMapsEqual(a: Record<string, string>, b: Record<string, string>): boolean {
+  const aKeys = Object.keys(a)
+  const bKeys = Object.keys(b)
+  if (aKeys.length !== bKeys.length) return false
+  for (const k of aKeys) {
+    if (!Object.prototype.hasOwnProperty.call(b, k) || a[k] !== b[k]) return false
+  }
+  return true
+}
+
+function readLivePackLocalStorage(packId: OfflinePackId = currentPackId): Record<string, string> {
   const out: Record<string, string> = {}
   try {
     for (let i = 0; i < window.localStorage.length; i += 1) {
       const k = window.localStorage.key(i)
-      if (!k || k.startsWith('ide_')) continue
+      if (!k || !isPackSaveKey(packId, k)) continue
       const v = window.localStorage.getItem(k)
       if (typeof v === 'string') out[k] = v
     }
@@ -161,14 +180,33 @@ function readLiveNonIdeLocalStorage(): Record<string, string> {
   return out
 }
 
-async function hydrateSaveBeforeMount(): Promise<void> {
+function clearPackLocalStorage(packId: OfflinePackId = currentPackId): void {
+  try {
+    const keys: string[] = []
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i)
+      if (k && isPackSaveKey(packId, k)) keys.push(k)
+    }
+    for (const k of keys) {
+      removeRawLocalStorageItem(k)
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+async function hydrateSaveBeforeMount(packId: OfflinePackId = currentPackId): Promise<void> {
   if (hydratedOnce) return
   hydratedOnce = true
   if (!storageApi) return
   try {
-    const saved = await storageApi.get(SAVE_STORAGE_KEY)
-    const clean = sanitizeSaveMap(saved)
+    const saved = await storageApi.get(saveStorageKeyFor(packId))
+    if (disposed || packId !== currentPackId) return
+    const clean = sanitizeSaveMap(saved, packId)
+    saveHydratedCleanly = true
     latestSaveData = { ...clean }
+    // 仅清理当前离线包命名空间内的键，避免覆盖 ide_* 或另一离线包的存档。
+    clearPackLocalStorage(packId)
     for (const [k, v] of Object.entries(clean)) {
       try {
         setRawLocalStorageItem(k, v)
@@ -192,7 +230,7 @@ function scheduleSavePersist(data: Record<string, string>): void {
   }, SAVE_DEBOUNCE_MS)
 }
 
-function flushPendingSave(): void {
+function flushPendingSave(packId: OfflinePackId = currentPackId): void {
   if (saveTimer !== null) {
     window.clearTimeout(saveTimer)
     saveTimer = null
@@ -201,9 +239,21 @@ function flushPendingSave(): void {
   const payload = { ...pendingSaveData }
   saveDirty = false
   pendingSaveData = null
-  void storageApi.set(SAVE_STORAGE_KEY, payload).catch(() => {
+  void storageApi.set(saveStorageKeyFor(packId), payload).catch(() => {
     /* ignore transient storage errors */
   })
+}
+
+function captureLiveAndFlushSave(packId: OfflinePackId = currentPackId): void {
+  if (iframeReady.value && storageApi && saveHydratedCleanly) {
+    const live = readLivePackLocalStorage(packId)
+    if (saveDirty || !saveMapsEqual(live, latestSaveData)) {
+      pendingSaveData = live
+      saveDirty = true
+      latestSaveData = { ...live }
+    }
+  }
+  flushPendingSave(packId)
 }
 
 function postControlToIframe(action: 'pause' | 'resume' | 'mute' | 'unmute'): void {
@@ -219,6 +269,9 @@ function postControlToIframe(action: 'pause' | 'resume' | 'mute' | 'unmute'): vo
 function syncIframeControls(): void {
   const shouldPause = props.paused || props.stealth
   const shouldMute = props.muted || props.stealth
+  if (shouldPause) {
+    captureLiveAndFlushSave(currentPackId)
+  }
   postControlToIframe(shouldPause ? 'pause' : 'resume')
   postControlToIframe(shouldMute ? 'mute' : 'unmute')
   if (props.stealth) {
@@ -231,8 +284,9 @@ function syncIframeControls(): void {
   }
 }
 
-function teardownIframe(): void {
-  flushPendingSave()
+function teardownIframe(packId: OfflinePackId = currentPackId): void {
+  const wasIframeReady = iframeReady.value
+  captureLiveAndFlushSave(packId)
   postControlToIframe('pause')
   postControlToIframe('mute')
   const el = iframeRef.value
@@ -247,6 +301,9 @@ function teardownIframe(): void {
     } catch {
       /* ignore */
     }
+  }
+  if (wasIframeReady && storageApi && saveHydratedCleanly) {
+    clearPackLocalStorage(packId)
   }
   iframeReady.value = false
   loadedVersion = null
@@ -271,10 +328,10 @@ function syncPolling(): void {
   }
 }
 
-async function applyStatus(next: PackStatus | null, syncInput = false): Promise<void> {
-  if (disposed) return
+async function applyStatus(next: PackStatus | null, packId: OfflinePackId, syncInput = false): Promise<void> {
+  if (disposed || packId !== currentPackId) return
   status.value = next
-  emit('status-change', next)
+  emit('status-change', next, packId)
 
   if (syncInput && next) {
     customSourceInput.value = next.sourceUrl || ''
@@ -282,15 +339,15 @@ async function applyStatus(next: PackStatus | null, syncInput = false): Promise<
 
   if (next && isSafeEntryUrl(next.entryUrl) && (next.state === 'installed' || Boolean(next.installedVersion))) {
     if (!iframeReady.value) {
-      await hydrateSaveBeforeMount()
-      if (disposed) return
+      await hydrateSaveBeforeMount(packId)
+      if (disposed || packId !== currentPackId) return
       const cur = status.value
       if (cur && isSafeEntryUrl(cur.entryUrl) && (cur.state === 'installed' || Boolean(cur.installedVersion))) {
         loadedVersion = cur.installedVersion || null
         iframeReady.value = true
       }
     } else if (next.state === 'installed' && next.installedVersion && next.installedVersion !== loadedVersion) {
-      flushPendingSave()
+      captureLiveAndFlushSave(packId)
       loadedVersion = next.installedVersion
       iframeKey.value += 1
       setNotice(`已更新至 v${next.installedVersion}，已自动刷新游戏`, 'ok')
@@ -308,28 +365,31 @@ async function refreshStatus(syncInput = false): Promise<void> {
     loadingInitial.value = false
     return
   }
+  const targetPackId = currentPackId
   const reqId = ++statusReqSeq
   try {
-    const next = await packsApi.status(PACK_ID)
-    if (disposed || reqId !== statusReqSeq) return
-    await applyStatus(next, syncInput)
+    const next = await packsApi.status(targetPackId)
+    if (disposed || reqId !== statusReqSeq || targetPackId !== currentPackId) return
+    await applyStatus(next, targetPackId, syncInput)
   } catch (err) {
-    if (disposed || reqId !== statusReqSeq) return
+    if (disposed || reqId !== statusReqSeq || targetPackId !== currentPackId) return
     localError.value = err instanceof Error ? err.message : String(err)
   } finally {
-    if (!disposed) loadingInitial.value = false
+    if (!disposed && targetPackId === currentPackId) loadingInitial.value = false
   }
 }
 
 async function handleInstall(): Promise<void> {
   if (!packsApi || busyAction.value || isBusyState.value) return
+  const targetPackId = currentPackId
   busyAction.value = 'install'
   localError.value = ''
   confirmRemove.value = false
   setNotice('正在启动下载与安装…', 'info')
   try {
-    const next = await packsApi.install(PACK_ID)
-    await applyStatus(next, false)
+    const next = await packsApi.install(targetPackId)
+    if (disposed || targetPackId !== currentPackId) return
+    await applyStatus(next, targetPackId, false)
     if (next.state === 'installed') {
       setNotice(`已安装离线包 v${next.installedVersion || ''}`, 'ok')
       drawerOpen.value = false
@@ -342,6 +402,7 @@ async function handleInstall(): Promise<void> {
       )
     }
   } catch (err) {
+    if (disposed || targetPackId !== currentPackId) return
     const msg = err instanceof Error ? err.message : String(err)
     localError.value = msg
     setNotice(canPlayInstalled.value ? `更新失败，当前版本仍可游玩：${msg}` : `安装失败：${msg}`, 'err')
@@ -354,12 +415,15 @@ async function handleInstall(): Promise<void> {
 
 async function handleCancel(): Promise<void> {
   if (!packsApi || busyAction.value) return
+  const targetPackId = currentPackId
   busyAction.value = 'cancel'
   try {
-    await packsApi.cancel(PACK_ID)
+    await packsApi.cancel(targetPackId)
+    if (disposed || targetPackId !== currentPackId) return
     setNotice('已请求取消任务', 'info')
     await refreshStatus(false)
   } catch (err) {
+    if (disposed || targetPackId !== currentPackId) return
     const msg = err instanceof Error ? err.message : String(err)
     localError.value = msg
     setNotice(`取消失败：${msg}`, 'warn')
@@ -370,14 +434,17 @@ async function handleCancel(): Promise<void> {
 
 async function handleSaveSource(overrideUrl?: string | null): Promise<void> {
   if (!packsApi || busyAction.value) return
+  const targetPackId = currentPackId
   const targetUrl = overrideUrl === undefined ? (customSourceInput.value.trim() || null) : overrideUrl
   busyAction.value = 'source'
   localError.value = ''
   try {
-    const next = await packsApi.setSource(PACK_ID, targetUrl)
-    await applyStatus(next, true)
+    const next = await packsApi.setSource(targetPackId, targetUrl)
+    if (disposed || targetPackId !== currentPackId) return
+    await applyStatus(next, targetPackId, true)
     setNotice(targetUrl ? '已保存自定义资源源' : '已恢复跟随默认服务器源', 'ok')
   } catch (err) {
+    if (disposed || targetPackId !== currentPackId) return
     const msg = err instanceof Error ? err.message : String(err)
     localError.value = msg
     setNotice(`保存源失败：${msg}`, 'err')
@@ -406,14 +473,17 @@ function requestRemovePack(): void {
 
 async function doRemovePack(): Promise<void> {
   if (!packsApi || busyAction.value) return
+  const targetPackId = currentPackId
   busyAction.value = 'remove'
   localError.value = ''
   try {
-    teardownIframe()
-    await packsApi.remove(PACK_ID)
+    teardownIframe(targetPackId)
+    await packsApi.remove(targetPackId)
+    if (disposed || targetPackId !== currentPackId) return
     setNotice('已删除离线包（本地存档已保留）', 'info')
     await refreshStatus(false)
   } catch (err) {
+    if (disposed || targetPackId !== currentPackId) return
     const msg = err instanceof Error ? err.message : String(err)
     localError.value = msg
     setNotice(`删除失败：${msg}`, 'err')
@@ -424,13 +494,14 @@ async function doRemovePack(): Promise<void> {
 }
 
 async function handleExportSave(): Promise<void> {
+  const targetPackId = currentPackId
   let data: Record<string, string> = {}
   if (iframeReady.value) {
-    data = { ...latestSaveData, ...readLiveNonIdeLocalStorage() }
+    data = { ...latestSaveData, ...readLivePackLocalStorage(targetPackId) }
   } else {
     if (storageApi) {
       try {
-        data = sanitizeSaveMap(await storageApi.get(SAVE_STORAGE_KEY))
+        data = sanitizeSaveMap(await storageApi.get(saveStorageKeyFor(targetPackId)), targetPackId)
       } catch {
         data = { ...latestSaveData }
       }
@@ -438,14 +509,14 @@ async function handleExportSave(): Promise<void> {
       data = { ...latestSaveData }
     }
     if (Object.keys(data).length === 0) {
-      data = readLiveNonIdeLocalStorage()
+      data = readLivePackLocalStorage(targetPackId)
     }
   }
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json;charset=utf-8' })
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
-  link.download = `pvz1-save-${new Date().toISOString().slice(0, 10)}.json`
+  link.download = `${OFFLINE_PACKS[targetPackId].exportPrefix}-${new Date().toISOString().slice(0, 10)}.json`
   document.body.appendChild(link)
   link.click()
   link.remove()
@@ -462,6 +533,8 @@ async function handleImportFileChange(e: Event): Promise<void> {
   const file = input.files?.[0]
   input.value = ''
   if (!file) return
+  const targetPackId = currentPackId
+  const cfg = OFFLINE_PACKS[targetPackId]
   try {
     const text = await file.text()
     const parsed = JSON.parse(text) as unknown
@@ -469,7 +542,10 @@ async function handleImportFileChange(e: Event): Promise<void> {
       setNotice('导入失败：存档文件必须是 JSON 对象', 'err')
       return
     }
-    const clean = sanitizeSaveMap(parsed)
+    const clean = sanitizeSaveMap(parsed, targetPackId)
+    if (cfg.saveIncludePrefixes && cfg.saveIncludePrefixes.length > 0) {
+      clearPackLocalStorage(targetPackId)
+    }
     latestSaveData = { ...clean }
     for (const [k, v] of Object.entries(clean)) {
       try {
@@ -485,12 +561,15 @@ async function handleImportFileChange(e: Event): Promise<void> {
       saveTimer = null
     }
     if (storageApi) {
-      await storageApi.set(SAVE_STORAGE_KEY, clean)
+      await storageApi.set(saveStorageKeyFor(targetPackId), clean)
     }
-    if (iframeReady.value) {
+    if (iframeReady.value && targetPackId === currentPackId) {
       iframeKey.value += 1
     }
-    setNotice(`已导入存档（${Object.keys(clean).length} 项，已跳过 ide_* 键）`, 'ok')
+    const skipHint = cfg.saveIncludePrefixes?.length
+      ? `仅保留 ${cfg.saveIncludePrefixes.map((p) => `${p}*`).join('/')} 键`
+      : `已跳过 ${cfg.saveExcludePrefixes.map((p) => `${p}*`).join('/')} 键`
+    setNotice(`已导入存档（${Object.keys(clean).length} 项，${skipHint}）`, 'ok')
   } catch (err) {
     setNotice(`导入失败：${err instanceof Error ? err.message : 'JSON 解析异常'}`, 'err')
   }
@@ -503,20 +582,61 @@ function onWindowMessage(e: MessageEvent): void {
   if (!win || e.source !== win) return
   const msg = e.data as { type?: unknown; packId?: unknown; data?: unknown } | null
   if (!msg || typeof msg !== 'object') return
-  if (msg.packId !== PACK_ID) return
+  if (msg.packId !== currentPackId) return
   if (msg.type === 'opsdeck-pack-escape') {
     emit('toggle-stealth')
     return
   }
   if (msg.type !== 'opsdeck-pack-save') return
   if (!msg.data || typeof msg.data !== 'object' || Array.isArray(msg.data)) return
-  const clean = sanitizeSaveMap(msg.data)
+  const clean = sanitizeSaveMap(msg.data, currentPackId)
+  if (saveMapsEqual(clean, latestSaveData)) return
   scheduleSavePersist(clean)
+}
+
+function onFlushEvent(): void {
+  captureLiveAndFlushSave(currentPackId)
+}
+
+function onVisibilityChange(): void {
+  if (document.hidden) {
+    captureLiveAndFlushSave(currentPackId)
+  }
 }
 
 function onIframeLoad(): void {
   syncIframeControls()
 }
+
+watch(
+  () => props.packId,
+  (nextPackId, prevPackId) => {
+    if (nextPackId === prevPackId) return
+    stopPolling()
+    if (confirmRemoveTimer !== null) {
+      window.clearTimeout(confirmRemoveTimer)
+      confirmRemoveTimer = null
+    }
+    teardownIframe(prevPackId)
+    currentPackId = nextPackId
+    statusReqSeq += 1
+    latestSaveData = {}
+    saveDirty = false
+    pendingSaveData = null
+    hydratedOnce = false
+    saveHydratedCleanly = false
+    loadedVersion = null
+    status.value = null
+    loadingInitial.value = true
+    drawerOpen.value = false
+    customSourceInput.value = ''
+    busyAction.value = null
+    confirmRemove.value = false
+    noticeText.value = ''
+    localError.value = ''
+    void refreshStatus(true)
+  }
+)
 
 watch(
   () => [props.paused, props.stealth],
@@ -530,6 +650,9 @@ watch(
 
 onMounted(() => {
   window.addEventListener('message', onWindowMessage)
+  window.addEventListener('beforeunload', onFlushEvent)
+  window.addEventListener('pagehide', onFlushEvent)
+  document.addEventListener('visibilitychange', onVisibilityChange)
   void refreshStatus(true)
 })
 
@@ -541,26 +664,29 @@ onBeforeUnmount(() => {
     confirmRemoveTimer = null
   }
   window.removeEventListener('message', onWindowMessage)
-  teardownIframe()
+  window.removeEventListener('beforeunload', onFlushEvent)
+  window.removeEventListener('pagehide', onFlushEvent)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  teardownIframe(currentPackId)
 })
 </script>
 
 <template>
-  <div class="pvz-pack-root">
+  <div class="pack-root">
     <!-- 顶部紧凑工具条 -->
-    <div class="pvz-pack-toolbar">
-      <div class="pvz-toolbar-left">
-        <span class="pvz-pack-badge" :class="`state-${status?.state || 'not_installed'}`">
+    <div class="pack-toolbar">
+      <div class="pack-toolbar-left">
+        <span class="pack-badge" :class="`state-${status?.state || 'not_installed'}`">
           {{ stateLabel }}
         </span>
-        <span v-if="status && status.installedBytes > 0" class="pvz-toolbar-meta">
+        <span v-if="status && status.installedBytes > 0" class="pack-toolbar-meta">
           {{ formatBytes(status.installedBytes) }}
         </span>
-        <span v-if="status?.availableVersion && status.availableVersion !== status.installedVersion" class="pvz-update-hint">
+        <span v-if="status?.availableVersion && status.availableVersion !== status.installedVersion" class="pack-update-hint">
           可用更新 v{{ status.availableVersion }}
         </span>
       </div>
-      <div class="pvz-toolbar-actions">
+      <div class="pack-toolbar-actions">
         <button
           v-if="canPlayInstalled"
           type="button"
@@ -573,34 +699,34 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="ide-btn mini-btn"
-          @click="emit('fallback-classic')"
+          @click="emit('fallback-classic', currentPackId)"
         >
-          先玩内置轻量版
+          {{ packConfig.fallbackLabel }}
         </button>
       </div>
     </div>
 
     <!-- 主内容区 -->
-    <div class="pvz-pack-body">
+    <div class="pack-body">
       <!-- 已安装且就绪时保持 iframe 挂载（打开资源管理抽屉时保留底层状态） -->
       <iframe
         v-if="showIframe"
         :key="iframeKey"
         ref="iframeRef"
-        class="pvz-pack-frame"
+        class="pack-frame"
         :src="iframeSrc"
         allow="autoplay"
-        title="植物大战僵尸离线版"
+        :title="packConfig.iframeTitle"
         @load="onIframeLoad"
       ></iframe>
 
       <!-- 安装 / 资源管理面板 -->
-      <div v-if="showManagerPanel" class="pvz-pack-overlay" :class="{ 'is-drawer': canPlayInstalled }">
-        <div class="pvz-pack-card">
-          <div class="pvz-card-head">
+      <div v-if="showManagerPanel" class="pack-overlay" :class="{ 'is-drawer': canPlayInstalled }">
+        <div class="pack-card">
+          <div class="pack-card-head">
             <div>
-              <h3>植物大战僵尸 · 原版离线包</h3>
-              <p class="pvz-card-sub">
+              <h3>{{ packConfig.title }}</h3>
+              <p class="pack-card-sub">
                 {{ loadingInitial ? '正在读取本地离线包状态…' : sourceSummary }}
               </p>
             </div>
@@ -614,31 +740,31 @@ onBeforeUnmount(() => {
             </button>
           </div>
 
-          <div v-if="status?.state === 'downloading'" class="pvz-progress-box">
-            <div class="pvz-progress-meta">
+          <div v-if="status?.state === 'downloading'" class="pack-progress-box">
+            <div class="pack-progress-meta">
               <span>正在下载离线包…</span>
               <span>
                 {{ formatBytes(status.downloadedBytes) }}
                 <template v-if="status.totalBytes > 0"> / {{ formatBytes(status.totalBytes) }} ({{ downloadPercent }}%)</template>
               </span>
             </div>
-            <div class="pvz-progress-track">
-              <div class="pvz-progress-fill" :style="{ width: `${downloadPercent}%` }"></div>
+            <div class="pack-progress-track">
+              <div class="pack-progress-fill" :style="{ width: `${downloadPercent}%` }"></div>
             </div>
           </div>
 
-          <div v-else-if="status?.state === 'verifying'" class="pvz-progress-box">
-            <div class="pvz-progress-meta">
+          <div v-else-if="status?.state === 'verifying'" class="pack-progress-box">
+            <div class="pack-progress-meta">
               <span>正在校验离线包完整性…</span>
               <span>请稍候</span>
             </div>
-            <div class="pvz-progress-track">
-              <div class="pvz-progress-fill is-indeterminate"></div>
+            <div class="pack-progress-track">
+              <div class="pack-progress-fill is-indeterminate"></div>
             </div>
           </div>
 
-          <div v-else-if="status?.state === 'extracting'" class="pvz-progress-box">
-            <div class="pvz-progress-meta">
+          <div v-else-if="status?.state === 'extracting'" class="pack-progress-box">
+            <div class="pack-progress-meta">
               <span>正在解压离线资源…</span>
               <span>
                 {{ status.extractedFiles }}
@@ -646,41 +772,41 @@ onBeforeUnmount(() => {
                 <template v-else> 个文件</template>
               </span>
             </div>
-            <div class="pvz-progress-track">
-              <div class="pvz-progress-fill" :style="{ width: `${status.totalFiles > 0 ? extractPercent : 60}%` }"></div>
+            <div class="pack-progress-track">
+              <div class="pack-progress-fill" :style="{ width: `${status.totalFiles > 0 ? extractPercent : 60}%` }"></div>
             </div>
           </div>
 
-          <div v-if="effectiveError" class="pvz-notice is-err">
+          <div v-if="effectiveError" class="pack-notice is-err">
             {{ effectiveError }}
           </div>
-          <div v-else-if="noticeText" class="pvz-notice" :class="`is-${noticeTone}`">
+          <div v-else-if="noticeText" class="pack-notice" :class="`is-${noticeTone}`">
             {{ noticeText }}
           </div>
 
-          <div class="pvz-meta-grid">
-            <div class="pvz-meta-item">
+          <div class="pack-meta-grid">
+            <div class="pack-meta-item">
               <span>当前状态</span>
               <strong>{{ stateLabel }}</strong>
             </div>
-            <div class="pvz-meta-item">
+            <div class="pack-meta-item">
               <span>已占空间</span>
               <strong>{{ status && status.installedBytes > 0 ? formatBytes(status.installedBytes) : '—' }}</strong>
             </div>
-            <div class="pvz-meta-item">
+            <div class="pack-meta-item">
               <span>远端版本</span>
               <strong>{{ status?.availableVersion ? `v${status.availableVersion}` : '自动检测' }}</strong>
             </div>
           </div>
 
-          <div class="pvz-source-box">
-            <label class="pvz-source-label">自定义离线包源地址</label>
-            <div class="pvz-source-row">
+          <div class="pack-source-box">
+            <label class="pack-source-label">自定义离线包源地址</label>
+            <div class="pack-source-row">
               <input
                 v-model="customSourceInput"
                 type="text"
-                class="ide-input pvz-source-input"
-                placeholder="http://服务器地址/plugin-packs/pvz1"
+                class="ide-input pack-source-input"
+                :placeholder="packConfig.placeholderUrl"
               />
               <button
                 type="button"
@@ -702,7 +828,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div class="pvz-actions-row">
+          <div class="pack-actions-row">
             <button
               v-if="isBusyState"
               type="button"
@@ -747,25 +873,25 @@ onBeforeUnmount(() => {
               ref="importInputRef"
               type="file"
               accept=".json,application/json"
-              class="pvz-hidden-input"
+              class="pack-hidden-input"
               @change="handleImportFileChange"
             />
 
             <button
               type="button"
               class="ide-btn"
-              @click="emit('fallback-classic')"
+              @click="emit('fallback-classic', currentPackId)"
             >
-              先玩内置轻量版
+              {{ packConfig.fallbackLabel }}
             </button>
           </div>
 
-          <details class="pvz-selfhost-hint">
+          <details class="pack-selfhost-hint">
             <summary>自建离线包说明</summary>
             <p>
               插件仓库不含受版权保护的游戏资源。自托管用户可运行开源脚本
-              <code>scripts/build-pvz-pack.mjs</code> 生成离线包目录并部署至自己的服务器或飞牛
-              <code>/plugin-packs/pvz1</code>，再在上方填入地址即可。
+              <code>{{ packConfig.selfHostScript }}</code> 生成离线包目录并部署至自己的服务器或飞牛
+              <code>{{ packConfig.selfHostPath }}</code>，再在上方填入地址即可。
             </p>
           </details>
         </div>
@@ -775,7 +901,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.pvz-pack-root {
+.pack-root {
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -785,7 +911,7 @@ onBeforeUnmount(() => {
   color: var(--text-main);
 }
 
-.pvz-pack-toolbar {
+.pack-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -797,15 +923,15 @@ onBeforeUnmount(() => {
   font-size: 12px;
 }
 
-.pvz-toolbar-left,
-.pvz-toolbar-actions {
+.pack-toolbar-left,
+.pack-toolbar-actions {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
 }
 
-.pvz-pack-badge {
+.pack-badge {
   padding: 1px 7px;
   border-radius: 3px;
   font-size: 11px;
@@ -815,34 +941,34 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-.pvz-pack-badge.state-installed {
+.pack-badge.state-installed {
   background: rgba(34, 197, 94, 0.16);
   color: #4ade80;
 }
 
-.pvz-pack-badge.state-downloading,
-.pvz-pack-badge.state-verifying,
-.pvz-pack-badge.state-extracting {
+.pack-badge.state-downloading,
+.pack-badge.state-verifying,
+.pack-badge.state-extracting {
   background: rgba(59, 130, 246, 0.18);
   color: #60a5fa;
 }
 
-.pvz-pack-badge.state-error {
+.pack-badge.state-error {
   background: rgba(239, 68, 68, 0.18);
   color: #f87171;
 }
 
-.pvz-toolbar-meta {
+.pack-toolbar-meta {
   color: var(--text-muted);
   white-space: nowrap;
 }
 
-.pvz-update-hint {
+.pack-update-hint {
   color: #facc15;
   white-space: nowrap;
 }
 
-.pvz-pack-body {
+.pack-body {
   position: relative;
   flex: 1;
   min-height: 0;
@@ -851,7 +977,7 @@ onBeforeUnmount(() => {
   flex-direction: column;
 }
 
-.pvz-pack-frame {
+.pack-frame {
   width: 100%;
   height: 100%;
   border: 0;
@@ -859,7 +985,7 @@ onBeforeUnmount(() => {
   background: #000;
 }
 
-.pvz-pack-overlay {
+.pack-overlay {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -870,7 +996,7 @@ onBeforeUnmount(() => {
   background: var(--bg-editor);
 }
 
-.pvz-pack-overlay.is-drawer {
+.pack-overlay.is-drawer {
   position: absolute;
   inset: 0;
   z-index: 20;
@@ -878,7 +1004,7 @@ onBeforeUnmount(() => {
   backdrop-filter: blur(4px);
 }
 
-.pvz-pack-card {
+.pack-card {
   width: min(640px, 100%);
   background: var(--bg-sidebar);
   border: 1px solid var(--border);
@@ -890,41 +1016,41 @@ onBeforeUnmount(() => {
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
 }
 
-.pvz-card-head {
+.pack-card-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
 }
 
-.pvz-card-head h3 {
+.pack-card-head h3 {
   font-size: 15px;
   font-weight: 600;
   color: var(--text-main);
   margin-bottom: 4px;
 }
 
-.pvz-card-sub {
+.pack-card-sub {
   font-size: 12px;
   color: var(--text-muted);
   word-break: break-all;
   line-height: 1.45;
 }
 
-.pvz-progress-box {
+.pack-progress-box {
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
-.pvz-progress-meta {
+.pack-progress-meta {
   display: flex;
   justify-content: space-between;
   font-size: 12px;
   color: var(--text-main);
 }
 
-.pvz-progress-track {
+.pack-progress-track {
   width: 100%;
   height: 7px;
   border-radius: 999px;
@@ -932,23 +1058,23 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 
-.pvz-progress-fill {
+.pack-progress-fill {
   height: 100%;
   background: #0e639c;
   transition: width 0.2s ease;
 }
 
-.pvz-progress-fill.is-indeterminate {
+.pack-progress-fill.is-indeterminate {
   width: 45%;
-  animation: pvz-indet 1.2s ease-in-out infinite;
+  animation: pack-indet 1.2s ease-in-out infinite;
 }
 
-@keyframes pvz-indet {
+@keyframes pack-indet {
   0% { transform: translateX(-100%); }
   100% { transform: translateX(260%); }
 }
 
-.pvz-notice {
+.pack-notice {
   padding: 7px 10px;
   border-radius: 4px;
   font-size: 12px;
@@ -959,31 +1085,31 @@ onBeforeUnmount(() => {
   word-break: break-word;
 }
 
-.pvz-notice.is-ok {
+.pack-notice.is-ok {
   border-color: rgba(34, 197, 94, 0.4);
   background: rgba(34, 197, 94, 0.12);
   color: #86efac;
 }
 
-.pvz-notice.is-warn {
+.pack-notice.is-warn {
   border-color: rgba(245, 158, 11, 0.4);
   background: rgba(245, 158, 11, 0.12);
   color: #fcd34d;
 }
 
-.pvz-notice.is-err {
+.pack-notice.is-err {
   border-color: rgba(239, 68, 68, 0.45);
   background: rgba(239, 68, 68, 0.14);
   color: #fca5a5;
 }
 
-.pvz-meta-grid {
+.pack-meta-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
 }
 
-.pvz-meta-item {
+.pack-meta-item {
   padding: 8px 10px;
   border-radius: 4px;
   border: 1px solid var(--border-subtle);
@@ -993,12 +1119,12 @@ onBeforeUnmount(() => {
   gap: 3px;
 }
 
-.pvz-meta-item span {
+.pack-meta-item span {
   font-size: 11px;
   color: var(--text-muted);
 }
 
-.pvz-meta-item strong {
+.pack-meta-item strong {
   font-size: 12px;
   color: var(--text-main);
   overflow: hidden;
@@ -1006,58 +1132,58 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-.pvz-source-box {
+.pack-source-box {
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
-.pvz-source-label {
+.pack-source-label {
   font-size: 12px;
   color: var(--text-muted);
 }
 
-.pvz-source-row {
+.pack-source-row {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
 }
 
-.pvz-source-input {
+.pack-source-input {
   flex: 1;
   min-width: 220px;
 }
 
-.pvz-actions-row {
+.pack-actions-row {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
 }
 
-.pvz-hidden-input {
+.pack-hidden-input {
   display: none;
 }
 
-.pvz-selfhost-hint {
+.pack-selfhost-hint {
   font-size: 12px;
   color: var(--text-muted);
   border-top: 1px solid var(--border-subtle);
   padding-top: 8px;
 }
 
-.pvz-selfhost-hint summary {
+.pack-selfhost-hint summary {
   cursor: pointer;
   color: var(--text-main);
 }
 
-.pvz-selfhost-hint p {
+.pack-selfhost-hint p {
   margin-top: 6px;
   line-height: 1.5;
 }
 
-.pvz-selfhost-hint code {
+.pack-selfhost-hint code {
   padding: 1px 4px;
   border-radius: 3px;
   background: rgba(148, 163, 184, 0.16);
@@ -1065,47 +1191,47 @@ onBeforeUnmount(() => {
 }
 
 /* 浅色主题（Figma / 即时设计）适配 */
-:global(body[data-theme="design"]) .pvz-pack-overlay.is-drawer,
-:global(body[data-theme="jsdesign"]) .pvz-pack-overlay.is-drawer {
+:global(body[data-theme="design"]) .pack-overlay.is-drawer,
+:global(body[data-theme="jsdesign"]) .pack-overlay.is-drawer {
   background: rgba(15, 23, 42, 0.36);
 }
 
-:global(body[data-theme="design"]) .pvz-pack-badge.state-installed,
-:global(body[data-theme="jsdesign"]) .pvz-pack-badge.state-installed {
+:global(body[data-theme="design"]) .pack-badge.state-installed,
+:global(body[data-theme="jsdesign"]) .pack-badge.state-installed {
   color: #15803d;
 }
 
-:global(body[data-theme="design"]) .pvz-pack-badge.state-downloading,
-:global(body[data-theme="design"]) .pvz-pack-badge.state-verifying,
-:global(body[data-theme="design"]) .pvz-pack-badge.state-extracting,
-:global(body[data-theme="jsdesign"]) .pvz-pack-badge.state-downloading,
-:global(body[data-theme="jsdesign"]) .pvz-pack-badge.state-verifying,
-:global(body[data-theme="jsdesign"]) .pvz-pack-badge.state-extracting {
+:global(body[data-theme="design"]) .pack-badge.state-downloading,
+:global(body[data-theme="design"]) .pack-badge.state-verifying,
+:global(body[data-theme="design"]) .pack-badge.state-extracting,
+:global(body[data-theme="jsdesign"]) .pack-badge.state-downloading,
+:global(body[data-theme="jsdesign"]) .pack-badge.state-verifying,
+:global(body[data-theme="jsdesign"]) .pack-badge.state-extracting {
   color: #1d4ed8;
 }
 
-:global(body[data-theme="design"]) .pvz-pack-badge.state-error,
-:global(body[data-theme="jsdesign"]) .pvz-pack-badge.state-error {
+:global(body[data-theme="design"]) .pack-badge.state-error,
+:global(body[data-theme="jsdesign"]) .pack-badge.state-error {
   color: #b91c1c;
 }
 
-:global(body[data-theme="design"]) .pvz-notice.is-ok,
-:global(body[data-theme="jsdesign"]) .pvz-notice.is-ok {
+:global(body[data-theme="design"]) .pack-notice.is-ok,
+:global(body[data-theme="jsdesign"]) .pack-notice.is-ok {
   color: #166534;
 }
 
-:global(body[data-theme="design"]) .pvz-notice.is-warn,
-:global(body[data-theme="jsdesign"]) .pvz-notice.is-warn {
+:global(body[data-theme="design"]) .pack-notice.is-warn,
+:global(body[data-theme="jsdesign"]) .pack-notice.is-warn {
   color: #92400e;
 }
 
-:global(body[data-theme="design"]) .pvz-notice.is-err,
-:global(body[data-theme="jsdesign"]) .pvz-notice.is-err {
+:global(body[data-theme="design"]) .pack-notice.is-err,
+:global(body[data-theme="jsdesign"]) .pack-notice.is-err {
   color: #991b1b;
 }
 
-:global(body[data-theme="design"]) .pvz-update-hint,
-:global(body[data-theme="jsdesign"]) .pvz-update-hint {
+:global(body[data-theme="design"]) .pack-update-hint,
+:global(body[data-theme="jsdesign"]) .pack-update-hint {
   color: #a16207;
 }
 </style>
