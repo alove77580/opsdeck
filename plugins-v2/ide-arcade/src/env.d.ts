@@ -54,6 +54,35 @@ declare interface OpsdeckPluginLanApi {
   eventsUrl(): string;
 }
 
+declare type PackState = 'not_installed' | 'downloading' | 'verifying' | 'extracting' | 'installed' | 'error';
+
+declare interface PackStatus {
+  packId: string;
+  state: PackState;
+  installedVersion: string | null;
+  entryUrl: string | null;
+  sourceUrl: string | null;
+  effectiveSourceUrl: string | null;
+  sourceOrigin: 'custom' | 'server_default' | 'none';
+  availableVersion: string | null;
+  downloadedBytes: number;
+  totalBytes: number;
+  extractedFiles: number;
+  totalFiles: number;
+  installedBytes: number;
+  error: string | null;
+  updatedAt: number | null;
+}
+
+declare interface OpsdeckPluginPacksApi {
+  list(): Promise<{ packs: PackStatus[] }>;
+  status(packId: string): Promise<PackStatus>;
+  setSource(packId: string, url: string | null): Promise<PackStatus>;
+  install(packId: string, url?: string): Promise<PackStatus>;
+  cancel(packId: string): Promise<{ ok: true }>;
+  remove(packId: string): Promise<{ ok: true }>;
+}
+
 declare interface OpsdeckPluginV2 {
   apiVersion: 2;
   storage?: {
@@ -69,6 +98,7 @@ declare interface OpsdeckPluginV2 {
     set(theme: 'dark' | 'light'): Promise<unknown>;
   };
   lan?: OpsdeckPluginLanApi;
+  packs?: OpsdeckPluginPacksApi;
 }
 
 interface Window {

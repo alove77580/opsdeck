@@ -72,6 +72,7 @@ pub struct DynamicPlugins {
     client: reqwest::Client,
     // 插件 http.request 专用无重定向客户端，防止无代理时跟随 3xx 绕过 http_origins 白名单。
     http_client: reqwest::Client,
+    packs: crate::plugin_packs::PackManager,
 }
 pub fn init(app: &tauri::AppHandle, data: PathBuf) {
     let root = data.join("plugins-v2");
@@ -108,6 +109,7 @@ pub fn init(app: &tauri::AppHandle, data: PathBuf) {
         client: crate::distribution::client(),
         http_client: new_plugin_http_client()
             .expect("failed to build plugin no-redirect http client"),
+        packs: crate::plugin_packs::PackManager::new(),
     };
     let background_runtime = runtime.clone();
     tauri::async_runtime::spawn(async move {
@@ -1055,6 +1057,7 @@ impl DynamicPlugins {
                         self.close(id);
                     }
                     if act == "uninstall" {
+                        self.packs.cancel_all_for_plugin(id).await;
                         let dir = self.root.join(id);
                         no_links(&self.root, &dir)?;
                         if dir.exists() {
@@ -1830,6 +1833,40 @@ async fn window_request(
         return failure("插件主机校验失败");
     }
     let path = request.uri().path().trim_start_matches('/');
+    if path.starts_with("packs/") {
+        if request.method() != axum::http::Method::GET {
+            return (StatusCode::METHOD_NOT_ALLOWED, "请求方式不支持").into_response();
+        }
+        if server.window == "invite"
+            || !server.manifest.permissions.iter().any(|p| p == "packs")
+        {
+            return (
+                StatusCode::FORBIDDEN,
+                axum::Json(json!({"error":"插件未声明 packs 权限"})),
+            )
+                .into_response();
+        }
+        if let Err(err) = verify_server_epoch(&server).await {
+            return failure(&err);
+        }
+        let rest = path.strip_prefix("packs/").unwrap_or("");
+        let (pack_id, rel_path) = match rest.split_once('/') {
+            Some((pid, rel)) => (pid, rel),
+            None => (rest, ""),
+        };
+        let range_header = request
+            .headers()
+            .get(header::RANGE)
+            .and_then(|h| h.to_str().ok());
+        return crate::plugin_packs::serve_pack_request(
+            &server.runtime.root,
+            &server.runtime.data(&server.manifest.id),
+            pack_id,
+            rel_path,
+            range_header,
+        )
+        .await;
+    }
     let mut response = if request.method() == "GET" {
         if package::safe_path(path).is_err() {
             return failure("插件资源路径无效");
@@ -1870,13 +1907,20 @@ async fn window_request(
     } else {
         return (StatusCode::METHOD_NOT_ALLOWED, "请求方式不支持").into_response();
     };
+    let frame_src = if server.manifest.permissions.iter().any(|p| p == "packs") {
+        "'self'"
+    } else {
+        "'none'"
+    };
     let csp = if server.manifest.permissions.iter().any(|p| p == "lan") {
         let ws_origin = server.origin.replacen("http://", "ws://", 1);
         format!(
-            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' {ws_origin}; font-src 'self'; frame-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'"
+            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' {ws_origin}; font-src 'self'; frame-src {frame_src}; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'"
         )
     } else {
-        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; frame-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'".into()
+        format!(
+            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; frame-src {frame_src}; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'"
+        )
     };
     if let Ok(val) = axum::http::HeaderValue::from_str(&csp) {
         response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, val);
@@ -2240,6 +2284,15 @@ async fn host_call(server: &WindowServer, body: &Value) -> Result<Value, String>
             Ok(
                 json!({"status":status,"body":String::from_utf8(raw).map_err(|_|"网络响应编码无效")?}),
             )
+        }
+        m if m.starts_with("packs.") => {
+            let root = runtime.root.clone();
+            let data_dir = runtime.data(id);
+            no_links(&root, &data_dir)?;
+            runtime
+                .packs
+                .handle_host_call(&runtime.app, &root, id, &data_dir, m, value)
+                .await
         }
         m if m.starts_with("lan.") => {
             let lan = runtime

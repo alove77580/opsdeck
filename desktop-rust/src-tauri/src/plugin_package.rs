@@ -151,6 +151,7 @@ impl Manifest {
                     "background",
                     "localSystem",
                     "lan",
+                    "packs",
                 ]
                 .contains(&p.as_str())
             })

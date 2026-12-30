@@ -15,6 +15,7 @@ mod local_engine;
 mod relay;
 mod plugin_host;
 mod plugin_package;
+mod plugin_packs;
 mod plugins;
 mod sync_util;
 mod theme_tokens;

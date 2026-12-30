@@ -1,6 +1,7 @@
 // 作者：Lethe；创建日期：2026-12-11。
 // 令牌只属于当前插件窗口，SDK 不接受插件 ID 或任意宿主接口地址。
 (() => {
+  if (window !== window.top || location.pathname.startsWith('/packs/')) return;
   const token = '__TOKEN__';
   const call = async (method, value) => {
     const response = await fetch('/host', { method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'application/json', 'X-Plugin-Token': token }, body: JSON.stringify({ method, value }) });
@@ -20,6 +21,14 @@
     background: Object.freeze({ status: () => call('background.status', {}) }),
     localSystem: Object.freeze(Object.fromEntries(['paths', 'stat', 'read', 'list', 'mkdir', 'write', 'remove', 'rename', 'exec'].map(method => [method, value => call('localSystem.' + method, value || {})]))),
     http: Object.freeze({ get: (url, headers = {}) => call('http.request', { url, headers }), configure: origin => call('http.configure', { origin }), configureProxy: proxy => call('http.configureProxy', proxy || {}) }),
+    packs: Object.freeze({
+      list: () => call('packs.list', {}),
+      status: packId => call('packs.status', typeof packId === 'string' ? { packId } : (packId || {})),
+      setSource: (packId, url) => call('packs.setSource', { packId, url }),
+      install: (packId, url) => call('packs.install', url === undefined ? { packId } : { packId, url }),
+      cancel: packId => call('packs.cancel', typeof packId === 'string' ? { packId } : (packId || {})),
+      remove: packId => call('packs.remove', typeof packId === 'string' ? { packId } : (packId || {}))
+    }),
     lan: Object.freeze({
       getState: () => call('lan.getState', {}),
       setProfile: value => call('lan.setProfile', value || {}),

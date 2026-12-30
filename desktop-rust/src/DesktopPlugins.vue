@@ -809,116 +809,126 @@ onUnmounted(() => {
     </div>
 
     <!-- 轻量居中状态胶囊提示 -->
-    <Transition name="pm-toast">
-      <div v-if="statusText" class="pm-toast" :class="{ error: statusIsError }" role="status">
-        <i class="pm-toast-dot"></i>
-        <span>{{ statusText }}</span>
-      </div>
-    </Transition>
+    <Teleport to="body">
+      <Transition name="pm-toast">
+        <div v-if="statusText" class="pm-toast" :class="{ error: statusIsError }" role="status">
+          <i class="pm-toast-dot"></i>
+          <span>{{ statusText }}</span>
+        </div>
+      </Transition>
+    </Teleport>
 
     <!-- 商店级插件详情弹窗 -->
-    <Transition name="pm-modal">
-      <div v-if="detailItem" class="pm-overlay" @click.self="detailItem = null">
-        <div class="pm-modal" role="dialog" aria-modal="true" :aria-label="detailItem.manifest?.name || detailItem.id">
-          <button type="button" class="pm-modal-close" aria-label="关闭详情" @click="detailItem = null">
-            <Icon name="close" :size="14" />
-          </button>
-
-          <div class="pm-detail-hero">
-            <span class="pm-icon-badge lg" :data-tone="pluginVisual(detailItem).tone">
-              <Icon :name="pluginVisual(detailItem).icon" :size="24" />
-            </span>
-            <div class="pm-detail-title">
-              <h2>{{ detailItem.manifest?.name || detailItem.id }}</h2>
-              <p>{{ detailItem.manifest?.author || '云舵官方' }} · v{{ detailItem.manifest?.version || '—' }}<template v-if="detailItem.installedVersion"> · 已装 v{{ detailItem.installedVersion }}</template></p>
-            </div>
-            <button
-              type="button"
-              class="pm-btn-primary"
-              :disabled="isPrimaryActionDisabled(detailItem)"
-              @click="(!detailItem.installedVersion || detailItem.updateAvailable) ? installFromDetail(detailItem) : handlePrimaryAction(detailItem)"
-            >
-              {{ primaryActionLabel(detailItem) }}
+    <Teleport to="body">
+      <Transition name="pm-modal">
+        <div v-if="detailItem" class="pm-overlay" @click.self="detailItem = null">
+          <div class="pm-modal" role="dialog" aria-modal="true" :aria-label="detailItem.manifest?.name || detailItem.id">
+            <button type="button" class="pm-modal-close" aria-label="关闭详情" @click="detailItem = null">
+              <Icon name="close" :size="14" />
             </button>
-          </div>
 
-          <p class="pm-detail-desc">{{ detailItem.manifest?.description || '暂无详细介绍' }}</p>
-
-          <div v-if="detailItem.manifest?.releaseNotes" class="pm-detail-notes">
-            <strong>更新说明</strong>
-            <p>{{ detailItem.manifest.releaseNotes }}</p>
-          </div>
-
-          <div v-if="(detailItem.manifest?.permissions || []).length" class="pm-detail-block">
-            <span class="pm-block-label">请求能力</span>
-            <div class="pm-perm-list">
-              <span
-                v-for="perm in (detailItem.manifest?.permissions || [])"
-                :key="perm"
-                class="pm-perm-chip"
-              >
-                <Icon :name="permissionMeta[perm]?.icon || 'shield'" :size="12" />
-                <span>{{ permissionMeta[perm]?.label || perm }}</span>
+            <div class="pm-detail-hero">
+              <span class="pm-icon-badge lg" :data-tone="pluginVisual(detailItem).tone">
+                <Icon :name="pluginVisual(detailItem).icon" :size="24" />
               </span>
+              <div class="pm-detail-title">
+                <h2>{{ detailItem.manifest?.name || detailItem.id }}</h2>
+                <p>{{ detailItem.manifest?.author || '云舵官方' }} · v{{ detailItem.manifest?.version || '—' }}<template v-if="detailItem.installedVersion"> · 已装 v{{ detailItem.installedVersion }}</template></p>
+              </div>
+              <button
+                type="button"
+                class="pm-btn-primary"
+                :disabled="isPrimaryActionDisabled(detailItem)"
+                @click="(!detailItem.installedVersion || detailItem.updateAvailable) ? installFromDetail(detailItem) : handlePrimaryAction(detailItem)"
+              >
+                {{ primaryActionLabel(detailItem) }}
+              </button>
             </div>
+
+            <div class="pm-modal-body">
+              <p class="pm-detail-desc">{{ detailItem.manifest?.description || '暂无详细介绍' }}</p>
+
+              <div v-if="detailItem.manifest?.releaseNotes" class="pm-detail-notes">
+                <strong>更新说明</strong>
+                <p>{{ detailItem.manifest.releaseNotes }}</p>
+              </div>
+
+              <div v-if="(detailItem.manifest?.permissions || []).length" class="pm-detail-block">
+                <span class="pm-block-label">请求能力</span>
+                <div class="pm-perm-list">
+                  <span
+                    v-for="perm in (detailItem.manifest?.permissions || [])"
+                    :key="perm"
+                    class="pm-perm-chip"
+                  >
+                    <Icon :name="permissionMeta[perm]?.icon || 'shield'" :size="12" />
+                    <span>{{ permissionMeta[perm]?.label || perm }}</span>
+                  </span>
+                </div>
+              </div>
+
+              <dl class="pm-meta-grid">
+                <div><dt>插件编号</dt><dd>{{ detailItem.id }}</dd></div>
+                <div><dt>发布通道</dt><dd>{{ center.channel === 'beta' ? '测试版' : '稳定版' }}</dd></div>
+                <div v-if="detailItem.installDir" class="full">
+                  <dt>安装目录</dt>
+                  <dd class="pm-path-dd">
+                    <span :title="detailItem.installDir">{{ detailItem.installDir }}</span>
+                    <button type="button" class="pm-icon-mini" title="打开目录" @click="callPlugin('open-dir', { id: detailItem.id })">
+                      <Icon name="folder" :size="13" />
+                    </button>
+                  </dd>
+                </div>
+              </dl>
+            </div>
+
+            <footer class="pm-modal-foot">
+              <button
+                v-if="detailItem.installedVersion"
+                type="button"
+                class="pm-danger-link"
+                @click="startUninstallFromDetail()"
+              >
+                卸载插件
+              </button>
+              <span v-else></span>
+              <button type="button" class="pm-ghost-btn" @click="detailItem = null">关闭</button>
+            </footer>
           </div>
-
-          <dl class="pm-meta-grid">
-            <div><dt>插件编号</dt><dd>{{ detailItem.id }}</dd></div>
-            <div><dt>发布通道</dt><dd>{{ center.channel === 'beta' ? '测试版' : '稳定版' }}</dd></div>
-            <div v-if="detailItem.installDir" class="full">
-              <dt>安装目录</dt>
-              <dd class="pm-path-dd">
-                <span :title="detailItem.installDir">{{ detailItem.installDir }}</span>
-                <button type="button" class="pm-icon-mini" title="打开目录" @click="callPlugin('open-dir', { id: detailItem.id })">
-                  <Icon name="folder" :size="13" />
-                </button>
-              </dd>
-            </div>
-          </dl>
-
-          <footer class="pm-modal-foot">
-            <button
-              v-if="detailItem.installedVersion"
-              type="button"
-              class="pm-danger-link"
-              @click="startUninstallFromDetail()"
-            >
-              卸载插件
-            </button>
-            <span v-else></span>
-            <button type="button" class="pm-ghost-btn" @click="detailItem = null">关闭</button>
-          </footer>
         </div>
-      </div>
-    </Transition>
+      </Transition>
+    </Teleport>
 
     <!-- 卸载确认弹窗 -->
-    <Transition name="pm-modal">
-      <div v-if="uninstallItem" class="pm-overlay" @click.self="uninstallItem = null">
-        <div class="pm-modal sm" role="dialog" aria-modal="true">
-          <h2 class="pm-confirm-title">卸载 {{ uninstallItem.manifest?.name || uninstallItem.id }}？</h2>
-          <p class="pm-detail-desc">插件程序将被移除；保留配置后，重新安装可继续使用原有规则与数据。</p>
-          <div class="pm-bg-bar compact">
-            <div class="pm-bg-copy">
-              <strong>同时清除本机数据</strong>
-              <small>包含插件配置与本地加密密钥</small>
+    <Teleport to="body">
+      <Transition name="pm-modal">
+        <div v-if="uninstallItem" class="pm-overlay" @click.self="uninstallItem = null">
+          <div class="pm-modal sm" role="dialog" aria-modal="true">
+            <h2 class="pm-confirm-title">卸载 {{ uninstallItem.manifest?.name || uninstallItem.id }}？</h2>
+            <p class="pm-detail-desc">插件程序将被移除；保留配置后，重新安装可继续使用原有规则与数据。</p>
+            <div class="pm-bg-bar compact">
+              <div class="pm-bg-copy">
+                <strong>同时清除本机数据</strong>
+                <small>包含插件配置与本地加密密钥</small>
+              </div>
+              <SettingsToggle v-model="clearDataOnUninstall" aria-label="同时清除本机数据" />
             </div>
-            <SettingsToggle v-model="clearDataOnUninstall" aria-label="同时清除本机数据" />
+            <footer class="pm-modal-foot">
+              <button type="button" class="pm-ghost-btn" @click="uninstallItem = null">取消</button>
+              <button type="button" class="pm-btn-danger" @click="confirmUninstall()">确认卸载</button>
+            </footer>
           </div>
-          <footer class="pm-modal-foot">
-            <button type="button" class="pm-ghost-btn" @click="uninstallItem = null">取消</button>
-            <button type="button" class="pm-btn-danger" @click="confirmUninstall()">确认卸载</button>
-          </footer>
         </div>
-      </div>
-    </Transition>
+      </Transition>
+    </Teleport>
   </div>
 </template>
 
 <style scoped>
 /* ===== WinShun 插件市场局部设计变量 ===== */
-.pm-shell {
+.pm-shell,
+.pm-overlay,
+.pm-toast {
   --pm-card-bg: #ffffff;
   --pm-card-hover: #fbfcfe;
   --pm-surface-soft: rgba(15, 23, 42, 0.035);
@@ -934,7 +944,9 @@ onUnmounted(() => {
   --pm-spotlight: rgba(37, 99, 235, 0.055);
   --pm-modal-bg: #ffffff;
   --pm-kbd-bg: rgba(15, 23, 42, 0.06);
+}
 
+.pm-shell {
   position: relative;
   display: flex;
   flex-direction: column;
@@ -944,7 +956,9 @@ onUnmounted(() => {
   color: var(--pm-ink);
 }
 
-:global(:root[data-rust-theme=dark] .pm-shell) {
+:global(:root[data-rust-theme=dark] .pm-shell),
+:global(:root[data-rust-theme=dark] .pm-overlay),
+:global(:root[data-rust-theme=dark] .pm-toast) {
   --pm-card-bg: rgba(31, 33, 40, 0.88);
   --pm-card-hover: rgba(37, 40, 48, 0.94);
   --pm-surface-soft: rgba(255, 255, 255, 0.04);
@@ -963,7 +977,9 @@ onUnmounted(() => {
 }
 
 /* 节日主题激活时统一映射宿主语义令牌，无需逐个节日复制规则 */
-:global(:root[data-rust-skin]:not([data-rust-skin=default]) .pm-shell) {
+:global(:root[data-rust-skin]:not([data-rust-skin=default]) .pm-shell),
+:global(:root[data-rust-skin]:not([data-rust-skin=default]) .pm-overlay),
+:global(:root[data-rust-skin]:not([data-rust-skin=default]) .pm-toast) {
   --pm-card-bg: var(--surface, #ffffff);
   --pm-card-hover: var(--glass-strong, #fbfcfe);
   --pm-surface-soft: var(--surface-2, rgba(15, 23, 42, 0.04));
@@ -1625,7 +1641,7 @@ onUnmounted(() => {
   left: 50%;
   bottom: 24px;
   transform: translateX(-50%);
-  z-index: 60;
+  z-index: 1080;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -1647,22 +1663,30 @@ onUnmounted(() => {
   background: var(--err, #ef4444);
 }
 
-/* ===== 详情与确认弹窗 ===== */
+/* ===== 详情与确认弹窗（Teleport 到 body，避开标题栏并限制高度） ===== */
 .pm-overlay {
   position: fixed;
-  inset: 0;
-  z-index: 50;
-  display: grid;
-  place-items: center;
+  inset: var(--desktop-height, 44px) 0 0;
+  z-index: 1050;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   padding: 20px;
+  overflow: hidden;
   background: rgba(9, 12, 18, 0.56);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
 }
 .pm-modal {
   position: relative;
+  box-sizing: border-box;
   width: min(520px, 100%);
-  padding: 24px;
+  max-height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
   border-radius: 16px;
   border: 1px solid var(--pm-border-strong);
   background: var(--pm-modal-bg);
@@ -1671,11 +1695,23 @@ onUnmounted(() => {
 }
 .pm-modal.sm {
   width: min(400px, 100%);
+  padding: 24px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.pm-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 24px 4px;
+  scrollbar-width: thin;
 }
 .pm-modal-close {
   position: absolute;
   top: 14px;
   right: 14px;
+  z-index: 1;
   display: grid;
   place-items: center;
   width: 28px;
@@ -1692,11 +1728,15 @@ onUnmounted(() => {
   color: var(--pm-ink);
 }
 .pm-detail-hero {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 14px;
-  padding-right: 32px;
-  margin-bottom: 16px;
+  padding: 24px 56px 16px 24px;
+  margin-bottom: 0;
+}
+.pm-detail-hero .pm-btn-primary {
+  flex-shrink: 0;
 }
 .pm-detail-title {
   flex: 1;
@@ -1707,6 +1747,7 @@ onUnmounted(() => {
   font-size: 18px;
   font-weight: 650;
   color: var(--pm-ink);
+  overflow-wrap: anywhere;
 }
 .pm-detail-title p {
   margin: 3px 0 0;
@@ -1744,6 +1785,7 @@ onUnmounted(() => {
   margin: 0;
   font-size: 12px;
   line-height: 1.55;
+  white-space: pre-line;
   color: var(--pm-muted);
 }
 .pm-detail-block {
@@ -1814,10 +1856,17 @@ onUnmounted(() => {
   white-space: nowrap;
 }
 .pm-modal-foot {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  padding: 14px 24px 20px;
+  border-top: 1px solid var(--pm-border);
+}
+.pm-modal.sm .pm-modal-foot {
+  padding: 0;
+  border-top: 0;
 }
 
 /* ===== 动效 ===== */

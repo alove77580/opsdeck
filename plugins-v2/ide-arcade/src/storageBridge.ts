@@ -28,6 +28,16 @@ export interface LocalStatsStore {
 let bridgeInstalled = false;
 let flushTimer: number | null = null;
 const memoryKv: Record<string, string> = {};
+let origSetItemRef: ((key: string, value: string) => void) | null = null;
+
+/**
+ * Writes directly via the unpatched Storage.prototype.setItem so callers (e.g.
+ * offline pack save hydration) never go through storageBridge hooks.
+ */
+export function setRawLocalStorageItem(key: string, value: string): void {
+  const fn = origSetItemRef ?? Storage.prototype.setItem;
+  fn.call(window.localStorage, key, value);
+}
 
 function getPluginStorage() {
   const api = (window as unknown as {
@@ -65,6 +75,7 @@ function scheduleFlush(): void {
 export async function initStorageBridge(): Promise<void> {
   const origSet = Storage.prototype.setItem;
   const origRemove = Storage.prototype.removeItem;
+  origSetItemRef = origSet;
 
   const storage = getPluginStorage();
   if (storage) {

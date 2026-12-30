@@ -5,7 +5,7 @@ const crypto = require('node:crypto');
 const { compareVersion } = require('./update-security.cjs');
 const LIMIT = 32 * 1024 * 1024;
 const ID = /^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)+$/;
-const PERMISSIONS = ['windows', 'storage', 'http', 'session', 'secrets', 'tray', 'notifications', 'background', 'localSystem', 'lan'];
+const PERMISSIONS = ['windows', 'storage', 'http', 'session', 'secrets', 'tray', 'notifications', 'background', 'localSystem', 'lan', 'packs'];
 function safePath(value) {
   if (typeof value !== 'string' || value.length > 200 || !/^[a-zA-Z0-9_.\-/]+$/.test(value) || value.split('/').some(p => !p || p === '.' || p === '..' || /[. ]$/.test(p) || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(p))) throw Error('插件文件路径无效');
   return value;

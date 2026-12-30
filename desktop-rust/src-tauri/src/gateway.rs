@@ -2582,6 +2582,45 @@ fn is_blocked_redirect(status: StatusCode) -> bool {
 
 // 插件会话桥只支持已声明路径的 GET；会话绑定当前后端代次，不能由插件提供或导出。
 struct PluginSession(Arc<Shared>);
+/// 返回当前远程宿主目标源（跳过本地回环 Go 引擎），供插件离线资源包默认源解析。
+pub async fn remote_target_origin(app: &tauri::AppHandle) -> Option<String> {
+    let bridge = app.try_state::<PluginSession>()?;
+    let target = bridge.0.target.read().await.clone()?;
+    if target.local_token.is_none() {
+        Some(target.origin.trim_end_matches('/').to_owned())
+    } else {
+        None
+    }
+}
+/// 构造用于离线资源包下载的无重定向客户端，命中官方源且启用中继时自动改写目标与 Host 头。
+pub async fn pack_http_client(
+    app: &tauri::AppHandle,
+    raw_url: &str,
+) -> Result<(reqwest::Client, String, Option<String>), String> {
+    let parsed = url::Url::parse(raw_url).map_err(|_| "资源包地址无效")?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err("资源包地址仅支持不含凭据的 http/https 协议".into());
+    }
+    let origin = parsed.origin().ascii_serialization();
+    if let Some(bridge) = app.try_state::<PluginSession>() {
+        let (client, relay_port) = bridge.0.http_client_for(&origin).await;
+        if let Some((rewritten, host)) =
+            relay_port.and_then(|port| crate::relay::rewrite_url_for_relay(raw_url, port))
+        {
+            return Ok((client, rewritten, Some(host)));
+        }
+        return Ok((client, raw_url.to_owned(), None));
+    }
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "创建资源包下载客户端失败")?;
+    Ok((client, raw_url.to_owned(), None))
+}
 /// 在原生插件入口检查权益，涵盖用户操作、自动启动和插件会话桥。
 pub async fn require_plugin_entitlement(app: &tauri::AppHandle) -> Result<(), String> {
     let bridge = app

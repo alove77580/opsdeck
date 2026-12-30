@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import IdeIcons from './IdeIcons.vue'
 import StealthCodeView from './StealthCodeView.vue'
 import ChatOverlay from './ChatOverlay.vue'
+import PvzPackView from './PvzPackView.vue'
 import {
   BOSS_STEALTH_ACTION_TYPE,
   BossStealthTracker,
@@ -60,7 +61,7 @@ import {
   type MatchOutcome,
   type ThemeKey
 } from './games'
-import { generateGameInitData, loadGameScript, type LegacyGameInstance } from './gameLoader'
+import { generateGameInitData, loadGameScript, unloadOtherGames, type LegacyGameInstance } from './gameLoader'
 import {
   inviteStatusLabel,
   isLanSupported,
@@ -350,6 +351,10 @@ const recordsOpen = ref<boolean>(false)
 const nowTickMs = ref<number>(Date.now())
 const confirmLeaveRoom = ref<boolean>(false)
 const pendingSwitchGameKey = ref<string | null>(null)
+const pendingSwitchMode = ref<'ai' | 'local' | null>(null)
+const packsSupported = ref<boolean>(Boolean(window.opsdeckPlugin?.packs))
+const pvzUseClassicFallback = ref<boolean>(false)
+const pvzPackStatus = ref<PackStatus | null>(null)
 let reconnectCountdownTimer: number | null = null
 
 const playedAcceptedInviteIds = new Set<string>()
@@ -503,6 +508,9 @@ const activeRecoverableMatches = computed(() =>
   )
 )
 const isLoungeRoom = computed(() => Boolean(room.value && room.value.gameKey === LOUNGE_GAME_KEY))
+const usePvzPackView = computed(() =>
+  currentGameKey.value === 'pvz' && packsSupported.value && !pvzUseClassicFallback.value && !room.value
+)
 const isPlayingRoomRound = computed(() => Boolean(room.value && room.value.phase === 'playing' && !isLoungeRoom.value))
 const effectivePaused = computed(() =>
   Boolean((!room.value && personalStealth.value) || (isPlayingRoomRound.value && hostBossPaused.value))
@@ -2596,6 +2604,21 @@ async function mountGame(
   syncBodyFlags()
   setExtraButton(null)
 
+  if (gameKey === 'pvz' && packsSupported.value && !pvzUseClassicFallback.value && options?.mode !== 'online' && !room.value) {
+    currentMode.value = 'solo'
+    resetOnlineRoundTracking()
+    unloadOtherGames(null)
+    if (stageRef.value) stageRef.value.innerHTML = ''
+    statusBanner.value = pvzPackStatus.value?.state === 'installed' && pvzPackStatus.value.installedVersion
+      ? `植物大战僵尸 · 离线包 v${pvzPackStatus.value.installedVersion}`
+      : '植物大战僵尸 · 原版离线包'
+    syncBodyFlags()
+    addLog('module.pack -> pvz1 (offline pack view)', 'info')
+    return
+  }
+
+  unloadOtherGames(gameKey)
+
   const onlineRoom = currentMode.value === 'online'
     ? normalizeRoomPerspective(options?.roomSnapshot ?? room.value)
     : null
@@ -2831,9 +2854,13 @@ async function mountGame(
 
 async function performSwitchGame(gameKey: string): Promise<void> {
   pendingSwitchGameKey.value = null
+  pendingSwitchMode.value = null
   personalStealth.value = false
   if (room.value) {
     await doLeaveRoom(true)
+  }
+  if (gameKey !== 'pvz') {
+    pvzUseClassicFallback.value = false
   }
   const meta = GAMES_BY_KEY[gameKey]
   const nextMode: GameMode = meta?.soloOnly ? 'solo' : 'ai'
@@ -2842,15 +2869,85 @@ async function performSwitchGame(gameKey: string): Promise<void> {
   syncProfileStatus()
 }
 
+async function performSwitchMode(mode: 'ai' | 'local'): Promise<void> {
+  pendingSwitchGameKey.value = null
+  pendingSwitchMode.value = null
+  personalStealth.value = false
+  const wasLounge = currentGameKey.value === LOUNGE_GAME_KEY
+  if (room.value) {
+    await doLeaveRoom(true)
+  }
+  const targetGame = wasLounge ? 'gomoku' : currentGameKey.value
+  currentGameKey.value = targetGame
+  currentMode.value = mode
+  soloGameActive.value = true
+  void mountGame(targetGame, { mode })
+  syncProfileStatus()
+}
+
+function handleConfirmPendingSwitch(): void {
+  if (pendingSwitchGameKey.value) {
+    void performSwitchGame(pendingSwitchGameKey.value)
+    return
+  }
+  if (pendingSwitchMode.value) {
+    void performSwitchMode(pendingSwitchMode.value)
+  }
+}
+
+function cancelPendingSwitch(): void {
+  pendingSwitchGameKey.value = null
+  pendingSwitchMode.value = null
+}
+
+function handlePvzFallbackClassic(): void {
+  pvzUseClassicFallback.value = true
+  void mountGame('pvz', { mode: 'solo' })
+}
+
+function handlePvzUsePack(): void {
+  pvzUseClassicFallback.value = false
+  void mountGame('pvz', { mode: 'solo' })
+}
+
+function handlePvzPackStatusChange(next: PackStatus | null): void {
+  pvzPackStatus.value = next
+  if (!usePvzPackView.value || !next) return
+  if (next.state === 'installed') {
+    statusBanner.value = next.installedVersion ? `植物大战僵尸 · 离线包 v${next.installedVersion}` : '植物大战僵尸 · 原版离线包'
+  } else if (next.state === 'downloading') {
+    const pct = next.totalBytes > 0 ? ` ${Math.min(100, Math.round((next.downloadedBytes / next.totalBytes) * 100))}%` : ''
+    statusBanner.value = `植物大战僵尸 · 离线包下载中${pct}`
+  } else if (next.state === 'verifying') {
+    statusBanner.value = '植物大战僵尸 · 离线包校验中…'
+  } else if (next.state === 'extracting') {
+    statusBanner.value = '植物大战僵尸 · 离线包解压中…'
+  } else if (next.state === 'error') {
+    statusBanner.value = next.installedVersion
+      ? `植物大战僵尸 · 离线包 v${next.installedVersion}（更新失败）`
+      : '植物大战僵尸 · 离线包异常'
+  } else {
+    statusBanner.value = '植物大战僵尸 · 未安装离线包'
+  }
+}
+
 function selectGame(gameKey: string): void {
   unlockAudio()
   if (gameKey === currentGameKey.value && !stealthMode.value) return
   if (room.value && room.value.gameKey !== gameKey) {
+    pendingSwitchMode.value = null
     pendingSwitchGameKey.value = gameKey
+    return
+  }
+  if (room.value && room.value.gameKey === gameKey) {
+    personalStealth.value = false
     return
   }
   personalStealth.value = false
   if (!room.value) soloGameActive.value = true
+  if (gameKey !== 'pvz') {
+    pvzUseClassicFallback.value = false
+  }
   void mountGame(gameKey, room.value ? { mode: 'online', roomSnapshot: room.value } : undefined)
   syncProfileStatus()
 }
@@ -2870,11 +2967,7 @@ function selectMode(mode: 'ai' | 'local' | 'online'): void {
   }
   if (room.value) {
     pendingSwitchGameKey.value = null
-    void doLeaveRoom(true).then(() => {
-      currentMode.value = mode
-      void mountGame(currentGameKey.value, { mode })
-      syncProfileStatus()
-    })
+    pendingSwitchMode.value = mode
     return
   }
   currentMode.value = mode
@@ -3139,6 +3232,8 @@ async function doLeaveRoom(silent: boolean): Promise<void> {
   clearBossMetadata()
   lastOnlineInitData = null
   resetOnlineRoundTracking()
+  pendingSwitchGameKey.value = null
+  pendingSwitchMode.value = null
   room.value = null
   if (onlineClient.supported) {
     try {
@@ -3930,6 +4025,8 @@ function registerLanEvents(): void {
       clearBossMetadata()
       lastOnlineInitData = null
       resetOnlineRoundTracking()
+      pendingSwitchGameKey.value = null
+      pendingSwitchMode.value = null
       room.value = null
       if (wasLounge) currentGameKey.value = 'gomoku'
       const fallbackMode: GameMode = isSoloOnly.value ? 'solo' : 'ai'
@@ -4083,6 +4180,7 @@ function onThemeSelect(e: Event): void {
 
 let economyClock: number | null = null
 onMounted(() => {
+  packsSupported.value = Boolean(window.opsdeckPlugin?.packs)
   let previousEconomyTick = Date.now()
   economyClock = window.setInterval(() => {
     const now = Date.now()
@@ -5239,7 +5337,15 @@ onBeforeUnmount(() => {
                     </button>
                   </div>
                   <button
-                    v-if="extraBtnLabel && !isLoungeRoom"
+                    v-if="currentGameKey === 'pvz' && packsSupported && pvzUseClassicFallback && !room"
+                    type="button"
+                    class="ide-btn"
+                    @click="handlePvzUsePack"
+                  >
+                    原版离线包
+                  </button>
+                  <button
+                    v-if="extraBtnLabel && !isLoungeRoom && !usePvzPackView"
                     type="button"
                     class="ide-btn"
                     @click="triggerExtraButton"
@@ -5247,7 +5353,7 @@ onBeforeUnmount(() => {
                     {{ extraBtnLabel }}
                   </button>
                   <button
-                    v-if="!isLoungeRoom && !isSpectator"
+                    v-if="!isLoungeRoom && !isSpectator && !usePvzPackView"
                     type="button"
                     class="ide-btn"
                     :disabled="isRoomPlaying"
@@ -5257,7 +5363,7 @@ onBeforeUnmount(() => {
                     ↩ 悔棋
                   </button>
                   <button
-                    v-if="!isLoungeRoom && !isSpectator"
+                    v-if="!isLoungeRoom && !isSpectator && !usePvzPackView"
                     type="button"
                     class="ide-btn ide-btn-primary"
                     :disabled="currentMode === 'online' && Boolean(room) && !isHost"
@@ -5277,12 +5383,13 @@ onBeforeUnmount(() => {
                 </div>
               </div>
 
-              <!-- 切游戏离开房间内联确认条（无原生 confirm） -->
-              <div v-if="pendingSwitchGameKey" class="switch-confirm-bar">
-                <span>当前正在{{ isLoungeRoom ? LOUNGE_GAME_TITLE : '联机房间' }} #{{ room?.roomCode }} 中，切换至「{{ GAMES_BY_KEY[pendingSwitchGameKey]?.short }}」将离开房间：</span>
+              <!-- 切游戏或切模式离开房间内联确认条（无原生 confirm） -->
+              <div v-if="pendingSwitchGameKey || pendingSwitchMode" class="switch-confirm-bar">
+                <span v-if="pendingSwitchGameKey">当前正在{{ isLoungeRoom ? LOUNGE_GAME_TITLE : '联机房间' }} #{{ room?.roomCode }} 中，切换至「{{ GAMES_BY_KEY[pendingSwitchGameKey]?.short }}」将离开房间：</span>
+                <span v-else>当前正在{{ isLoungeRoom ? LOUNGE_GAME_TITLE : '联机房间' }} #{{ room?.roomCode }} 中，切换至「{{ pendingSwitchMode === 'local' ? '本地双人同屏' : '单机打 AI' }}」将离开房间：</span>
                 <div class="switch-confirm-actions">
-                  <button type="button" class="ide-btn ide-btn-primary mini-btn" @click="performSwitchGame(pendingSwitchGameKey)">离开并切换</button>
-                  <button type="button" class="ide-btn mini-btn" @click="pendingSwitchGameKey = null">取消</button>
+                  <button type="button" class="ide-btn ide-btn-primary mini-btn" @click="handleConfirmPendingSwitch">离开并切换</button>
+                  <button type="button" class="ide-btn mini-btn" @click="cancelPendingSwitch">取消</button>
                 </div>
               </div>
 
@@ -5444,7 +5551,15 @@ onBeforeUnmount(() => {
                   </div>
                 </div>
 
-                <div v-show="!isRoomLobbyView" ref="stageRef" class="stage-container" id="stage-container" @pointerdown="markSoloActive"></div>
+                <PvzPackView
+                  v-if="!isRoomLobbyView && usePvzPackView"
+                  :paused="effectivePaused"
+                  :muted="muted"
+                  :stealth="stealthMode"
+                  @fallback-classic="handlePvzFallbackClassic"
+                  @status-change="handlePvzPackStatusChange"
+                />
+                <div v-show="!isRoomLobbyView && !usePvzPackView" ref="stageRef" class="stage-container" id="stage-container" @pointerdown="markSoloActive"></div>
 
                 <!-- 联机房主暂停期间，单个成员按 Esc 退出自己伪装时显示拦截蒙层，防止抢跑 -->
                 <div v-if="showGuestPauseOverlay" class="boss-pause-overlay">
