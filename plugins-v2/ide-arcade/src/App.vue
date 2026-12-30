@@ -5558,6 +5558,7 @@ onBeforeUnmount(() => {
                   :stealth="stealthMode"
                   @fallback-classic="handlePvzFallbackClassic"
                   @status-change="handlePvzPackStatusChange"
+                  @toggle-stealth="toggleStealth"
                 />
                 <div v-show="!isRoomLobbyView && !usePvzPackView" ref="stageRef" class="stage-container" id="stage-container" @pointerdown="markSoloActive"></div>
 
