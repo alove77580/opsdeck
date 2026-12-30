@@ -1,5 +1,36 @@
 [
   {
+    "version": "0.2.47",
+    "date": "2026-12-30",
+    "summary": [
+      "局域网联机引擎新增房主权威暂停控制状态与按局单调递增序号",
+      "插件 SDK 新增 lan.resyncRound() 权威重同步及下行拥塞重连保护",
+      "限制节日画布为 30 FPS 并缓存柔光位图，托盘挂起后立即暂停绘制"
+    ],
+    "items": [
+      {
+        "category": "feature",
+        "title": "新增房主权威全员暂停控制与 lan.resyncRound() 重同步",
+        "description": "lan_arcade.rs 按局维护单调递增的 BossControlState（仅房主在普通联机对局可变更，结束对局自动清空，兼容旧版无该字段快照）；plugin_sdk.js 新增 lan.resyncRound()，支持房主本机重发完整恢复帧或访客强断重连拉取，历史被截断不可恢复时自动中止回大厅。"
+      },
+      {
+        "category": "performance",
+        "title": "限制节日画布帧率与像素上限并缓存柔光位图",
+        "description": "新增 seasonalRendering.ts，将节日氛围与飘雪画布限制为每秒 30 帧、DPR 上限 1.25 且画布像素不超过 150 万；氛围柔光粒子改为初始化时按颜色预生成 96×96 离屏位图并逐帧复用，避免每帧重复创建径向渐变。"
+      },
+      {
+        "category": "fix",
+        "title": "修复节日特效与挂饰在托盘挂起后持续绘制",
+        "description": "SeasonalEffectsOverlay、SeasonalSnowOverlay 与 SeasonalOrnament 改为监听应用后台挂起状态，窗口最小化或隐藏到托盘后立即停止绘制循环与轻摆动效，恢复前台后自动续播。"
+      },
+      {
+        "category": "fix",
+        "title": "补齐下行通道拥塞重试、超时剔除与断线代际校验",
+        "description": "为联机成员连接补充即时断线信号与连接代际检查；权威控制状态发送遇拥堵时等待通道容量后复核状态并原子入队，超时或通道关闭则摘除发送端、断开旧连接并进入 25 秒重连宽限流程。"
+      }
+    ]
+  },
+  {
     "version": "0.2.46",
     "date": "2026-12-30",
     "summary": [
