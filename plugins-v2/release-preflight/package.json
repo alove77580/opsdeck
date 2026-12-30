@@ -1,0 +1,22 @@
+{
+  "name": "opsdeck-plugin-release-preflight",
+  "version": "1.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "author": "Lethe",
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite --host 127.0.0.1 --port 1435 --strictPort"
+  },
+  "dependencies": {
+    "vue": "3.5.43",
+    "yaml": "2.8.2"
+  },
+  "devDependencies": {
+    "vite": "7.3.7",
+    "@vitejs/plugin-vue": "6.0.10",
+    "typescript": "^5.9.0",
+    "vue-tsc": "3.3.13"
+  }
+}

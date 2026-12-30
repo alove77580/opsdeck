@@ -1,0 +1,43 @@
+{
+  "id": "cn.opsdeck.ops-toolbox",
+  "name": "运维小工具箱",
+  "description": "离线聚合 Cron 表达式解析（兼容 5/6 位）、Docker run 转 Compose、JWT/Base64/URL/JSON 编解码、时间戳与时区换算、CIDR 子网计算、正则测试与安全随机密钥生成。",
+  "author": "云舵官方",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "dataVersion": 1,
+  "engines": {
+    "min": "0.2.5",
+    "maxExclusive": "1.0.0"
+  },
+  "platforms": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "architectures": [
+    "x64",
+    "arm64"
+  ],
+  "permissions": [
+    "windows",
+    "storage"
+  ],
+  "files": [
+    "dist"
+  ],
+  "releaseNotes": "首次发布：内置 6 大离线高频运维工具（Cron 解析与未来 10 次触发预测、Docker run 转 docker-compose.yml、JWT/Base64/URL/JSON 编解码、时间戳与多时区换算、IPv4 CIDR 子网计算、正则测试与安全随机密钥生成），密钥仅在内存生成不落盘，全面跟随宿主浅深色与节日主题。",
+  "contributes": {
+    "windows": [
+      {
+        "id": "main",
+        "title": "云舵 · 运维小工具箱",
+        "page": "dist/index.html",
+        "width": 1180,
+        "height": 780,
+        "commands": []
+      }
+    ],
+    "commands": []
+  }
+}

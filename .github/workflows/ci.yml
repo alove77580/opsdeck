@@ -90,7 +90,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: node --test tests/batch1_scripts.test.cjs tests/mac_plugins.test.cjs tests/nginx_manager_plugin.test.mjs
+      - run: node --test tests/batch1_scripts.test.cjs tests/mac_plugins.test.cjs tests/nginx_manager_plugin.test.mjs tests/release_preflight_plugin.test.mjs tests/ops_toolbox_plugin.test.mjs
 
   plugins:
     name: 插件检查与构建 (${{ matrix.plugin }})
@@ -98,7 +98,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        plugin: [ai-usage, config-diff, log-insight, nginx-manager]
+        plugin: [ai-usage, config-diff, log-insight, nginx-manager, release-preflight, ops-toolbox]
     defaults:
       run:
         working-directory: plugins-v2/${{ matrix.plugin }}
