@@ -449,9 +449,153 @@ window.Games.createXiangqi = function (ctx) {
   let turnElapsedSec = 0;
   let timerHandle = null;
 
-  // 动画状态（将军脉动 + 浮动提示）
+  // 动画状态（将军脉动 + 提子飞跃过渡 + 落子波纹 + 浮动提示）
   let pulseRaf = null;
   let bannerTimer = null;
+  let moveAnim = null;
+  let landRipple = null;
+
+  function animNow() {
+    return typeof performance !== "undefined" && typeof performance.now === "function"
+      ? performance.now()
+      : Date.now();
+  }
+
+  function isReducedMotion() {
+    try {
+      return typeof window !== "undefined" &&
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    } catch {
+      return false;
+    }
+  }
+
+  // 基于 cubic-bezier(x1, y1, x2, y2) 的精确缓动求值
+  function evalCubicBezier(t, p1x, p1y, p2x, p2y) {
+    if (t <= 0) return 0;
+    if (t >= 1) return 1;
+    const cx = 3 * p1x;
+    const bx = 3 * (p2x - p1x) - cx;
+    const ax = 1 - cx - bx;
+    const cy = 3 * p1y;
+    const by = 3 * (p2y - p1y) - cy;
+    const ay = 1 - cy - by;
+    let u = t;
+    for (let i = 0; i < 6; i++) {
+      const x = ((ax * u + bx) * u + cx) * u - t;
+      const dx = (3 * ax * u + 2 * bx) * u + cx;
+      if (Math.abs(x) < 1e-5 || Math.abs(dx) < 1e-6) break;
+      u = Math.max(0, Math.min(1, u - x / dx));
+    }
+    return ((ay * u + by) * u + cy) * u;
+  }
+
+  const easeOutStrong = (t) => evalCubicBezier(t, 0.23, 1, 0.32, 1);
+  const easeInOutStrong = (t) => evalCubicBezier(t, 0.77, 0, 0.175, 1);
+
+  function calcMoveDuration(fr, fc, tr, tc, pieceType) {
+    const dist = Math.hypot(tr - fr, tc - fc);
+    const jumpBonus = pieceType === "H" || pieceType === "C" || pieceType === "E" ? 18 : 0;
+    return Math.round(Math.min(400, Math.max(290, 255 + dist * 20 + jumpBonus)));
+  }
+
+  function getRemainingMoveAnimMs() {
+    if (!moveAnim) return 0;
+    return Math.max(0, moveAnim.duration - (animNow() - moveAnim.startTime));
+  }
+
+  function fireLandingFeedback(anim, allowBanner) {
+    if (!anim || anim.feedbackFired) return;
+    anim.feedbackFired = true;
+    if (destroyed) return;
+    if (allowBanner && anim.banner) {
+      showBanner(anim.banner.text, anim.banner.tone, anim.banner.durationMs);
+    }
+    if (anim.sfx) {
+      playSfx(anim.sfx);
+    }
+  }
+
+  function finishMoveAnim(triggerFeedback = false) {
+    if (!moveAnim) return;
+    const anim = moveAnim;
+    moveAnim = null;
+    if (triggerFeedback) {
+      fireLandingFeedback(anim, !paused && !sandboxMode && viewIndex === null);
+    }
+  }
+
+  function clearMoveEffects() {
+    moveAnim = null;
+    landRipple = null;
+  }
+
+  function startMoveAnim(opts) {
+    finishMoveAnim(true);
+    const dist = Math.hypot(opts.tr - opts.fr, opts.tc - opts.fc);
+    const jumpBonus = opts.piece.type === "H" || opts.piece.type === "C" || opts.piece.type === "E" ? 3 : 0;
+    moveAnim = {
+      fr: opts.fr,
+      fc: opts.fc,
+      tr: opts.tr,
+      tc: opts.tc,
+      piece: { side: opts.piece.side, type: opts.piece.type },
+      captured: opts.captured ? { side: opts.captured.side, type: opts.captured.type } : null,
+      startTime: animNow(),
+      duration: calcMoveDuration(opts.fr, opts.fc, opts.tr, opts.tc, opts.piece.type),
+      startLift: opts.fromSelected ? 2.5 : 0,
+      peakLift: Math.min(28, 17 + dist * 1.4 + jumpBonus),
+      sfx: opts.sfx || null,
+      banner: opts.banner || null,
+      feedbackFired: false,
+    };
+    landRipple = null;
+  }
+
+  function sampleMoveAnim(now) {
+    if (!moveAnim) return null;
+    const p = Math.min(1, Math.max(0, (now - moveAnim.startTime) / moveAnim.duration));
+    // 三段式：先原地提起 (0~0.14)，再带弧度飞越 (0.14~0.84)，最后稳稳落下 (0.72~1.00)
+    let moveT = 0;
+    if (p <= 0.14) moveT = 0;
+    else if (p >= 0.84) moveT = 1;
+    else moveT = easeInOutStrong((p - 0.14) / 0.70);
+
+    let liftPx = 0;
+    if (p <= 0.22) {
+      const u = p / 0.22;
+      liftPx = moveAnim.startLift + (moveAnim.peakLift - moveAnim.startLift) * easeOutStrong(u);
+    } else if (p <= 0.72) {
+      const u = (p - 0.22) / 0.50;
+      liftPx = moveAnim.peakLift + 3 * Math.sin(u * Math.PI);
+    } else {
+      const u = (p - 0.72) / 0.28;
+      liftPx = moveAnim.peakLift * (1 - easeInOutStrong(u));
+    }
+
+    const scale = 1 + Math.max(0, liftPx / 26) * 0.14;
+    const ringAlpha = p < 0.85 ? Math.min(1, liftPx / Math.max(1, moveAnim.peakLift)) : (1 - p) / 0.15;
+
+    let capturedAlpha = 1;
+    let capturedScale = 1;
+    if (moveAnim.captured && p > 0.72) {
+      const cu = Math.min(1, (p - 0.72) / 0.22);
+      const ce = easeOutStrong(cu);
+      capturedAlpha = 1 - ce;
+      capturedScale = 1 - 0.14 * ce;
+    }
+
+    return {
+      p,
+      moveT,
+      liftPx,
+      scale,
+      ringAlpha: Math.max(0, Math.min(1, ringAlpha)),
+      capturedAlpha,
+      capturedScale,
+    };
+  }
 
   // AI Worker 管理
   let aiWorker = null;
@@ -879,6 +1023,8 @@ window.Games.createXiangqi = function (ctx) {
   }
 
   function setViewIndex(idx) {
+    finishMoveAnim(true);
+    landRipple = null;
     if (idx === null || idx >= history.length) {
       viewIndex = null;
       previewBar.classList.add("hidden");
@@ -997,7 +1143,7 @@ window.Games.createXiangqi = function (ctx) {
         if (task.metaText) ctx.log(task.metaText, "info");
         executeMove(task.move.fr, task.move.fc, task.move.tr, task.move.tc, true);
       }
-    }, Math.max(0, delayMs));
+    }, Math.max(0, delayMs, getRemainingMoveAnimMs() + 140));
   }
 
   function buildRecentZobristPairs() {
@@ -1044,7 +1190,7 @@ window.Games.createXiangqi = function (ctx) {
       updateInfo();
       if (meta) ctx.log(meta, "info");
       executeMove(move.fr, move.fc, move.tr, move.tc, true);
-    }, 120);
+    }, Math.max(120, getRemainingMoveAnimMs() + 140));
   }
 
   function triggerAiTurn() {
@@ -1071,7 +1217,7 @@ window.Games.createXiangqi = function (ctx) {
         return;
       }
       const elapsed = Date.now() - startedAt;
-      const waitMs = Math.max(0, 220 - elapsed);
+      const waitMs = Math.max(0, 220 - elapsed, getRemainingMoveAnimMs() + 140);
       const info = `xiangqi.ai[${DIFF_LABELS[aiDifficulty]}] depth=${msg.depth} nodes=${msg.nodes} ${msg.elapsedMs}ms${msg.book ? " (开局库)" : ""}`;
       scheduleAiCommit(mySearchId, msg.move, waitMs, info);
     };
@@ -1109,6 +1255,7 @@ window.Games.createXiangqi = function (ctx) {
     selected = null;
     legalMoves = [];
     lastMove = null;
+    clearMoveEffects();
     resetPositionTracking();
     resetTurnTimer();
     hideBanner();
@@ -1170,6 +1317,7 @@ window.Games.createXiangqi = function (ctx) {
       board[0][4] = { side: "B", type: "K" };
       board[9][4] = { side: "R", type: "K" };
       lastMove = null;
+      clearMoveEffects();
       resetPositionTracking();
       draw();
       updateInfo();
@@ -1179,6 +1327,7 @@ window.Games.createXiangqi = function (ctx) {
       board = initialBoard();
       turn = "R";
       lastMove = null;
+      clearMoveEffects();
       resetPositionTracking();
       draw();
       updateInfo();
@@ -1220,6 +1369,7 @@ window.Games.createXiangqi = function (ctx) {
       resetTurnTimer();
       hideBanner();
     } else {
+      clearMoveEffects();
       hideBanner();
       setViewIndex(null);
     }
@@ -1558,7 +1708,8 @@ window.Games.createXiangqi = function (ctx) {
     ctx2d.restore();
   }
 
-  function drawMoveArrow(ctx2d, x1, y1, x2, y2, light) {
+  function drawMoveArrow(ctx2d, x1, y1, x2, y2, light, alpha = 1) {
+    if (alpha <= 0.01) return;
     const dx = x2 - x1;
     const dy = y2 - y1;
     const dist = Math.hypot(dx, dy);
@@ -1572,6 +1723,7 @@ window.Games.createXiangqi = function (ctx) {
     if (Math.hypot(endX - startX, endY - startY) < 6) return;
 
     ctx2d.save();
+    ctx2d.globalAlpha *= alpha;
     const color = light ? "rgba(217, 119, 6, 0.42)" : "rgba(251, 191, 36, 0.36)";
     ctx2d.strokeStyle = color;
     ctx2d.fillStyle = color;
@@ -1593,28 +1745,19 @@ window.Games.createXiangqi = function (ctx) {
     ctx2d.restore();
   }
 
-  function drawProceduralPiece(ctx2d, x, y, side, type, isSelected, light) {
+  function drawProceduralPieceBody(ctx2d, x, y, side, type, isSelected, light, highlightActive) {
     const isRed = side === "R";
-    const liftY = isSelected ? y - 2.5 : y;
-
-    // 投射阴影
-    ctx2d.save();
-    ctx2d.beginPath();
-    ctx2d.arc(x, y + (isSelected ? 4.5 : 2.2), PIECE_R, 0, Math.PI * 2);
-    ctx2d.fillStyle = isSelected ? "rgba(0, 0, 0, 0.46)" : light ? "rgba(62, 34, 12, 0.32)" : "rgba(0, 0, 0, 0.48)";
-    ctx2d.fill();
-    ctx2d.restore();
 
     if (pieceStyle === "flat") {
       // 极简矢量风回退绘制
       ctx2d.beginPath();
-      ctx2d.arc(x, liftY, PIECE_R, 0, Math.PI * 2);
+      ctx2d.arc(x, y, PIECE_R, 0, Math.PI * 2);
       ctx2d.fillStyle = light
         ? (isRed ? "#fff7f5" : "#f1f5f9")
         : (isRed ? "#3a2224" : "#1f2a38");
       ctx2d.fill();
-      ctx2d.lineWidth = isSelected ? 2.6 : 2;
-      ctx2d.strokeStyle = isSelected
+      ctx2d.lineWidth = isSelected || highlightActive ? 2.6 : 2;
+      ctx2d.strokeStyle = isSelected || highlightActive
         ? "#f59e0b"
         : isRed
         ? (light ? "#c62828" : "#f07167")
@@ -1622,7 +1765,7 @@ window.Games.createXiangqi = function (ctx) {
       ctx2d.stroke();
 
       ctx2d.beginPath();
-      ctx2d.arc(x, liftY, PIECE_R - 4, 0, Math.PI * 2);
+      ctx2d.arc(x, y, PIECE_R - 4, 0, Math.PI * 2);
       ctx2d.lineWidth = 0.9;
       ctx2d.strokeStyle = isRed
         ? (light ? "rgba(198,40,40,0.4)" : "rgba(240,113,103,0.4)")
@@ -1635,19 +1778,19 @@ window.Games.createXiangqi = function (ctx) {
       ctx2d.font = "700 20px 'PingFang SC', 'Microsoft YaHei', sans-serif";
       ctx2d.textAlign = "center";
       ctx2d.textBaseline = "middle";
-      ctx2d.fillText(LABELS[`${side}_${type}`], x, liftY + 0.5);
+      ctx2d.fillText(LABELS[`${side}_${type}`], x, y + 0.5);
       return;
     }
 
     // 木刻风高级精雕棋子
     // 侧壁厚度边
     ctx2d.beginPath();
-    ctx2d.arc(x, liftY + 1.4, PIECE_R, 0, Math.PI * 2);
+    ctx2d.arc(x, y + 1.4, PIECE_R, 0, Math.PI * 2);
     ctx2d.fillStyle = light ? "#a67c4e" : "#403121";
     ctx2d.fill();
 
     // 棋面径向渐变
-    const face = ctx2d.createRadialGradient(x - 6, liftY - 7, 2, x, liftY, PIECE_R);
+    const face = ctx2d.createRadialGradient(x - 6, y - 7, 2, x, y, PIECE_R);
     if (light) {
       face.addColorStop(0, "#fff8e8");
       face.addColorStop(0.68, "#f3dfb8");
@@ -1658,32 +1801,32 @@ window.Games.createXiangqi = function (ctx) {
       face.addColorStop(1, "#b4915e");
     }
     ctx2d.beginPath();
-    ctx2d.arc(x, liftY, PIECE_R, 0, Math.PI * 2);
+    ctx2d.arc(x, y, PIECE_R, 0, Math.PI * 2);
     ctx2d.fillStyle = face;
     ctx2d.fill();
 
     // 外圈金/木描边
-    ctx2d.lineWidth = isSelected ? 2.5 : 1.4;
-    ctx2d.strokeStyle = isSelected ? "#f59e0b" : light ? "#8b5d2e" : "#6a4c2a";
+    ctx2d.lineWidth = isSelected || highlightActive ? 2.5 : 1.4;
+    ctx2d.strokeStyle = isSelected || highlightActive ? "#f59e0b" : light ? "#8b5d2e" : "#6a4c2a";
     ctx2d.stroke();
 
     // 双道内刻环
     const inkColor = isRed ? "#a81d1d" : "#182230";
     ctx2d.beginPath();
-    ctx2d.arc(x, liftY, PIECE_R - 3.6, 0, Math.PI * 2);
+    ctx2d.arc(x, y, PIECE_R - 3.6, 0, Math.PI * 2);
     ctx2d.strokeStyle = isRed ? "rgba(168, 29, 29, 0.72)" : "rgba(24, 34, 48, 0.68)";
     ctx2d.lineWidth = 1.4;
     ctx2d.stroke();
 
     ctx2d.beginPath();
-    ctx2d.arc(x, liftY, PIECE_R - 6.0, 0, Math.PI * 2);
+    ctx2d.arc(x, y, PIECE_R - 6.0, 0, Math.PI * 2);
     ctx2d.strokeStyle = isRed ? "rgba(168, 29, 29, 0.28)" : "rgba(24, 34, 48, 0.28)";
     ctx2d.lineWidth = 0.7;
     ctx2d.stroke();
 
     // 轻微左上高光弧
     ctx2d.beginPath();
-    ctx2d.arc(x, liftY, PIECE_R - 1.5, Math.PI * 1.1, Math.PI * 1.65);
+    ctx2d.arc(x, y, PIECE_R - 1.5, Math.PI * 1.1, Math.PI * 1.65);
     ctx2d.strokeStyle = "rgba(255, 255, 255, 0.42)";
     ctx2d.lineWidth = 1.1;
     ctx2d.stroke();
@@ -1694,9 +1837,90 @@ window.Games.createXiangqi = function (ctx) {
     ctx2d.textAlign = "center";
     ctx2d.textBaseline = "middle";
     ctx2d.fillStyle = "rgba(255, 250, 236, 0.55)";
-    ctx2d.fillText(LABELS[`${side}_${type}`], x + 0.5, liftY + 1.5);
+    ctx2d.fillText(LABELS[`${side}_${type}`], x + 0.5, y + 1.5);
     ctx2d.fillStyle = inkColor;
-    ctx2d.fillText(LABELS[`${side}_${type}`], x, liftY + 0.6);
+    ctx2d.fillText(LABELS[`${side}_${type}`], x, y + 0.6);
+    ctx2d.restore();
+  }
+
+  function drawPieceAt(ctx2d, x, y, piece, opts) {
+    const isSelected = Boolean(opts.isSelected);
+    const liftPx = opts.liftPx !== undefined ? opts.liftPx : (isSelected ? 2.5 : 0);
+    const scale = opts.scale !== undefined ? opts.scale : 1;
+    const alpha = opts.alpha !== undefined ? opts.alpha : 1;
+    const ringAlpha = opts.ringAlpha !== undefined ? opts.ringAlpha : (isSelected ? 1 : 0);
+    const light = Boolean(opts.light);
+    if (alpha <= 0.01) return;
+
+    const liftY = y - liftPx;
+    const liftRatio = Math.min(1, Math.max(0, liftPx / 26));
+
+    // 投射阴影留在棋盘平面，随提子高度轻微右下偏移并柔和放大
+    ctx2d.save();
+    ctx2d.globalAlpha *= alpha;
+    const shX = x + liftPx * 0.14;
+    const shY = y + 2.2 + liftPx * 0.36;
+    const shR = PIECE_R * (isSelected ? 1.0 : 0.98 + liftRatio * 0.1);
+    if (liftRatio > 0.08) {
+      const shAlpha = light ? Math.max(0.14, 0.30 - liftRatio * 0.12) : Math.max(0.20, 0.44 - liftRatio * 0.18);
+      const rad = ctx2d.createRadialGradient(shX, shY, shR * 0.35, shX, shY, shR * 1.18);
+      rad.addColorStop(0, `rgba(0, 0, 0, ${shAlpha})`);
+      rad.addColorStop(0.75, `rgba(0, 0, 0, ${shAlpha * 0.55})`);
+      rad.addColorStop(1, "rgba(0, 0, 0, 0)");
+      ctx2d.fillStyle = rad;
+      ctx2d.beginPath();
+      ctx2d.arc(shX, shY, shR * 1.18, 0, Math.PI * 2);
+      ctx2d.fill();
+    } else {
+      ctx2d.beginPath();
+      ctx2d.arc(x, y + (isSelected ? 4 : 2.2), PIECE_R - 0.5, 0, Math.PI * 2);
+      ctx2d.fillStyle = isSelected ? "rgba(0, 0, 0, 0.42)" : light ? "rgba(62, 34, 12, 0.30)" : "rgba(0, 0, 0, 0.34)";
+      ctx2d.fill();
+    }
+
+    // 棋子本体（抬起时围绕自身中心轻微放大，呈现立体离盘透视）
+    ctx2d.translate(x, liftY);
+    if (scale !== 1) ctx2d.scale(scale, scale);
+
+    if (ringAlpha > 0.02) {
+      ctx2d.save();
+      ctx2d.globalAlpha *= ringAlpha;
+      ctx2d.beginPath();
+      ctx2d.arc(0, 0, PIECE_R + (isSelected ? 4.5 : 3.2), 0, Math.PI * 2);
+      ctx2d.fillStyle = isSelected ? "rgba(251, 191, 36, 0.22)" : "rgba(251, 191, 36, 0.14)";
+      ctx2d.fill();
+      ctx2d.strokeStyle = isSelected ? "#f59e0b" : "rgba(245, 158, 11, 0.85)";
+      ctx2d.lineWidth = isSelected ? 2 : 1.7;
+      ctx2d.stroke();
+      ctx2d.restore();
+    }
+
+    const key = `${piece.side.toLowerCase()}_${piece.type.toLowerCase()}`;
+    const entry = spriteCache[pieceStyle]?.[key];
+    let drewSprite = false;
+    if (entry && entry.status === "ok") {
+      try {
+        ctx2d.drawImage(entry.img, -PIECE_R, -PIECE_R, PIECE_R * 2, PIECE_R * 2);
+        if (ringAlpha > 0.02) {
+          ctx2d.save();
+          ctx2d.globalAlpha *= ringAlpha;
+          ctx2d.beginPath();
+          ctx2d.arc(0, 0, PIECE_R + 1.2, 0, Math.PI * 2);
+          ctx2d.strokeStyle = "#f59e0b";
+          ctx2d.lineWidth = 2.1;
+          ctx2d.stroke();
+          ctx2d.restore();
+        }
+        drewSprite = true;
+      } catch {
+        drewSprite = false;
+      }
+    }
+
+    if (!drewSprite) {
+      drawProceduralPieceBody(ctx2d, 0, 0, piece.side, piece.type, isSelected, light, ringAlpha > 0.1);
+    }
+
     ctx2d.restore();
   }
 
@@ -1704,56 +1928,36 @@ window.Games.createXiangqi = function (ctx) {
     const [dr, dc] = toDisplay(r, c);
     const x = PAD_X + dc * CELL;
     const y = PAD_Y + dr * CELL;
-    const liftY = isSelected ? y - 2.5 : y;
+    drawPieceAt(ctx2d, x, y, piece, { isSelected, light });
+  }
 
-    if (isSelected) {
-      ctx2d.save();
-      ctx2d.beginPath();
-      ctx2d.arc(x, liftY, PIECE_R + 4.5, 0, Math.PI * 2);
-      ctx2d.fillStyle = "rgba(251, 191, 36, 0.22)";
-      ctx2d.fill();
-      ctx2d.strokeStyle = "#f59e0b";
-      ctx2d.lineWidth = 2;
-      ctx2d.stroke();
-      ctx2d.restore();
-    }
-
-    const key = `${piece.side.toLowerCase()}_${piece.type.toLowerCase()}`;
-    const entry = spriteCache[pieceStyle]?.[key];
-    if (entry && entry.status === "ok") {
-      ctx2d.save();
-      ctx2d.beginPath();
-      ctx2d.arc(x, y + (isSelected ? 4 : 2.2), PIECE_R - 0.5, 0, Math.PI * 2);
-      ctx2d.fillStyle = isSelected ? "rgba(0,0,0,0.42)" : "rgba(0,0,0,0.28)";
-      ctx2d.fill();
-      try {
-        ctx2d.drawImage(entry.img, x - PIECE_R, liftY - PIECE_R, PIECE_R * 2, PIECE_R * 2);
-        if (isSelected) {
-          ctx2d.beginPath();
-          ctx2d.arc(x, liftY, PIECE_R + 1.2, 0, Math.PI * 2);
-          ctx2d.strokeStyle = "#f59e0b";
-          ctx2d.lineWidth = 2.2;
-          ctx2d.stroke();
-        }
-        ctx2d.restore();
-        return;
-      } catch {
-        ctx2d.restore();
-      }
-    }
-
-    drawProceduralPiece(ctx2d, x, y, piece.side, piece.type, isSelected, light);
+  function hasActiveAnimation() {
+    const view = getDisplayedState();
+    if (destroyed || paused || sandboxMode || view.isPreview) return false;
+    if (moveAnim || landRipple) return true;
+    return !winner && isInCheck(view.board, view.turn);
   }
 
   function syncPulseLoop() {
-    const view = getDisplayedState();
-    const shouldPulse = !destroyed && !paused && !sandboxMode && !winner && !view.isPreview && isInCheck(view.board, view.turn);
+    const shouldPulse = hasActiveAnimation();
     if (shouldPulse && !pulseRaf && typeof requestAnimationFrame === "function") {
       const tick = () => {
         pulseRaf = null;
-        if (destroyed || paused || sandboxMode || winner || viewIndex !== null || !isInCheck(board, turn)) return;
+        if (destroyed || paused || sandboxMode || viewIndex !== null) return;
+        const now = animNow();
+        if (moveAnim && now - moveAnim.startTime >= moveAnim.duration) {
+          const landed = moveAnim;
+          moveAnim = null;
+          fireLandingFeedback(landed, true);
+          landRipple = { r: landed.tr, c: landed.tc, startTime: now, duration: 200 };
+        }
+        if (landRipple && now - landRipple.startTime >= landRipple.duration) {
+          landRipple = null;
+        }
         draw();
-        pulseRaf = requestAnimationFrame(tick);
+        if (hasActiveAnimation()) {
+          pulseRaf = requestAnimationFrame(tick);
+        }
       };
       pulseRaf = requestAnimationFrame(tick);
     } else if (!shouldPulse && pulseRaf && typeof cancelAnimationFrame === "function") {
@@ -1796,7 +2000,10 @@ window.Games.createXiangqi = function (ctx) {
     }
     g.restore();
 
-    // 3. 上一步箭头与起止角标
+    const now = animNow();
+    const activeAnim = !view.isPreview && !sandboxMode && moveAnim ? sampleMoveAnim(now) : null;
+
+    // 3. 上一步箭头与起止角标（飞行中起手角标立即显示，箭头随行程渐显，落点角标待落子时呈现）
     if (view.lastMove) {
       const [frD, fcD] = toDisplay(view.lastMove.fr, view.lastMove.fc);
       const [trD, tcD] = toDisplay(view.lastMove.tr, view.lastMove.tc);
@@ -1805,9 +2012,11 @@ window.Games.createXiangqi = function (ctx) {
       const x2 = PAD_X + tcD * CELL;
       const y2 = PAD_Y + trD * CELL;
       const bracketColor = light ? "#b45309" : "#fbbf24";
-      drawMoveArrow(g, x1, y1, x2, y2, light);
+      drawMoveArrow(g, x1, y1, x2, y2, light, activeAnim ? activeAnim.moveT : 1);
       drawCornerBrackets(g, x1, y1, 18, bracketColor, 2);
-      drawCornerBrackets(g, x2, y2, PIECE_R + 2.5, bracketColor, 2.2);
+      if (!activeAnim || activeAnim.p >= 0.84) {
+        drawCornerBrackets(g, x2, y2, PIECE_R + 2.5, bracketColor, 2.2);
+      }
     }
 
     // 4. 将军红色脉动光晕
@@ -1836,10 +2045,13 @@ window.Games.createXiangqi = function (ctx) {
       }
     }
 
-    // 5. 所有棋子（非选中先画，选中最后画以便顶层阴影清晰）
+    // 5. 所有棋子（非选中先画；飞行中的被吃子暂留原位淡出；飞行中的主动子最后绘制以凌驾所有棋子之上）
     let selPiece = null;
     for (let r = 0; r < ROWS; r++) {
       for (let c = 0; c < COLS; c++) {
+        if (activeAnim && moveAnim && r === moveAnim.tr && c === moveAnim.tc) {
+          continue;
+        }
         const p = view.board[r][c];
         if (!p) continue;
         const isSel = !view.isPreview && selected && selected[0] === r && selected[1] === c;
@@ -1850,8 +2062,32 @@ window.Games.createXiangqi = function (ctx) {
         drawPiece(g, r, c, p, false, light);
       }
     }
+    if (activeAnim && moveAnim && moveAnim.captured && activeAnim.capturedAlpha > 0.01) {
+      const [crD, ccD] = toDisplay(moveAnim.tr, moveAnim.tc);
+      drawPieceAt(g, PAD_X + ccD * CELL, PAD_Y + crD * CELL, moveAnim.captured, {
+        light,
+        scale: activeAnim.capturedScale,
+        alpha: activeAnim.capturedAlpha,
+      });
+    }
     if (selPiece) {
       drawPiece(g, selPiece.r, selPiece.c, selPiece.p, true, light);
+    }
+
+    // 5.5 落子瞬间的轻微扩散波纹
+    if (!view.isPreview && !sandboxMode && landRipple) {
+      const rp = Math.min(1, Math.max(0, (now - landRipple.startTime) / landRipple.duration));
+      const re = easeOutStrong(rp);
+      const [rrD, rcD] = toDisplay(landRipple.r, landRipple.c);
+      g.save();
+      g.beginPath();
+      g.arc(PAD_X + rcD * CELL, PAD_Y + rrD * CELL, PIECE_R + 1 + re * 8, 0, Math.PI * 2);
+      g.strokeStyle = light
+        ? `rgba(180, 83, 9, ${0.46 * (1 - rp)})`
+        : `rgba(251, 191, 36, ${0.52 * (1 - rp)})`;
+      g.lineWidth = 2 * (1 - rp * 0.5);
+      g.stroke();
+      g.restore();
     }
 
     // 6. 合法落点提示
@@ -1881,6 +2117,24 @@ window.Games.createXiangqi = function (ctx) {
         }
       }
     }
+
+    // 7. 飞行中的棋子置于最顶层，确保跳马/翻炮/长车跨越时不被遮挡
+    if (activeAnim && moveAnim) {
+      const [frD, fcD] = toDisplay(moveAnim.fr, moveAnim.fc);
+      const [trD, tcD] = toDisplay(moveAnim.tr, moveAnim.tc);
+      const fx = PAD_X + fcD * CELL;
+      const fy = PAD_Y + frD * CELL;
+      const tx = PAD_X + tcD * CELL;
+      const ty = PAD_Y + trD * CELL;
+      const gx = fx + (tx - fx) * activeAnim.moveT;
+      const gy = fy + (ty - fy) * activeAnim.moveT;
+      drawPieceAt(g, gx, gy, moveAnim.piece, {
+        light,
+        liftPx: activeAnim.liftPx,
+        scale: activeAnim.scale,
+        ringAlpha: activeAnim.ringAlpha * 0.75,
+      });
+    }
   }
 
   // ==================== 走子与终局判定 ====================
@@ -1893,6 +2147,7 @@ window.Games.createXiangqi = function (ctx) {
     const notation = formatChineseNotation(board, fr, fc, tr, tc);
     const captured = board[tr][tc];
     const moverSide = piece.side;
+    const fromSelected = Boolean(selected && selected[0] === fr && selected[1] === fc);
 
     board[tr][tc] = piece;
     board[fr][fc] = null;
@@ -1938,43 +2193,69 @@ window.Games.createXiangqi = function (ctx) {
       "info"
     );
 
+    let moveSfx = null;
+    let moveBanner = null;
     const nextMoves = allSideMoves(board, turn);
     if (nextMoves.length === 0) {
       winner = moverSide;
       endReason = givingCheck ? "绝杀" : "困毙";
-      showBanner(givingCheck ? "绝杀！" : "困毙！", "win", 3200);
+      moveBanner = { text: givingCheck ? "绝杀！" : "困毙！", tone: "win", durationMs: 3200 };
       ctx.log(`xiangqi.end -> ${winner === "R" ? "红方" : "黑方"} ${endReason}获胜！`, "ok");
 
       if (ctx.mode === "ai") {
-        playSfx(winner === "R" ? "win" : "lose");
+        moveSfx = winner === "R" ? "win" : "lose";
         reportGameFinish(winner === "R" ? "win" : "loss", history.length);
       } else if (ctx.mode === "online") {
-        playSfx(winner === mySide ? "win" : "lose");
+        moveSfx = winner === mySide ? "win" : "lose";
         reportGameFinish(winner === mySide ? "win" : "loss", history.length);
       } else {
-        playSfx("win");
+        moveSfx = "win";
       }
     } else if (nextCount >= 3 && repetitionWarnedKey !== boardKey) {
       repetitionWarnedKey = boardKey;
       const perpetualSide = checkStreak.R >= 3 ? "R" : checkStreak.B >= 3 ? "B" : null;
       if (perpetualSide) {
         const label = perpetualSide === "R" ? "红方" : "黑方";
-        showBanner(`${label}长将警告`, "warn", 2600);
+        moveBanner = { text: `${label}长将警告`, tone: "warn", durationMs: 2600 };
         ctx.log(`xiangqi.rule -> 三次重复局面：检测到${label}连续长将，请变着！`, "warn");
-        playSfx("chessCheck");
+        moveSfx = "chessCheck";
       } else {
         winner = "DRAW";
         endReason = "三次重复";
-        showBanner("和棋 · 三次重复", "draw", 3200);
+        moveBanner = { text: "和棋 · 三次重复", tone: "draw", durationMs: 3200 };
         ctx.log("xiangqi.draw -> 出现三次重复局面，判为和棋。", "warn");
-        playSfx(captured ? "chessCapture" : "chessMove");
+        moveSfx = captured ? "chessCapture" : "chessMove";
         reportGameFinish("draw", history.length);
       }
     } else if (givingCheck) {
-      showBanner("将军！", "check", 1250);
-      playSfx("chessCheck");
+      moveBanner = { text: "将军！", tone: "check", durationMs: 1250 };
+      moveSfx = "chessCheck";
     } else {
-      playSfx(captured ? "chessCapture" : "chessMove");
+      moveSfx = captured ? "chessCapture" : "chessMove";
+    }
+
+    const shouldAnimate =
+      !paused &&
+      !sandboxMode &&
+      viewIndex === null &&
+      !isReducedMotion() &&
+      typeof requestAnimationFrame === "function";
+    if (shouldAnimate) {
+      startMoveAnim({
+        fr,
+        fc,
+        tr,
+        tc,
+        piece,
+        captured,
+        fromSelected,
+        sfx: moveSfx,
+        banner: moveBanner,
+      });
+    } else {
+      clearMoveEffects();
+      if (moveBanner) showBanner(moveBanner.text, moveBanner.tone, moveBanner.durationMs);
+      if (moveSfx) playSfx(moveSfx);
     }
 
     draw();
@@ -2072,6 +2353,7 @@ window.Games.createXiangqi = function (ctx) {
         if (!allowed) return;
       }
       terminateWorker();
+      clearMoveEffects();
       const steps = ctx.mode === "ai" && history.length >= 2 && turn === "R" ? 2 : 1;
       for (let i = 0; i < steps; i++) {
         if (history.length > 0) history.pop();
@@ -2139,6 +2421,9 @@ window.Games.createXiangqi = function (ctx) {
       paused = next;
       if (paused) {
         terminateWorker();
+        finishMoveAnim(false);
+        landRipple = null;
+        draw();
         syncPulseLoop();
       } else {
         syncPulseLoop();
@@ -2150,6 +2435,7 @@ window.Games.createXiangqi = function (ctx) {
     destroy() {
       destroyed = true;
       terminateWorker();
+      clearMoveEffects();
       stopTimer();
       hideBanner();
       if (pulseRaf && typeof cancelAnimationFrame === "function") {

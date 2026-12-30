@@ -27,12 +27,21 @@
   cursor: default;
 }
 
-.arcade-root .titlebar-left,
+.arcade-root .titlebar-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
 .arcade-root .titlebar-right {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-shrink: 0;
+  flex: 0 0 auto;
+  min-width: 0;
 }
 
 .arcade-root .titlebar-center {
@@ -570,11 +579,23 @@ body[data-theme="idea"] .arcade-root .titlebar {
   white-space: nowrap;
 }
 
+body[data-theme="idea"] .arcade-root .titlebar-center {
+  padding: 0;
+}
+
+.ij-project-pill,
+.ij-branch-pill,
+.ij-hamburger {
+  flex-shrink: 0;
+}
+
 .ij-menu-bar {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .ij-hamburger {
@@ -2280,8 +2301,15 @@ body[data-theme="jsdesign"] .canvas-float-pill {
 }
 
 /* ================= 8. 响应式规则 ================= */
-@media (max-width: 1380px) {
-  .ij-menu-bar {
+/* 非伪装模式右侧多了主题下拉、Esc 伪装与全员伪装按钮，更早收起完整菜单栏，避免小屏或 125% 缩放全屏时挤掉窗口控制三键 */
+@media (max-width: 1780px) {
+  body:not(.stealth-mode) .ij-menu-bar {
+    display: none;
+  }
+}
+
+@media (max-width: 1520px) {
+  body.stealth-mode .ij-menu-bar {
     display: none;
   }
 }
