@@ -277,17 +277,26 @@ window.Games.create2048 = function (ctx) {
       renderAll();
       ctx.log("grid2048.undo() executed.", "warn");
     },
-    onRemoteAction(payload) {
-      if (payload && payload.grid) {
+    onRemoteAction(payload, actionType) {
+      if (actionType && actionType !== "score_sync") return;
+      if (
+        payload &&
+        Array.isArray(payload.grid) &&
+        payload.grid.length === 4 &&
+        payload.grid.every((row) => Array.isArray(row) && row.length === 4)
+      ) {
         oppGrid = payload.grid;
-        oppScore = payload.score || 0;
+        oppScore = Number.isFinite(payload.score) ? payload.score : 0;
         oppOver = Boolean(payload.gameOver);
         renderAll();
       }
     },
     destroy() {
       window.removeEventListener("keydown", onKeyDown);
-      if (aiInterval) clearInterval(aiInterval);
+      if (aiInterval) {
+        clearInterval(aiInterval);
+        aiInterval = null;
+      }
     },
   };
 };

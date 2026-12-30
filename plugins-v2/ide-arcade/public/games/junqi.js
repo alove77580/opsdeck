@@ -45,9 +45,23 @@ window.Games.createJunqi = function (ctx) {
   const ROWS = 10;
   const COLS = 5;
 
-  let grid = ctx.initData
-    ? ctx.initData.map((row) => row.map((cell) => (cell ? { ...cell } : null)))
+  const rawInit = Array.isArray(ctx.initData)
+    ? ctx.initData
+    : Array.isArray(ctx.initData?.grid)
+    ? ctx.initData.grid
+    : Array.isArray(ctx.initData?.board)
+    ? ctx.initData.board
+    : null;
+  const validInit =
+    rawInit &&
+    rawInit.length === ROWS &&
+    rawInit.every((row) => Array.isArray(row) && row.length === COLS);
+  let grid = validInit
+    ? rawInit.map((row) => row.map((cell) => (cell ? { ...cell } : null)))
     : window.Games.generateJunqiBoard();
+  if (ctx.mode === "online" && !validInit && typeof ctx.log === "function") {
+    ctx.log("junqi.init -> 未收到有效初始棋盘，已使用本地随机布局。", "warn");
+  }
 
   let turnIdx = 0; // 0: 玩家1(房主/你), 1: 玩家2(客方/AI)
   let playerSides = [null, null]; // 首次翻棋自动分配红蓝阵营
@@ -57,7 +71,9 @@ window.Games.createJunqi = function (ctx) {
   let aiThinking = false;
   let aiTimer = null;
 
-  const myIdx = ctx.mode === "online" ? (ctx.role === "host" ? 0 : 1) : 0;
+  const myRole = ctx.myRole || ctx.role;
+  const isHost = myRole === "host" || (!myRole && ctx.seat === 0);
+  const myIdx = ctx.mode === "online" ? (isHost ? 0 : 1) : 0;
 
   const wrap = document.createElement("div");
   wrap.className = "board-layout";
@@ -199,9 +215,10 @@ window.Games.createJunqi = function (ctx) {
   }
 
   function applyAction(act, fromRemote = false) {
-    if (winner) return;
+    if (winner || !act) return;
 
     if (act.type === "flip") {
+      if (!Number.isInteger(act.r) || !Number.isInteger(act.c) || act.r < 0 || act.r >= ROWS || act.c < 0 || act.c >= COLS) return;
       const p = grid[act.r][act.c];
       if (!p || p.revealed) return;
       p.revealed = true;
@@ -211,6 +228,12 @@ window.Games.createJunqi = function (ctx) {
       }
       ctx.log(`junqi.flip([${act.r},${act.c}]) -> ${p.side === "R" ? "红" : "蓝"}·${p.name}`, "info");
     } else if (act.type === "move") {
+      if (
+        !Number.isInteger(act.fr) || !Number.isInteger(act.fc) ||
+        !Number.isInteger(act.tr) || !Number.isInteger(act.tc) ||
+        act.fr < 0 || act.fr >= ROWS || act.fc < 0 || act.fc >= COLS ||
+        act.tr < 0 || act.tr >= ROWS || act.tc < 0 || act.tc >= COLS
+      ) return;
       const att = grid[act.fr][act.fc];
       const def = grid[act.tr][act.tc];
       if (!att) return;
@@ -228,8 +251,12 @@ window.Games.createJunqi = function (ctx) {
           grid[act.tr][act.tc] = null;
           grid[act.fr][act.fc] = null;
           ctx.log(`junqi.clash(${att.name} == ${def.name} 同归于尽)`, "warn");
+        } else {
+          return;
         }
       }
+    } else {
+      return;
     }
 
     selected = null;
@@ -337,11 +364,15 @@ window.Games.createJunqi = function (ctx) {
     undo() {
       ctx.log("军棋翻棋含暗棋随机信息，不支持悔棋。", "warn");
     },
-    onRemoteAction(payload) {
+    onRemoteAction(payload, actionType) {
+      if (actionType && actionType !== "move") return;
       if (payload) applyAction(payload, true);
     },
     destroy() {
-      if (aiTimer) clearTimeout(aiTimer);
+      if (aiTimer) {
+        clearTimeout(aiTimer);
+        aiTimer = null;
+      }
     },
   };
 };

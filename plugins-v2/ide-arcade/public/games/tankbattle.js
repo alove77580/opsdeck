@@ -7,7 +7,9 @@ window.Games.createTankBattle = function (ctx) {
   const isOnline = ctx.mode === "online";
   const isLocal = ctx.mode === "local";
   const is2P = isLocal || isOnline;
-  const myIdx = isOnline ? (ctx.role === "host" ? 0 : 1) : 0;
+  const myRole = ctx.myRole || ctx.role;
+  const isHost = myRole === "host" || (!myRole && ctx.seat === 0);
+  const myIdx = isOnline ? (Number.isInteger(ctx.seat) && ctx.seat >= 0 && ctx.seat <= 1 ? ctx.seat : (isHost ? 0 : 1)) : 0;
 
   let map = []; // 0空 1砖墙 2钢墙 3草丛 4基地
   let players = [], enemies = [], bullets = [], powerups = [], booms = [];
@@ -414,16 +416,28 @@ window.Games.createTankBattle = function (ctx) {
   function onKeyUp(e) { keys[e.code] = false; }
   window.addEventListener("keydown", onKeyDown);
   window.addEventListener("keyup", onKeyUp);
-  document.getElementById("tk-restart").addEventListener("click", () => initStage(1, false));
+  document.getElementById("tk-restart").addEventListener("click", () => {
+    initStage(1, false);
+    if (isOnline) ctx.sendAction({}, "tk_reset");
+  });
 
   if (isOnline) {
     let busy = false;
+    let lastSentKey = "";
+    let lastSentAt = 0;
     syncTimer = setInterval(async () => {
-      if (busy || gameOver) return;
+      if (busy || gameOver || ctx.isStealth()) return;
       const p = players[myIdx];
       if (!p) return;
+      const x = Math.round(p.x), y = Math.round(p.y);
+      const key = `${x}:${y}:${p.dir}:${p.alive ? 1 : 0}`;
+      const now = Date.now();
+      if (key === lastSentKey && now - lastSentAt < 1000) return;
       busy = true;
-      try { await ctx.sendAction({ idx: myIdx, x: Math.round(p.x), y: Math.round(p.y), dir: p.dir, alive: p.alive }, "pvp_state"); }
+      lastSentKey = key;
+      lastSentAt = now;
+      try { await ctx.sendAction({ idx: myIdx, x, y, dir: p.dir, alive: p.alive }, "pvp_state"); }
+      catch { /* ignore relay errors */ }
       finally { busy = false; }
     }, 95);
   }
@@ -435,12 +449,22 @@ window.Games.createTankBattle = function (ctx) {
     undo() {},
     onRemoteAction(payload, type) {
       if (!payload) return;
-      if (type === "pvp_state" && players[payload.idx] && payload.idx !== myIdx) {
-        players[payload.idx].x = payload.x; players[payload.idx].y = payload.y;
-        players[payload.idx].dir = payload.dir; players[payload.idx].alive = payload.alive;
-      } else if (type === "tk_fire" && players[payload.idx] && payload.idx !== myIdx) {
-        players[payload.idx].x = payload.x; players[payload.idx].y = payload.y; players[payload.idx].dir = payload.dir;
-        fireTank(players[payload.idx], true, false);
+      if (type === "tk_reset") {
+        initStage(1, false);
+        return;
+      }
+      if (!Number.isInteger(payload.idx) || !players[payload.idx] || payload.idx === myIdx) return;
+      const target = players[payload.idx];
+      if (type === "pvp_state") {
+        if (Number.isFinite(payload.x)) target.x = Math.max(0, Math.min(W - target.w, payload.x));
+        if (Number.isFinite(payload.y)) target.y = Math.max(0, Math.min(H - target.h, payload.y));
+        if (Number.isInteger(payload.dir) && payload.dir >= 0 && payload.dir <= 3) target.dir = payload.dir;
+        if (typeof payload.alive === "boolean") target.alive = payload.alive;
+      } else if (type === "tk_fire") {
+        if (Number.isFinite(payload.x)) target.x = Math.max(0, Math.min(W - target.w, payload.x));
+        if (Number.isFinite(payload.y)) target.y = Math.max(0, Math.min(H - target.h, payload.y));
+        if (Number.isInteger(payload.dir) && payload.dir >= 0 && payload.dir <= 3) target.dir = payload.dir;
+        fireTank(target, true, false);
       }
     },
     destroy() {

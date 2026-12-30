@@ -1,8 +1,30 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import PluginWindowChrome from '../../shared/PluginWindowChrome.vue'
-import { GAMES_BY_KEY, GAMES_MANIFEST, type MatchOutcome, type ThemeKey } from './games'
+import {
+  GAMES_BY_KEY,
+  GAMES_MANIFEST,
+  getOnlineGroupLabel,
+  getPlayerRangeLabel,
+  isOnlineSupported,
+  type MatchOutcome,
+  type ThemeKey
+} from './games'
 import { generateGameInitData, loadGameScript, type LegacyGameInstance } from './gameLoader'
+import {
+  inviteStatusLabel,
+  isLanSupported,
+  OnlineLanClient,
+  parseHostPort,
+  presenceLabel,
+  type InviteStatus,
+  type OutgoingInvite,
+  type PeerInfo,
+  type PendingJoin,
+  type PresenceStatus,
+  type RoomSnapshot
+} from './onlineClient'
+import { disposeAudio, playInviteAcceptedSound, unlockAudio } from './sound'
 import {
   clearLocalStats,
   loadLocalStats,
@@ -13,9 +35,10 @@ import { STEALTH_JAVA_CODE, STEALTH_TS_CODE, THEME_BRAND } from './themes'
 
 const THEME_KEY = 'ide_arcade_theme_v1'
 const NICK_KEY = 'ide_arcade_nickname_v1'
+const MUTED_KEY = 'ide_arcade_muted_v1'
 
-type GameMode = 'ai' | 'local' | 'solo'
-type SideTab = 'explorer' | 'stats' | 'info'
+type GameMode = 'ai' | 'local' | 'solo' | 'online'
+type SideTab = 'explorer' | 'online' | 'stats' | 'info'
 
 interface LogEntry {
   id: number
@@ -51,6 +74,16 @@ function readInitialNick(): string {
   return generated
 }
 
+function readInitialMuted(): boolean {
+  try {
+    return window.localStorage.getItem(MUTED_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+const onlineClient = new OnlineLanClient()
+
 const currentTheme = ref<ThemeKey>(readInitialTheme())
 const currentGameKey = ref<string>('gomoku')
 const currentMode = ref<GameMode>('ai')
@@ -64,6 +97,27 @@ const toasts = ref<ToastItem[]>([])
 const statsStore = ref<LocalStatsStore>(loadLocalStats())
 const selectedStatsGame = ref<string>('all')
 
+// 局域网联机状态
+const lanSupported = ref<boolean>(isLanSupported())
+const lanWsConnected = ref<boolean>(false)
+const lanRunning = ref<boolean>(false)
+const selfPeerId = ref<string>('')
+const peers = ref<PeerInfo[]>([])
+const room = ref<RoomSnapshot | null>(null)
+const userStatus = ref<'idle' | 'dnd'>('idle')
+const muted = ref<boolean>(readInitialMuted())
+const backgroundEnabled = ref<boolean>(true)
+const firewallHint = ref<boolean>(false)
+const probeAddress = ref<string>('')
+const probing = ref<boolean>(false)
+const refreshingPeers = ref<boolean>(false)
+const roomBusy = ref<boolean>(false)
+const confirmLeaveRoom = ref<boolean>(false)
+const pendingSwitchGameKey = ref<string | null>(null)
+
+const playedAcceptedInviteIds = new Set<string>()
+const unsubscribers: Array<() => void> = []
+
 const stageRef = ref<HTMLDivElement | null>(null)
 const editorTabsRef = ref<HTMLDivElement | null>(null)
 const terminalLogRef = ref<HTMLDivElement | null>(null)
@@ -73,20 +127,98 @@ let extraBtnHandler: (() => void) | null = null
 let mountSeq = 0
 let logId = 1
 let toastId = 1
+let leaveConfirmTimer: number | null = null
+let prevSideBeforeStealth: SideTab = 'explorer'
+let consumingPendingJoin = false
+let pendingJoinHandledCount = 0
+type OnlineMeta = { roomId: string; gameKey: string; role: 'host' | 'guest'; seat: number; roundId: number }
+
+let mountedOnlineMeta: OnlineMeta | null = null
+let mountingOnlineMeta: OnlineMeta | null = null
+let lastOnlineInitData: unknown = null
+let mountingOnlineRoundId: number | null = null
+let appliedActionSeq = 0
+let pendingReplayActions: Array<{ roundId: number; seq: number; payload: unknown; actionType: string }> = []
+let roundAppliedActions: Array<{ roundId: number; seq: number; payload: unknown; actionType: string }> = []
+let roundAppliedTruncated = false
+let roundHasLocalAction = false
+let joinEpoch = 0
+
+function resetOnlineRoundTracking(): void {
+  mountingOnlineRoundId = null
+  mountingOnlineMeta = null
+  appliedActionSeq = 0
+  pendingReplayActions = []
+  roundAppliedActions = []
+  roundAppliedTruncated = false
+  roundHasLocalAction = false
+}
+
+function recordAppliedAction(roundId: number, seq: number, payload: unknown, actionType: string): void {
+  if (roundAppliedActions.length >= 1024) {
+    roundAppliedActions.shift()
+    roundAppliedTruncated = true
+  }
+  roundAppliedActions.push({ roundId, seq, payload, actionType })
+}
+
+function shouldApplyIncomingRoomSnapshot(current: RoomSnapshot | null, incoming: RoomSnapshot): boolean {
+  if (!current || current.roomId !== incoming.roomId) return true
+  const curRound = current.roundId ?? 0
+  const nextRound = incoming.roundId ?? 0
+  if (nextRound > curRound) return true
+  if (nextRound < curRound) return false
+  if (current.phase === 'playing' && incoming.phase === 'lobby') return false
+  return true
+}
+
+function normalizeRoomPerspective(raw: RoomSnapshot | null): RoomSnapshot | null {
+  if (!raw) return null
+  const myId = selfPeerId.value
+  if (!myId || !Array.isArray(raw.members)) return raw
+  const me = raw.members.find((m) => m && !m.isAi && m.peerId === myId)
+  if (!me) return raw
+  const correctedRole: 'host' | 'guest' =
+    raw.hostPeerId && raw.hostPeerId !== myId
+      ? 'guest'
+      : raw.hostPeerId && raw.hostPeerId === myId
+        ? 'host'
+        : raw.myRole
+  const correctedSeat = Number.isInteger(me.seat) ? me.seat : raw.mySeat
+  if (correctedRole !== raw.myRole || correctedSeat !== raw.mySeat) {
+    return { ...raw, myRole: correctedRole, mySeat: correctedSeat }
+  }
+  return raw
+}
 
 const brand = computed(() => THEME_BRAND[currentTheme.value])
 const currentMeta = computed(() => GAMES_BY_KEY[currentGameKey.value] || GAMES_MANIFEST[0])
 const isSoloOnly = computed(() => Boolean(currentMeta.value.soloOnly))
+const currentOnlineSupported = computed(() => isOnlineSupported(currentGameKey.value))
 const isDesignTheme = computed(() => currentTheme.value === 'design' || currentTheme.value === 'jsdesign')
+const isHost = computed(() => room.value?.myRole === 'host')
+const isRoomLobbyView = computed(() => currentMode.value === 'online' && Boolean(room.value && room.value.phase === 'lobby'))
+const isRoomPlaying = computed(() => currentMode.value === 'online' && Boolean(room.value && room.value.phase === 'playing'))
+const sortedMembers = computed(() =>
+  room.value ? [...room.value.members].sort((a, b) => a.seat - b.seat) : []
+)
+const remotePeers = computed(() => peers.value.filter((p) => p.peerId !== selfPeerId.value))
+const onlinePeerCount = computed(() => remotePeers.value.length)
+const roomFull = computed(() => Boolean(room.value && room.value.members.length >= room.value.maxPlayers))
 
 const modeBadgeText = computed(() => {
   if (currentMeta.value.standaloneWindow) return 'MODE: 3D WINDOW'
+  if (currentMode.value === 'online') {
+    if (room.value) return `MODE: LAN · ${room.value.roomCode}`
+    return 'MODE: LAN'
+  }
   if (currentMode.value === 'solo') return 'MODE: SOLO'
   if (currentMode.value === 'local') return 'MODE: 2P LOCAL'
   return 'MODE: AI'
 })
 
 const sidebarTitle = computed(() => {
+  if (activeSide.value === 'online') return 'LAN MULTIPLAYER · 局域网联机'
   if (activeSide.value === 'stats') return 'LOCAL STATS & HISTORY'
   if (activeSide.value === 'info') return 'GUIDE & SHORTCUTS'
   return brand.value.sidebarTitle
@@ -102,6 +234,20 @@ const titlebarFileText = computed(() => {
 })
 
 const stealthCode = computed(() => (currentTheme.value === 'idea' ? STEALTH_JAVA_CODE : STEALTH_TS_CODE))
+
+const canStartGame = computed(() => {
+  if (!room.value || !isHost.value || room.value.phase !== 'lobby') return false
+  return room.value.fillWithAi || room.value.members.length >= 2
+})
+
+const startDisabledHint = computed(() => {
+  if (!room.value) return ''
+  if (!isHost.value) return '仅房主可开始对局'
+  if (!room.value.fillWithAi && room.value.members.length < 2) {
+    return '至少需要 2 名玩家或开启 AI 补位'
+  }
+  return '开始对局'
+})
 
 const filteredStatsSummary = computed(() => {
   if (selectedStatsGame.value === 'all') {
@@ -139,11 +285,16 @@ function outcomeLabel(o: MatchOutcome): string {
   return o === 'win' ? '胜' : o === 'loss' ? '负' : '平'
 }
 
+function peerGameShort(gameKey: string | null): string {
+  if (!gameKey) return ''
+  return GAMES_BY_KEY[gameKey]?.short || gameKey
+}
+
 function addLog(msg: string, level: LogEntry['level'] = 'info'): void {
   const d = new Date()
   const ts = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`
   logs.value.push({ id: logId++, ts, msg, level })
-  if (logs.value.length > 80) logs.value.splice(0, logs.value.length - 80)
+  if (logs.value.length > 100) logs.value.splice(0, logs.value.length - 100)
   void nextTick(() => {
     const el = terminalLogRef.value
     if (el) el.scrollTop = el.scrollHeight
@@ -168,6 +319,41 @@ function syncBodyFlags(): void {
   document.body.classList.toggle('solo-only-game', isSoloOnly.value)
 }
 
+function computeEffectiveStatus(): PresenceStatus {
+  if (stealthMode.value) return 'stealth'
+  if (room.value?.phase === 'playing') return 'in_game'
+  return userStatus.value
+}
+
+async function syncProfilePatch(patch: {
+  nickname?: string
+  status?: PresenceStatus
+  gameKey?: string | null
+  muted?: boolean
+  theme?: string
+}): Promise<void> {
+  if (!onlineClient.supported) return
+  try {
+    const res = await onlineClient.setProfile(patch)
+    if (res?.selfPeer?.peerId) selfPeerId.value = res.selfPeer.peerId
+    if (typeof res?.muted === 'boolean') {
+      muted.value = res.muted
+      try {
+        window.localStorage.setItem(MUTED_KEY, res.muted ? '1' : '0')
+      } catch { /* ignore */ }
+    }
+  } catch {
+    /* ignore transient profile sync error */
+  }
+}
+
+function syncProfileStatus(): void {
+  void syncProfilePatch({
+    status: computeEffectiveStatus(),
+    gameKey: currentGameKey.value
+  })
+}
+
 function applyTheme(theme: ThemeKey): void {
   currentTheme.value = theme in THEME_BRAND ? theme : 'vscode'
   try {
@@ -180,8 +366,21 @@ function applyTheme(theme: ThemeKey): void {
 }
 
 function toggleStealth(force?: boolean): void {
-  stealthMode.value = typeof force === 'boolean' ? force : !stealthMode.value
+  const next = typeof force === 'boolean' ? force : !stealthMode.value
+  if (next === stealthMode.value) return
+  if (next) {
+    prevSideBeforeStealth = activeSide.value
+    activeSide.value = 'explorer'
+  } else {
+    activeSide.value = prevSideBeforeStealth
+  }
+  stealthMode.value = next
   syncBodyFlags()
+  if (next) {
+    void syncProfilePatch({ status: 'stealth' })
+  } else {
+    syncProfileStatus()
+  }
 }
 
 function setExtraButton(label: string | null, handler?: () => void): void {
@@ -215,22 +414,38 @@ function saveNickname(): void {
     window.localStorage.setItem(NICK_KEY, nickname.value)
   } catch { /* ignore */ }
   addLog(`profile.nick -> ${nickname.value}`, 'info')
+  void syncProfilePatch({ nickname: nickname.value })
 }
 
-async function mountGame(gameKey: string): Promise<void> {
-  const seq = ++mountSeq
+function destroyActiveGame(cancelInFlight = true): void {
+  if (cancelInFlight) {
+    mountSeq++
+    mountingOnlineRoundId = null
+    mountingOnlineMeta = null
+  }
   if (activeInstance?.destroy) {
     try {
       activeInstance.destroy()
     } catch { /* ignore */ }
     activeInstance = null
   }
+  mountedOnlineMeta = null
+}
+
+async function mountGame(
+  gameKey: string,
+  options?: { mode?: GameMode; roomSnapshot?: RoomSnapshot | null; initData?: unknown }
+): Promise<void> {
+  const seq = ++mountSeq
+  destroyActiveGame(false)
 
   const meta = GAMES_BY_KEY[gameKey]
   if (!meta) return
   currentGameKey.value = gameKey
 
-  if (meta.soloOnly) {
+  if (options?.mode) {
+    currentMode.value = options.mode
+  } else if (meta.soloOnly) {
     currentMode.value = 'solo'
   } else if (currentMode.value === 'solo') {
     currentMode.value = 'ai'
@@ -238,34 +453,85 @@ async function mountGame(gameKey: string): Promise<void> {
   syncBodyFlags()
   setExtraButton(null)
 
+  const onlineRoom = currentMode.value === 'online'
+    ? normalizeRoomPerspective(options?.roomSnapshot ?? room.value)
+    : null
+  const isOnlineMatch = Boolean(currentMode.value === 'online' && onlineRoom)
+  const targetRoundId = isOnlineMatch && onlineRoom ? (onlineRoom.roundId ?? 0) : 0
+  // 在 await loadGameScript 之前同步登记挂载中元数据，避免加载期间丢失重放动作或被 room_state 覆盖。
+  if (isOnlineMatch && onlineRoom) {
+    room.value = onlineRoom
+    mountingOnlineRoundId = targetRoundId
+    mountingOnlineMeta = {
+      roomId: onlineRoom.roomId,
+      gameKey: onlineRoom.gameKey,
+      role: onlineRoom.myRole,
+      seat: onlineRoom.mySeat,
+      roundId: targetRoundId
+    }
+    if (options?.initData !== undefined) {
+      lastOnlineInitData = options.initData
+    }
+  } else {
+    resetOnlineRoundTracking()
+  }
+
   const stage = stageRef.value
-  if (!stage) return
+  if (!stage) {
+    if (seq === mountSeq) {
+      mountingOnlineRoundId = null
+      mountingOnlineMeta = null
+    }
+    return
+  }
   stage.innerHTML = `<div class="lobby-empty" style="padding:36px;">正在按需加载 ${meta.title}...</div>`
 
   try {
     await loadGameScript(gameKey)
     if (seq !== mountSeq) return
 
-    const initData = generateGameInitData(gameKey)
+    const initData = isOnlineMatch
+      ? (options?.initData !== undefined ? options.initData : lastOnlineInitData)
+      : generateGameInitData(gameKey)
+
     stage.innerHTML = ''
     const factory = window.Games?.[meta.factoryName]
     if (typeof factory !== 'function') {
       throw new Error(`游戏工厂函数缺失: ${meta.factoryName}`)
     }
 
+    const members = onlineRoom ? [...onlineRoom.members].sort((a, b) => a.seat - b.seat) : []
+    const realMemberName = (seat: number): string | null => {
+      const m = members.find((item) => item.seat === seat)
+      if (!m || m.isAi) return null
+      return m.nickname
+    }
+
     const ctx = {
       container: stage,
       mode: currentMode.value,
-      role: 'host',
-      myRole: 'host',
+      role: isOnlineMatch && onlineRoom ? onlineRoom.myRole : 'host',
+      myRole: isOnlineMatch && onlineRoom ? onlineRoom.myRole : 'host',
       myName: nickname.value,
-      seat: 0,
-      hostName: nickname.value,
-      guestName: 'Player 2',
-      guest2Name: null,
-      guest3Name: null,
-      players: [],
-      roomCode: null,
+      seat: isOnlineMatch && onlineRoom ? onlineRoom.mySeat : 0,
+      hostName: isOnlineMatch
+        ? (realMemberName(0) || members.find((m) => m.role === 'host')?.nickname || nickname.value)
+        : nickname.value,
+      guestName: isOnlineMatch ? realMemberName(1) : 'Player 2',
+      guest2Name: isOnlineMatch ? realMemberName(2) : null,
+      guest3Name: isOnlineMatch ? realMemberName(3) : null,
+      players: isOnlineMatch
+        ? members.map((m) => ({
+            seat: m.seat,
+            name: m.nickname,
+            nickname: m.nickname,
+            role: m.role,
+            connected: m.connected !== false,
+            isAi: Boolean(m.isAi),
+            peerId: m.peerId
+          }))
+        : [],
+      roomCode: isOnlineMatch && onlineRoom ? onlineRoom.roomCode : null,
       opponentJoined: true,
       initData,
       setStatus: (text: string) => { statusBanner.value = text },
@@ -275,15 +541,57 @@ async function mountGame(gameKey: string): Promise<void> {
           level === 'ok' || level === 'warn' || level === 'err' ? level : 'info'
         addLog(text, normalized)
       },
-      sendAction: async () => false,
+      sendAction: async (payload: unknown, actionType?: string) => {
+        if (!isOnlineMatch || !onlineClient.supported) return false
+        if (seq === mountSeq) {
+          roundHasLocalAction = true
+        }
+        try {
+          const res = await onlineClient.sendAction(actionType || 'move', payload)
+          return Boolean(res?.ok)
+        } catch {
+          return false
+        }
+      },
       reportResult,
       isStealth: () => stealthMode.value
     }
 
     activeInstance = factory(ctx) as LegacyGameInstance
+    mountedOnlineMeta = isOnlineMatch && onlineRoom
+      ? {
+          roomId: onlineRoom.roomId,
+          gameKey: onlineRoom.gameKey,
+          role: onlineRoom.myRole,
+          seat: onlineRoom.mySeat,
+          roundId: targetRoundId
+        }
+      : null
+    if (isOnlineMatch && onlineRoom) {
+      mountingOnlineRoundId = null
+      mountingOnlineMeta = null
+      const queued = pendingReplayActions
+        .filter((item) => item.roundId === 0 || targetRoundId === 0 || item.roundId === targetRoundId)
+        .sort((a, b) => a.seq - b.seq)
+      pendingReplayActions = []
+      for (const item of queued) {
+        if (item.seq > 0 && item.seq <= appliedActionSeq) continue
+        try {
+          activeInstance?.onRemoteAction?.(item.payload, item.actionType)
+          if (item.seq > appliedActionSeq) appliedActionSeq = item.seq
+          recordAppliedAction(item.roundId, item.seq, item.payload, item.actionType)
+        } catch (err) {
+          addLog(`lan.action.replay.err -> ${err instanceof Error ? err.message : String(err)}`, 'err')
+        }
+      }
+    }
     syncBodyFlags()
     addLog(`module.load -> ${meta.script} (${meta.title}) [${currentMode.value}]`, 'ok')
   } catch (err) {
+    if (seq === mountSeq) {
+      mountingOnlineRoundId = null
+      mountingOnlineMeta = null
+    }
     const message = err instanceof Error ? err.message : String(err)
     if (stageRef.value) {
       stageRef.value.innerHTML = `<div class="lobby-empty" style="padding:36px;color:#f87171;">加载失败: ${message}</div>`
@@ -292,26 +600,882 @@ async function mountGame(gameKey: string): Promise<void> {
   }
 }
 
-function selectGame(gameKey: string): void {
-  if (gameKey === currentGameKey.value && !stealthMode.value) return
+async function performSwitchGame(gameKey: string): Promise<void> {
+  pendingSwitchGameKey.value = null
   stealthMode.value = false
-  void mountGame(gameKey)
+  if (room.value) {
+    await doLeaveRoom(true)
+  }
+  const meta = GAMES_BY_KEY[gameKey]
+  const nextMode: GameMode = meta?.soloOnly ? 'solo' : 'ai'
+  void mountGame(gameKey, { mode: nextMode })
+  syncProfileStatus()
 }
 
-function selectMode(mode: 'ai' | 'local'): void {
-  if (isSoloOnly.value) return
+function selectGame(gameKey: string): void {
+  unlockAudio()
+  if (gameKey === currentGameKey.value && !stealthMode.value) return
+  if (room.value && room.value.gameKey !== gameKey) {
+    pendingSwitchGameKey.value = gameKey
+    return
+  }
+  stealthMode.value = false
+  void mountGame(gameKey, room.value ? { mode: 'online', roomSnapshot: room.value } : undefined)
+  syncProfileStatus()
+}
+
+function selectMode(mode: 'ai' | 'local' | 'online'): void {
+  unlockAudio()
+  if (isSoloOnly.value && mode !== 'online') return
+  if (mode === 'online') {
+    activeSide.value = 'online'
+    if (isOnlineSupported(currentGameKey.value)) {
+      currentMode.value = 'online'
+      if (!room.value) {
+        statusBanner.value = '局域网联机 · 可创建房间或等待邀请'
+      }
+    }
+    return
+  }
+  if (room.value) {
+    pendingSwitchGameKey.value = null
+    void doLeaveRoom(true).then(() => {
+      currentMode.value = mode
+      void mountGame(currentGameKey.value, { mode })
+      syncProfileStatus()
+    })
+    return
+  }
   currentMode.value = mode
-  void mountGame(currentGameKey.value)
+  void mountGame(currentGameKey.value, { mode })
 }
 
 function handleUndo(): void {
+  if (currentMode.value === 'online') return
   try {
     activeInstance?.undo?.()
   } catch { /* ignore */ }
 }
 
-function handleRestart(): void {
+async function buildStartInitData(gameKey: string): Promise<unknown> {
+  try {
+    await loadGameScript(gameKey)
+    const generated = generateGameInitData(gameKey)
+    if (generated !== null && generated !== undefined) {
+      return generated
+    }
+  } catch (err) {
+    addLog(`initData.error -> ${gameKey}: ${err instanceof Error ? err.message : String(err)}`, 'warn')
+  }
+  return { seed: Math.floor(Date.now() % 100000000) }
+}
+
+async function handleRestart(): Promise<void> {
+  unlockAudio()
+  if (currentMode.value === 'online' && room.value) {
+    if (!isHost.value) {
+      showToast('联机模式仅房主可重开本局', 'info')
+      return
+    }
+    if (room.value.phase === 'playing') {
+      await restartOnlineGame()
+    } else {
+      await handleStartGame()
+    }
+    return
+  }
   void mountGame(currentGameKey.value)
+}
+
+// ================= 局域网联机操作 =================
+function setUserStatus(next: 'idle' | 'dnd'): void {
+  unlockAudio()
+  userStatus.value = next
+  if (!stealthMode.value) {
+    syncProfileStatus()
+  }
+  showToast(next === 'dnd' ? '已切为勿扰，将暂不弹出邀请卡片' : '已切为空闲，可接收局域网邀请', 'info')
+}
+
+async function toggleMuted(): Promise<void> {
+  unlockAudio()
+  const next = !muted.value
+  muted.value = next
+  try {
+    window.localStorage.setItem(MUTED_KEY, next ? '1' : '0')
+  } catch { /* ignore */ }
+  await syncProfilePatch({ muted: next })
+  showToast(next ? '已开启办公静音（邀请与接受提示音已关闭）' : '已开启邀请与接受提示音', 'info')
+}
+
+async function toggleBackgroundEnabled(): Promise<void> {
+  if (!onlineClient.supported) return
+  const next = !backgroundEnabled.value
+  try {
+    const res = await onlineClient.setBackgroundEnabled(next)
+    backgroundEnabled.value = Boolean(res.enabled)
+    showToast(
+      res.enabled
+        ? '已开启后台常驻侦测：关闭主窗释放内存与 GPU'
+        : '已关闭后台常驻侦测：关闭主窗后将停止局域网监听',
+      'info'
+    )
+    addLog(`lan.background -> ${res.enabled ? 'on' : 'off'}`, 'info')
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '设置后台常驻失败', 'warn')
+  }
+}
+
+async function handleDismissFirewallHint(): Promise<void> {
+  firewallHint.value = false
+  if (!onlineClient.supported) return
+  try {
+    await onlineClient.dismissFirewallHint()
+  } catch { /* ignore */ }
+}
+
+async function handleRefreshPeers(): Promise<void> {
+  unlockAudio()
+  if (!onlineClient.supported || refreshingPeers.value) return
+  refreshingPeers.value = true
+  try {
+    const res = await onlineClient.refreshPeers()
+    peers.value = res.peers
+    addLog(`lan.refresh -> 发现 ${res.peers.filter((p) => p.peerId !== selfPeerId.value).length} 位同网段玩家`, 'info')
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '刷新玩家列表失败', 'warn')
+  } finally {
+    refreshingPeers.value = false
+  }
+}
+
+async function handleProbePeer(): Promise<void> {
+  unlockAudio()
+  if (!onlineClient.supported || probing.value) return
+  const parsed = parseHostPort(probeAddress.value)
+  if (!parsed) {
+    showToast('请输入有效 IP，例如 192.168.1.20 或 192.168.1.20:43991', 'warn')
+    return
+  }
+  probing.value = true
+  try {
+    const res = await onlineClient.probePeer(parsed.host, parsed.port)
+    if (res?.peer) {
+      upsertPeer(res.peer)
+      probeAddress.value = ''
+      showToast(`已探测到 ${res.peer.nickname} (${res.peer.ip})`, 'ok')
+      addLog(`lan.probe -> ${res.peer.nickname} @ ${res.peer.ip}:${res.peer.signalPort}`, 'ok')
+    }
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '探测目标失败，请检查 IP 与防火墙', 'warn')
+  } finally {
+    probing.value = false
+  }
+}
+
+function upsertPeer(peer: PeerInfo): void {
+  const idx = peers.value.findIndex((p) => p.peerId === peer.peerId)
+  if (idx >= 0) {
+    const next = [...peers.value]
+    next[idx] = peer
+    peers.value = next
+  } else {
+    peers.value = [...peers.value, peer]
+  }
+}
+
+async function handleCreateRoom(): Promise<void> {
+  unlockAudio()
+  if (!onlineClient.supported || roomBusy.value) return
+  if (!currentOnlineSupported.value) {
+    showToast('纯单机游戏不支持联机建房，请先切换双人/多人游戏', 'warn')
+    return
+  }
+  roomBusy.value = true
+  try {
+    const meta = currentMeta.value
+    const res = await onlineClient.createRoom(meta.key, meta.title, meta.maxPlayers)
+    room.value = res.room
+    currentMode.value = 'online'
+    activeSide.value = 'online'
+    destroyActiveGame()
+    statusBanner.value = `房间 ${res.room.roomCode} 等待加入`
+    syncProfileStatus()
+    showToast(`已创建房间 ${res.room.roomCode}（${meta.short}）`, 'ok')
+    addLog(`lan.room.create -> ${res.room.roomCode} (${meta.key}, max=${meta.maxPlayers})`, 'ok')
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '创建房间失败', 'warn')
+  } finally {
+    roomBusy.value = false
+  }
+}
+
+function requestLeaveRoom(): void {
+  if (!confirmLeaveRoom.value) {
+    confirmLeaveRoom.value = true
+    if (leaveConfirmTimer !== null) window.clearTimeout(leaveConfirmTimer)
+    leaveConfirmTimer = window.setTimeout(() => {
+      confirmLeaveRoom.value = false
+      leaveConfirmTimer = null
+    }, 3200)
+    return
+  }
+  confirmLeaveRoom.value = false
+  if (leaveConfirmTimer !== null) {
+    window.clearTimeout(leaveConfirmTimer)
+    leaveConfirmTimer = null
+  }
+  void doLeaveRoom(false)
+}
+
+async function doLeaveRoom(silent: boolean): Promise<void> {
+  const prevCode = room.value?.roomCode
+  room.value = null
+  if (onlineClient.supported) {
+    try {
+      await onlineClient.leaveRoom()
+    } catch { /* ignore */ }
+  }
+  if (!silent) {
+    const fallbackMode: GameMode = isSoloOnly.value ? 'solo' : 'ai'
+    currentMode.value = fallbackMode
+    statusBanner.value = '已离开房间'
+    addLog(`lan.room.leave -> ${prevCode || '-'}`, 'info')
+    showToast(prevCode ? `已离开房间 ${prevCode}` : '已离开房间', 'info')
+    void mountGame(currentGameKey.value, { mode: fallbackMode })
+  }
+  syncProfileStatus()
+}
+
+function getActiveInviteForPeer(peerId: string): OutgoingInvite | undefined {
+  if (!room.value) return undefined
+  return room.value.invites.find((inv) => inv.peerId === peerId)
+}
+
+function getInviteDisabledReason(peer: PeerInfo): string | null {
+  if (!onlineClient.supported) return '需升级桌面端'
+  if (!room.value) return '请先建房'
+  if (!isOnlineSupported(room.value.gameKey)) return '纯单机'
+  if (room.value.myRole !== 'host') return '非房主'
+  if (room.value.members.length >= room.value.maxPlayers) return '房间已满'
+  if (peer.status === 'in_game') return '游戏中'
+  if (peer.status === 'dnd') return '勿扰中'
+  if (peer.status === 'stealth') return '忙碌'
+  const existing = getActiveInviteForPeer(peer.peerId)
+  if (existing && (existing.status === 'sending' || existing.status === 'pending')) return '待回应'
+  return null
+}
+
+function canRetryInvite(status: InviteStatus): boolean {
+  return (
+    status === 'declined' ||
+    status === 'busy' ||
+    status === 'timeout' ||
+    status === 'offline' ||
+    status === 'cancelled' ||
+    status === 'error'
+  )
+}
+
+function inviteStatusTone(status: InviteStatus): string {
+  switch (status) {
+    case 'accepted':
+      return 'ok'
+    case 'sending':
+    case 'pending':
+      return 'pending'
+    case 'declined':
+    case 'busy':
+    case 'room_full':
+    case 'error':
+      return 'warn'
+    default:
+      return 'muted'
+  }
+}
+
+async function handleInvitePeer(peerId: string): Promise<void> {
+  unlockAudio()
+  if (!onlineClient.supported || !room.value) return
+  try {
+    const res = await onlineClient.invitePeer(peerId)
+    if (res?.invite && room.value) {
+      const idx = room.value.invites.findIndex((i) => i.peerId === peerId)
+      const nextInvites = [...room.value.invites]
+      if (idx >= 0) nextInvites[idx] = res.invite
+      else nextInvites.unshift(res.invite)
+      room.value = { ...room.value, invites: nextInvites }
+      showToast(`已向 ${res.invite.peerName} 发送邀请`, 'info')
+      addLog(`lan.invite.send -> ${res.invite.peerName} (${res.invite.status})`, 'info')
+    }
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '发送邀请失败', 'warn')
+  }
+}
+
+async function handleCancelInvite(inviteId: string): Promise<void> {
+  if (!onlineClient.supported) return
+  try {
+    await onlineClient.cancelInvite(inviteId)
+    if (room.value) {
+      room.value = {
+        ...room.value,
+        invites: room.value.invites.map((inv) =>
+          inv.inviteId === inviteId ? { ...inv, status: 'cancelled' } : inv
+        )
+      }
+    }
+    addLog(`lan.invite.cancel -> ${inviteId}`, 'info')
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '取消邀请失败', 'warn')
+  }
+}
+
+async function handleToggleFillAi(): Promise<void> {
+  if (!onlineClient.supported || !room.value || !isHost.value) return
+  const next = !room.value.fillWithAi
+  try {
+    const res = await onlineClient.fillWithAi(next)
+    room.value = res.room
+    showToast(next ? '已开启 AI 补齐空位' : '已关闭 AI 补齐空位', 'info')
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '切换 AI 补位失败', 'warn')
+  }
+}
+
+async function dispatchStartOnlineGame(allowRestart: boolean): Promise<void> {
+  unlockAudio()
+  if (!onlineClient.supported || !room.value || !isHost.value || roomBusy.value) return
+  if (!allowRestart && !canStartGame.value) {
+    showToast(startDisabledHint.value, 'warn')
+    return
+  }
+  roomBusy.value = true
+  try {
+    const initData = await buildStartInitData(room.value.gameKey)
+    lastOnlineInitData = initData
+    const res = await onlineClient.startGame(initData)
+    room.value = normalizeRoomPerspective(res.room)
+    addLog(`lan.game.${allowRestart ? 'restart' : 'start'} -> ${res.room.gameKey} (${res.room.roomCode})`, 'ok')
+    // 若宿主的 game_start WS 尚未触发挂载，由本端立即响应（带幂等判定）
+    syncProfileStatus()
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : (allowRestart ? '重开本局失败' : '开始对局失败'), 'warn')
+  } finally {
+    roomBusy.value = false
+  }
+}
+
+async function handleStartGame(): Promise<void> {
+  await dispatchStartOnlineGame(false)
+}
+
+async function restartOnlineGame(): Promise<void> {
+  await dispatchStartOnlineGame(true)
+}
+
+async function handleEndGame(): Promise<void> {
+  if (!onlineClient.supported || !room.value || !isHost.value) return
+  try {
+    const res = await onlineClient.endGame('host_ended')
+    room.value = res.room
+    destroyActiveGame()
+    statusBanner.value = `房间 ${res.room.roomCode} 等待开始`
+    syncProfileStatus()
+    showToast('已结束本局并返回房间', 'info')
+    addLog(`lan.game.end -> ${res.room.roomCode}`, 'info')
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '结束对局失败', 'warn')
+  }
+}
+
+async function copyRoomCode(): Promise<void> {
+  if (!room.value) return
+  try {
+    await navigator.clipboard.writeText(room.value.roomCode)
+    showToast(`已复制房间码：${room.value.roomCode}`, 'ok')
+  } catch {
+    showToast(`房间码：${room.value.roomCode}`, 'info')
+  }
+}
+
+function handlePendingJoin(pj: PendingJoin, roomFromRes?: RoomSnapshot | null): void {
+  pendingJoinHandledCount++
+  stealthMode.value = false
+  currentGameKey.value = pj.gameKey
+  currentMode.value = 'online'
+  activeSide.value = 'online'
+  const normalizedRoom = roomFromRes ? normalizeRoomPerspective(roomFromRes) : null
+  const activeMeta = mountedOnlineMeta ?? mountingOnlineMeta
+  const alreadyInSameRoom = Boolean(
+    (room.value && room.value.roomId === pj.roomId) ||
+    (activeMeta && activeMeta.roomId === pj.roomId)
+  )
+  const alreadyPlayingOrMounting = Boolean(
+    alreadyInSameRoom &&
+    ((room.value && room.value.phase === 'playing') || activeMeta !== null)
+  )
+
+  if (alreadyPlayingOrMounting) {
+    // 若 game_start 已先于 consumePendingJoin 返回，保留当前有效对局与初始化数据，绝不回滚或取消挂载。
+    if (normalizedRoom && shouldApplyIncomingRoomSnapshot(room.value, normalizedRoom)) {
+      room.value = normalizedRoom
+    }
+    syncBodyFlags()
+    syncProfileStatus()
+    showToast(`已加入 ${pj.hostName} 的【${GAMES_BY_KEY[pj.gameKey]?.short || pj.gameTitle}】房间`, 'ok')
+    addLog(`lan.join -> ${pj.roomCode} (${pj.hostName}) [keep active round]`, 'ok')
+    return
+  }
+
+  if (!alreadyInSameRoom) {
+    joinEpoch++
+    lastOnlineInitData = null
+    resetOnlineRoundTracking()
+    destroyActiveGame()
+  }
+  const capturedEpoch = joinEpoch
+  if (normalizedRoom && shouldApplyIncomingRoomSnapshot(room.value, normalizedRoom)) {
+    room.value = normalizedRoom
+  }
+  syncBodyFlags()
+  statusBanner.value = `已加入房间 ${pj.roomCode} · 等待房主开始`
+  showToast(`已加入 ${pj.hostName} 的【${GAMES_BY_KEY[pj.gameKey]?.short || pj.gameTitle}】房间`, 'ok')
+  addLog(`lan.join -> ${pj.roomCode} (${pj.hostName})`, 'ok')
+  if (normalizedRoom) {
+    if (normalizedRoom.phase === 'playing') {
+      // 不在缺少权威 initData 时本地随机开局，等待房主下发 game_start 与动作重放。
+      statusBanner.value = `房间 ${normalizedRoom.roomCode} · 正在等待房主同步当前对局…`
+    }
+    syncProfileStatus()
+  } else if (onlineClient.supported) {
+    onlineClient.getState().then((st) => {
+      // 防止迟到的旧房间 getState() 覆盖已切换或已关闭的新房间状态。
+      if (capturedEpoch !== joinEpoch) return
+      if (st.selfPeer?.peerId) selfPeerId.value = st.selfPeer.peerId
+      const stRoom = normalizeRoomPerspective(st.room ?? null)
+      if (!stRoom || stRoom.roomId !== pj.roomId) return
+      const curRoom = room.value
+      const metaNow = mountedOnlineMeta ?? mountingOnlineMeta
+      if (curRoom && curRoom.roomId !== pj.roomId) return
+      if (metaNow && metaNow.roomId !== pj.roomId) return
+      if (!shouldApplyIncomingRoomSnapshot(curRoom, stRoom)) return
+      room.value = stRoom
+      if (stRoom.phase === 'playing' && !metaNow) {
+        statusBanner.value = `房间 ${stRoom.roomCode} · 正在等待房主同步当前对局…`
+      }
+      syncProfileStatus()
+    }).catch(() => { /* ignore */ })
+  }
+}
+
+async function consumePendingJoinSafely(fallbackPendingJoin?: PendingJoin | null): Promise<boolean> {
+  if (!onlineClient.supported || consumingPendingJoin) return false
+  consumingPendingJoin = true
+  try {
+    const pendingRes = await onlineClient.consumePendingJoin()
+    const pj = pendingRes?.pendingJoin ?? fallbackPendingJoin ?? null
+    if (pj) {
+      handlePendingJoin(pj, pendingRes?.room ?? null)
+      return true
+    }
+    return false
+  } catch {
+    if (fallbackPendingJoin) {
+      handlePendingJoin(fallbackPendingJoin, null)
+      return true
+    }
+    return false
+  } finally {
+    consumingPendingJoin = false
+  }
+}
+
+function unwrapPeersPayload(data: unknown): PeerInfo[] {
+  if (Array.isArray(data)) return data as PeerInfo[]
+  if (data && typeof data === 'object' && Array.isArray((data as { peers?: unknown }).peers)) {
+    return (data as { peers: PeerInfo[] }).peers
+  }
+  return []
+}
+
+function unwrapRoomPayload(data: unknown): RoomSnapshot | null {
+  if (data === null || data === undefined) return null
+  if (typeof data === 'object' && 'room' in data) {
+    return (data as { room: RoomSnapshot | null }).room ?? null
+  }
+  if (typeof data === 'object' && 'roomId' in data) {
+    return data as RoomSnapshot
+  }
+  return null
+}
+
+function registerLanEvents(): void {
+  unsubscribers.push(
+    onlineClient.onConnectionChange((connected) => {
+      lanWsConnected.value = connected
+    })
+  )
+
+  unsubscribers.push(
+    onlineClient.on('state', (st) => {
+      if (!st) return
+      lanRunning.value = Boolean(st.running)
+      if (st.selfPeer?.peerId) selfPeerId.value = st.selfPeer.peerId
+      if (Array.isArray(st.peers)) peers.value = st.peers
+      if (st.room !== undefined) room.value = normalizeRoomPerspective(st.room)
+      if (typeof st.firewallHint === 'boolean') firewallHint.value = st.firewallHint
+      if (typeof st.muted === 'boolean') {
+        muted.value = st.muted
+        try {
+          window.localStorage.setItem(MUTED_KEY, st.muted ? '1' : '0')
+        } catch { /* ignore */ }
+      }
+      if (typeof st.backgroundEnabled === 'boolean') backgroundEnabled.value = st.backgroundEnabled
+    })
+  )
+
+  unsubscribers.push(
+    onlineClient.on('peers', (data) => {
+      peers.value = unwrapPeersPayload(data)
+    })
+  )
+
+  unsubscribers.push(
+    onlineClient.on('invite_status', (data) => {
+      if (!data) return
+      const raw = data as Partial<{
+        inviteId: string
+        peerId: string
+        status: InviteStatus
+        reason?: string
+        invite?: Partial<OutgoingInvite>
+      }>
+      const inv = raw.invite
+      const inviteId = raw.inviteId ?? inv?.inviteId ?? ''
+      const peerId = raw.peerId ?? inv?.peerId ?? ''
+      const status = raw.status ?? inv?.status
+      const reason = raw.reason ?? inv?.reason
+      if (!status) return
+
+      let targetName = inv?.peerName || '对方'
+      if (room.value) {
+        const idx = room.value.invites.findIndex(
+          (i) => (inviteId && i.inviteId === inviteId) || (peerId && i.peerId === peerId)
+        )
+        if (idx >= 0) {
+          targetName = room.value.invites[idx].peerName || targetName
+          const nextInvites = [...room.value.invites]
+          nextInvites[idx] = {
+            ...nextInvites[idx],
+            inviteId: inviteId || nextInvites[idx].inviteId,
+            status,
+            reason
+          }
+          room.value = { ...room.value, invites: nextInvites }
+        } else if (inv && inviteId && peerId && inv.peerName) {
+          room.value = {
+            ...room.value,
+            invites: [
+              {
+                inviteId,
+                peerId,
+                peerName: inv.peerName,
+                deviceName: inv.deviceName || '',
+                status,
+                reason,
+                createdAt: inv.createdAt ?? Date.now(),
+                expiresAt: inv.expiresAt ?? Date.now()
+              },
+              ...room.value.invites
+            ]
+          }
+        }
+      }
+      const label = inviteStatusLabel(status)
+      addLog(`lan.invite.status -> ${targetName}: ${label}${reason ? ` (${reason})` : ''}`, status === 'accepted' ? 'ok' : 'info')
+
+      if (status === 'accepted') {
+        const dedupeKey = inviteId || (peerId ? `peer:${peerId}:${room.value?.roomId || ''}` : '')
+        if (!muted.value && (!dedupeKey || !playedAcceptedInviteIds.has(dedupeKey))) {
+          if (dedupeKey) playedAcceptedInviteIds.add(dedupeKey)
+          playInviteAcceptedSound(false)
+        }
+        showToast(`${targetName} 已接受邀请！`, 'ok')
+      } else if (
+        status === 'declined' ||
+        status === 'dnd' ||
+        status === 'stealth' ||
+        status === 'busy' ||
+        status === 'room_full' ||
+        status === 'timeout' ||
+        status === 'offline' ||
+        status === 'error'
+      ) {
+        showToast(`${targetName}：${label}`, 'warn')
+      }
+    })
+  )
+
+  unsubscribers.push(
+    onlineClient.on('room_state', (data) => {
+      const nextRoom = normalizeRoomPerspective(unwrapRoomPayload(data))
+      const prevRoomId = room.value?.roomId ?? null
+      const prevPhase = room.value?.phase
+      if ((nextRoom?.roomId ?? null) !== prevRoomId) {
+        joinEpoch++
+      }
+      room.value = nextRoom
+      if (nextRoom && currentMode.value === 'online') {
+        currentGameKey.value = nextRoom.gameKey
+        if (nextRoom.phase === 'lobby' && prevPhase === 'playing') {
+          lastOnlineInitData = null
+          resetOnlineRoundTracking()
+          destroyActiveGame()
+          statusBanner.value = `房间 ${nextRoom.roomCode} 等待开始`
+        } else if (nextRoom.phase === 'playing') {
+          const nextRoundId = nextRoom.roundId ?? 0
+          const activeMeta = mountedOnlineMeta ?? mountingOnlineMeta
+          const sameRound = Boolean(
+            activeMeta &&
+            activeMeta.roomId === nextRoom.roomId &&
+            activeMeta.gameKey === nextRoom.gameKey &&
+            activeMeta.roundId === nextRoundId
+          )
+          if (sameRound && activeMeta) {
+            // 同局席位/角色变更：仅在尚无本机动作且远端历史完整时重建重放，避免丢失或乱序本机动作。
+            if (activeMeta.role !== nextRoom.myRole || activeMeta.seat !== nextRoom.mySeat) {
+              if (lastOnlineInitData !== null && !roundAppliedTruncated && !roundHasLocalAction) {
+                const replayList = [
+                  ...roundAppliedActions.filter((item) => item.roundId === 0 || nextRoundId === 0 || item.roundId === nextRoundId),
+                  ...pendingReplayActions.filter((item) => item.roundId === 0 || nextRoundId === 0 || item.roundId === nextRoundId)
+                ]
+                roundAppliedActions = []
+                appliedActionSeq = 0
+                pendingReplayActions = replayList
+                addLog(
+                  `lan.room.sync -> 修正席位视角并重放 ${replayList.length} 条动作 role=${nextRoom.myRole}, seat=${nextRoom.mySeat}（原 ${activeMeta.role}/${activeMeta.seat}）`,
+                  'warn'
+                )
+                void mountGame(nextRoom.gameKey, {
+                  mode: 'online',
+                  roomSnapshot: nextRoom,
+                  initData: lastOnlineInitData
+                })
+              } else {
+                destroyActiveGame()
+                lastOnlineInitData = null
+                resetOnlineRoundTracking()
+                statusBanner.value = `房间 ${nextRoom.roomCode} · 正在等待房主同步当前对局…`
+              }
+            }
+          } else {
+            // 仅收到 room_state(playing) 而缺少对应局的权威 initData：绝不以 null 本地随机开局，销毁旧局等待 game_start。
+            const keptActions = nextRoundId > 0
+              ? pendingReplayActions.filter((item) => item.roundId === nextRoundId)
+              : []
+            destroyActiveGame()
+            lastOnlineInitData = null
+            resetOnlineRoundTracking()
+            pendingReplayActions = keptActions
+            statusBanner.value = `房间 ${nextRoom.roomCode} · 正在等待房主同步当前对局…`
+            addLog(`lan.room.sync -> 缺少局号 ${nextRoundId} 初始化数据，等待房主同步`, 'warn')
+          }
+        }
+      }
+      syncProfileStatus()
+    })
+  )
+
+  unsubscribers.push(
+    onlineClient.on('game_start', (data) => {
+      if (!data?.room) return
+      const nextRoundId = data.roundId ?? data.room.roundId ?? 0
+      const prevRoomRound = room.value?.roundId ?? 0
+      const prevRound = mountedOnlineMeta?.roundId ?? mountingOnlineRoundId
+      const normalizedRoom = {
+        ...normalizeRoomPerspective(data.room)!,
+        roundId: nextRoundId
+      }
+      if (room.value?.roomId !== normalizedRoom.roomId) {
+        joinEpoch++
+      }
+      room.value = normalizedRoom
+      currentGameKey.value = normalizedRoom.gameKey
+      currentMode.value = 'online'
+      stealthMode.value = false
+      if ((prevRound !== null && prevRound !== nextRoundId) || (prevRoomRound !== 0 && prevRoomRound !== nextRoundId)) {
+        resetOnlineRoundTracking()
+      }
+      lastOnlineInitData = data.initData
+      syncBodyFlags()
+      syncProfileStatus()
+      showToast(data.recovered ? `已恢复对局：${normalizedRoom.gameTitle}` : `对局开始：${normalizedRoom.gameTitle}`, 'ok')
+      addLog(
+        `lan.game.start -> recv ${normalizedRoom.roomCode} (${normalizedRoom.gameKey}, round=${nextRoundId}, role=${normalizedRoom.myRole}, seat=${normalizedRoom.mySeat}${data.recovered ? ', recovered' : ''})`,
+        'ok'
+      )
+      void mountGame(normalizedRoom.gameKey, {
+        mode: 'online',
+        roomSnapshot: normalizedRoom,
+        initData: data.initData
+      })
+    })
+  )
+
+  unsubscribers.push(
+    onlineClient.on('game_action', (data) => {
+      if (!data) return
+      if (selfPeerId.value && data.fromPeerId === selfPeerId.value) return
+      const actionRoundId = data.roundId ?? 0
+      const actionSeq = data.seq ?? 0
+      const activeRoundId = mountedOnlineMeta?.roundId ?? mountingOnlineRoundId ?? room.value?.roundId ?? 0
+      if (actionRoundId > 0 && activeRoundId > 0 && actionRoundId < activeRoundId) return
+      if (actionRoundId === activeRoundId && actionSeq > 0 && actionSeq <= appliedActionSeq) return
+      if (!activeInstance) {
+        if (mountingOnlineRoundId !== null || (room.value?.phase === 'playing' && actionRoundId > 0 && actionRoundId === (room.value?.roundId ?? 0))) {
+          if (pendingReplayActions.length < 1024) {
+            pendingReplayActions.push({
+              roundId: actionRoundId,
+              seq: actionSeq,
+              payload: data.payload,
+              actionType: data.actionType
+            })
+          }
+        }
+        return
+      }
+      try {
+        activeInstance?.onRemoteAction?.(data.payload, data.actionType)
+        if (actionRoundId === 0 || activeRoundId === 0 || actionRoundId === activeRoundId) {
+          if (actionSeq > appliedActionSeq) appliedActionSeq = actionSeq
+          recordAppliedAction(actionRoundId, actionSeq, data.payload, data.actionType)
+        }
+      } catch (err) {
+        addLog(`lan.action.err -> ${err instanceof Error ? err.message : String(err)}`, 'err')
+      }
+    })
+  )
+
+  unsubscribers.push(
+    onlineClient.on('game_end', (data) => {
+      const nextRoom = data?.room ? normalizeRoomPerspective(data.room) : null
+      if (nextRoom) {
+        room.value = nextRoom
+      } else if (room.value) {
+        room.value = { ...room.value, phase: 'lobby' }
+      }
+      lastOnlineInitData = null
+      resetOnlineRoundTracking()
+      destroyActiveGame()
+      statusBanner.value = room.value ? `房间 ${room.value.roomCode} · 本局已结束` : '本局已结束'
+      syncProfileStatus()
+      const toastText = data?.reason === 'host_ended'
+        ? '房主已结束本局'
+        : data?.reason === 'resync_failed'
+          ? '对局状态无法同步，已返回大厅重开'
+          : data?.reason === 'ended_while_offline'
+            ? '离线期间本局已结束'
+            : '本局已结束'
+      showToast(toastText, data?.reason === 'resync_failed' ? 'warn' : 'info')
+      addLog(`lan.game.end -> ${data?.reason || 'finished'}`, data?.reason === 'resync_failed' ? 'warn' : 'info')
+    })
+  )
+
+  unsubscribers.push(
+    onlineClient.on('peer_left', (data) => {
+      if (!data) return
+      const member = room.value?.members.find((m) => m.peerId === data.peerId || m.seat === data.seat)
+      const who = member?.nickname || `席位 ${data.seat + 1}`
+      const msg = data.grace ? `${who} 短暂掉线，等待重连…` : `${who} 已离开房间`
+      showToast(msg, 'warn')
+      addLog(`lan.peer.left -> ${msg}`, 'warn')
+    })
+  )
+
+  unsubscribers.push(
+    onlineClient.on('room_closed', (data) => {
+      const reason = data?.reason ? `（${data.reason}）` : ''
+      joinEpoch++
+      room.value = null
+      lastOnlineInitData = null
+      resetOnlineRoundTracking()
+      destroyActiveGame()
+      const fallbackMode: GameMode = isSoloOnly.value ? 'solo' : 'ai'
+      currentMode.value = fallbackMode
+      statusBanner.value = `房间已关闭${reason}`
+      syncProfileStatus()
+      showToast(`房间已关闭${reason}`, 'warn')
+      addLog(`lan.room.closed -> ${data?.reason || 'closed'}`, 'warn')
+      void mountGame(currentGameKey.value, { mode: fallbackMode })
+    })
+  )
+
+  unsubscribers.push(
+    onlineClient.on('pending_join', (data) => {
+      void consumePendingJoinSafely(data?.pendingJoin ?? null)
+    })
+  )
+}
+
+async function bootLan(): Promise<void> {
+  lanSupported.value = isLanSupported()
+  if (!lanSupported.value) {
+    addLog('lan.boot -> 当前宿主不支持局域网联机（需升级桌面端）', 'warn')
+    void mountGame('gomoku')
+    return
+  }
+
+  registerLanEvents()
+  onlineClient.connect()
+
+  let hasInitialJoin = false
+  const initialPendingCount = pendingJoinHandledCount
+  try {
+    const st = await onlineClient.getState()
+    lanRunning.value = Boolean(st.running)
+    if (st.selfPeer?.peerId) selfPeerId.value = st.selfPeer.peerId
+    peers.value = Array.isArray(st.peers) ? st.peers : []
+    room.value = normalizeRoomPerspective(st.room ?? null)
+    firewallHint.value = Boolean(st.firewallHint)
+    backgroundEnabled.value = st.backgroundEnabled !== false
+    if (typeof st.muted === 'boolean') {
+      muted.value = st.muted
+      try {
+        window.localStorage.setItem(MUTED_KEY, st.muted ? '1' : '0')
+      } catch { /* ignore */ }
+    }
+    addLog(`lan.boot -> 原生侦测已就绪 (port ${st.signalPort}, ${peers.value.filter((p) => p.peerId !== selfPeerId.value).length} 位在线)`, 'ok')
+    await syncProfilePatch({
+      nickname: nickname.value,
+      status: computeEffectiveStatus(),
+      gameKey: currentGameKey.value
+    })
+  } catch (err) {
+    addLog(`lan.boot -> 初始化异常: ${err instanceof Error ? err.message : String(err)}`, 'warn')
+  }
+
+  if (await consumePendingJoinSafely()) {
+    hasInitialJoin = true
+  } else if (pendingJoinHandledCount > initialPendingCount) {
+    hasInitialJoin = true
+  }
+
+  if (!hasInitialJoin) {
+    if (room.value && room.value.phase === 'playing') {
+      currentGameKey.value = room.value.gameKey
+      currentMode.value = 'online'
+      activeSide.value = 'online'
+      statusBanner.value = `房间 ${room.value.roomCode} · 正在等待房主同步当前对局…`
+    } else if (room.value && room.value.phase === 'lobby') {
+      currentGameKey.value = room.value.gameKey
+      currentMode.value = 'online'
+      activeSide.value = 'online'
+      statusBanner.value = `房间 ${room.value.roomCode} 等待开始`
+    } else {
+      void mountGame('gomoku')
+    }
+  }
 }
 
 function onTabsWheel(e: WheelEvent): void {
@@ -343,18 +1507,25 @@ function onThemeSelect(e: Event): void {
 onMounted(() => {
   syncBodyFlags()
   window.addEventListener('keydown', onKeydown)
-  addLog('arcade.boot -> 本地静态模式已就绪（共 19 款游戏）', 'ok')
-  void mountGame('gomoku')
+  window.addEventListener('pointerdown', unlockAudio, { once: true })
+  addLog('arcade.boot -> 工作台已就绪（共 19 款游戏）', 'ok')
+  void bootLan()
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
-  if (activeInstance?.destroy) {
-    try {
-      activeInstance.destroy()
-    } catch { /* ignore */ }
-    activeInstance = null
+  window.removeEventListener('pointerdown', unlockAudio)
+  if (leaveConfirmTimer !== null) {
+    window.clearTimeout(leaveConfirmTimer)
+    leaveConfirmTimer = null
   }
+  for (const unsub of unsubscribers) {
+    try { unsub() } catch { /* ignore */ }
+  }
+  unsubscribers.length = 0
+  destroyActiveGame()
+  onlineClient.dispose()
+  disposeAudio()
 })
 </script>
 
@@ -364,7 +1535,7 @@ onBeforeUnmount(() => {
       plugin-id="cn.opsdeck.ide-arcade"
       window-id="main"
       title="云舵 · 摸鱼游戏中心"
-      subtitle="19 款本地经典游戏 · Esc 一键伪装"
+      subtitle="后台常驻零 GPU 侦测 · 关闭释放内存"
       icon="grid"
     />
 
@@ -468,6 +1639,16 @@ onBeforeUnmount(() => {
             </button>
             <button
               type="button"
+              class="act-item act-lan-btn"
+              :class="{ active: activeSide === 'online' }"
+              title="局域网联机"
+              @click="activeSide = 'online'"
+            >
+              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+              <span v-if="!stealthMode && onlinePeerCount > 0" class="act-badge">{{ onlinePeerCount > 9 ? '9+' : onlinePeerCount }}</span>
+            </button>
+            <button
+              type="button"
               class="act-item"
               :class="{ active: activeSide === 'stats' }"
               title="本地战绩与最高分"
@@ -489,7 +1670,7 @@ onBeforeUnmount(() => {
           <aside class="sidebar">
             <div class="sidebar-header">{{ sidebarTitle }}</div>
 
-            <!-- 视图 1：19 款游戏 + 本地模式 -->
+            <!-- 视图 1：19 款游戏 + 对战模式 -->
             <div class="side-view" :class="{ active: activeSide === 'explorer' }">
               <div class="tree-section game-only-section">
                 <div class="tree-section-title">{{ brand.treeLabel }}</div>
@@ -542,11 +1723,25 @@ onBeforeUnmount(() => {
                   >
                     👥 本地双人同屏
                   </button>
+                  <button
+                    type="button"
+                    class="mode-btn mode-btn-online"
+                    :class="{ active: currentMode === 'online' }"
+                    @click="selectMode('online')"
+                  >
+                    <span>🌐 局域网联机</span>
+                    <span v-if="!stealthMode && room" class="mode-mini-pill">{{ room.roomCode }}</span>
+                    <span v-else-if="!stealthMode && onlinePeerCount > 0" class="mode-mini-pill">{{ onlinePeerCount }} 在线</span>
+                  </button>
                 </div>
               </div>
 
+              <div v-if="isSoloOnly && !stealthMode" class="tree-section game-only-section">
+                <div class="solo-hint-box">纯单机游戏不支持局域网联机</div>
+              </div>
+
               <div class="tree-section game-only-section">
-                <div class="tree-section-title">▾ PROFILE (本地档案)</div>
+                <div class="tree-section-title">▾ PROFILE (玩家档案)</div>
                 <div class="room-panel">
                   <div class="nick-row">
                     <span class="nick-label">{{ brand.nickLabel }}</span>
@@ -559,12 +1754,276 @@ onBeforeUnmount(() => {
                       @change="saveNickname"
                     />
                   </div>
-                  <div class="room-status">离线本地模式 · 数据保存在宿主插件存储</div>
+                  <div class="room-status">
+                    {{ lanSupported ? (lanRunning ? `局域网已就绪 · ${onlinePeerCount} 位同事在线` : '局域网服务启动中…') : '离线模式 · 需升级桌面端支持联机' }}
+                  </div>
                 </div>
               </div>
             </div>
 
-            <!-- 视图 2：本地战绩与最高分 -->
+            <!-- 视图 2：局域网联机控制台 -->
+            <div class="side-view" :class="{ active: activeSide === 'online' }">
+              <div id="online-sidebar-box" class="online-console">
+                <button
+                  type="button"
+                  class="online-back-btn"
+                  @click="activeSide = 'explorer'"
+                >
+                  ← 返回游戏列表
+                </button>
+
+                <div v-if="!lanSupported" class="lan-upgrade-card">
+                  <strong>需升级桌面端支持局域网联机</strong>
+                  <p>当前宿主或浏览器预览未提供原生局域网通道，单机打 AI 与本地双人同屏可正常使用。</p>
+                </div>
+
+                <template v-else>
+                  <!-- 顶部状态条：空闲/勿扰、音效/静音、后台常驻 -->
+                  <div class="online-card">
+                    <div class="online-strip">
+                      <div class="status-seg" role="group" aria-label="我的在线状态">
+                        <button
+                          type="button"
+                          class="seg-btn"
+                          :class="{ active: userStatus === 'idle' }"
+                          @click="setUserStatus('idle')"
+                        >
+                          <i class="peer-dot peer-dot-idle"></i>空闲
+                        </button>
+                        <button
+                          type="button"
+                          class="seg-btn"
+                          :class="{ active: userStatus === 'dnd' }"
+                          @click="setUserStatus('dnd')"
+                        >
+                          <i class="peer-dot peer-dot-dnd"></i>勿扰
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        class="mute-btn"
+                        :class="{ 'is-muted': muted }"
+                        :title="muted ? '点击开启邀请与接受提示音' : '点击静音（办公模式）'"
+                        @click="toggleMuted"
+                      >
+                        {{ muted ? '🔇 静音' : '🔔 音效' }}
+                      </button>
+                    </div>
+
+                    <label class="bg-reside-row">
+                      <div class="bg-reside-text">
+                        <strong>后台常驻侦测</strong>
+                        <small>关闭主窗释放内存与 GPU，仅保留轻量侦测</small>
+                      </div>
+                      <button
+                        type="button"
+                        class="toggle-pill"
+                        :class="{ on: backgroundEnabled }"
+                        :aria-pressed="backgroundEnabled"
+                        @click="toggleBackgroundEnabled"
+                      >
+                        <span class="toggle-knob"></span>
+                      </button>
+                    </label>
+                  </div>
+
+                  <!-- 首次防火墙提示条 -->
+                  <div v-if="firewallHint" class="fw-hint-bar">
+                    <span>若搜不到同事，请在系统防火墙放行本应用局域网访问。</span>
+                    <button type="button" class="ide-btn fw-ok-btn" @click="handleDismissFirewallHint">知道了</button>
+                  </div>
+
+                  <!-- 房间面板 -->
+                  <div v-if="room" class="online-card room-active-card">
+                    <div class="room-head-row">
+                      <button type="button" class="room-code-btn" title="点击复制房间码" @click="copyRoomCode">
+                        <span>#{{ room.roomCode }}</span>
+                        <small>复制</small>
+                      </button>
+                      <span class="room-cap-pill">{{ room.members.length }} / {{ room.maxPlayers }}</span>
+                      <span class="room-role-tag" :class="{ host: isHost }">{{ isHost ? '房主' : '访客' }}</span>
+                    </div>
+
+                    <div class="room-game-meta">
+                      <strong>{{ room.gameTitle }}</strong>
+                      <small>{{ room.phase === 'playing' ? '对局中' : '等待中' }} · {{ getOnlineGroupLabel(room.gameKey) }}</small>
+                    </div>
+
+                    <!-- 席位列表 -->
+                    <div class="sub-sec-title">房间席位</div>
+                    <div class="seat-list">
+                      <div v-for="m in sortedMembers" :key="`${m.peerId}-${m.seat}`" class="seat-row">
+                        <span class="seat-idx">#{{ m.seat + 1 }}</span>
+                        <span class="seat-name">
+                          {{ m.nickname }}
+                          <em v-if="m.peerId === selfPeerId">(我)</em>
+                        </span>
+                        <span v-if="m.isAi" class="seat-tag tag-ai">AI</span>
+                        <span v-else-if="m.role === 'host'" class="seat-tag tag-host">房主</span>
+                        <span v-else class="seat-tag">访客</span>
+                        <span class="seat-conn" :class="m.connected ? 'ok' : 'reconn'">
+                          {{ m.connected ? '在线' : '重连中' }}
+                        </span>
+                      </div>
+                    </div>
+
+                    <!-- 已发送邀请实时回执 -->
+                    <template v-if="room.invites.length > 0">
+                      <div class="sub-sec-title">邀请回执</div>
+                      <div class="invite-list">
+                        <div v-for="inv in room.invites" :key="inv.inviteId" class="invite-row">
+                          <div class="invite-row-info">
+                            <span class="invite-row-name">{{ inv.peerName }}</span>
+                            <span class="inv-status-pill" :class="`inv-tone-${inviteStatusTone(inv.status)}`">
+                              {{ inviteStatusLabel(inv.status) }}
+                            </span>
+                          </div>
+                          <button
+                            v-if="isHost && (inv.status === 'sending' || inv.status === 'pending')"
+                            type="button"
+                            class="ide-btn mini-btn"
+                            @click="handleCancelInvite(inv.inviteId)"
+                          >
+                            取消
+                          </button>
+                          <button
+                            v-else-if="isHost && !roomFull && canRetryInvite(inv.status)"
+                            type="button"
+                            class="ide-btn mini-btn"
+                            @click="handleInvitePeer(inv.peerId)"
+                          >
+                            重邀
+                          </button>
+                        </div>
+                      </div>
+                    </template>
+
+                    <!-- 房间操作按钮 -->
+                    <div class="room-actions-stack">
+                      <button
+                        v-if="isHost && room.phase === 'lobby' && (room.maxPlayers >= 3 || room.members.length < room.maxPlayers)"
+                        type="button"
+                        class="ide-btn full-w"
+                        @click="handleToggleFillAi"
+                      >
+                        {{ room.fillWithAi ? '✓ 已开启 AI 补齐空位' : '+ 开启 AI 补齐空位' }}
+                      </button>
+                      <button
+                        v-if="isHost && room.phase === 'lobby'"
+                        type="button"
+                        class="ide-btn ide-btn-primary full-w"
+                        :disabled="!canStartGame || roomBusy"
+                        :title="startDisabledHint"
+                        @click="handleStartGame"
+                      >
+                        {{ roomBusy ? '启动中…' : '开始对局' }}
+                      </button>
+                      <button
+                        v-if="isHost && room.phase === 'playing'"
+                        type="button"
+                        class="ide-btn full-w"
+                        @click="handleEndGame"
+                      >
+                        结束本局并返回房间
+                      </button>
+                      <button
+                        type="button"
+                        class="ide-btn full-w"
+                        :class="{ 'btn-danger-confirm': confirmLeaveRoom }"
+                        @click="requestLeaveRoom"
+                      >
+                        {{ confirmLeaveRoom ? (isHost ? '再点一次确认解散' : '再点一次确认离开') : (isHost ? '解散房间' : '离开房间') }}
+                      </button>
+                    </div>
+                  </div>
+
+                  <!-- 未建房入口 -->
+                  <div v-else class="online-card">
+                    <div v-if="currentOnlineSupported" class="create-room-box">
+                      <div class="create-room-info">
+                        <strong>{{ currentMeta.short }}</strong>
+                        <small>{{ getOnlineGroupLabel(currentGameKey) }} · {{ getPlayerRangeLabel(currentGameKey) }}</small>
+                      </div>
+                      <button
+                        type="button"
+                        class="ide-btn ide-btn-primary full-w"
+                        :disabled="roomBusy"
+                        @click="handleCreateRoom"
+                      >
+                        {{ roomBusy ? '创建中…' : '创建联机房间' }}
+                      </button>
+                    </div>
+                    <div v-else class="solo-hint-box">
+                      当前选中「{{ currentMeta.short }}」为纯单机游戏，请切换至双人或多人游戏后再建房邀请。
+                    </div>
+                  </div>
+
+                  <!-- 同局域网在线玩家 -->
+                  <div class="online-card">
+                    <div class="lobby-header">
+                      <span>同局域网在线玩家 <span class="lobby-count">{{ onlinePeerCount }}</span></span>
+                      <button
+                        type="button"
+                        class="ide-btn mini-btn"
+                        :disabled="refreshingPeers"
+                        @click="handleRefreshPeers"
+                      >
+                        {{ refreshingPeers ? '刷新中…' : '刷新' }}
+                      </button>
+                    </div>
+
+                    <div class="lobby-list online-peer-list">
+                      <div v-if="!remotePeers.length" class="lobby-empty">
+                        暂未发现同网段其他玩家，可点击刷新或下方手动 IP 探测。
+                      </div>
+                      <div v-for="peer in remotePeers" :key="peer.peerId" class="lobby-item peer-card">
+                        <div class="lobby-item-info">
+                          <div class="lobby-item-top">
+                            <i class="peer-dot" :class="`peer-dot-${peer.status}`"></i>
+                            <span class="peer-nick">{{ peer.nickname }}</span>
+                            <span class="peer-state-tag" :class="`st-${peer.status}`">{{ presenceLabel(peer.status) }}</span>
+                          </div>
+                          <div class="lobby-item-sub">
+                            {{ peer.deviceName }} · {{ peer.ip }}
+                            <template v-if="peer.gameKey"> · {{ peerGameShort(peer.gameKey) }}</template>
+                            <template v-if="peer.manual"> · 手动</template>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          class="ide-btn lobby-join-btn"
+                          :class="{ 'ide-btn-primary': !getInviteDisabledReason(peer) }"
+                          :disabled="Boolean(getInviteDisabledReason(peer))"
+                          :title="getInviteDisabledReason(peer) || `邀请 ${peer.nickname} 加入房间`"
+                          @click="handleInvitePeer(peer.peerId)"
+                        >
+                          {{ getInviteDisabledReason(peer) || '邀请' }}
+                        </button>
+                      </div>
+                    </div>
+
+                    <!-- 手动 IP 探测 -->
+                    <form class="probe-row" @submit.prevent="handleProbePeer">
+                      <input
+                        v-model="probeAddress"
+                        type="text"
+                        class="ide-input probe-input"
+                        placeholder="IP 或 IP:端口（如 192.168.1.20）"
+                      />
+                      <button
+                        type="submit"
+                        class="ide-btn mini-btn"
+                        :disabled="probing || !probeAddress.trim()"
+                      >
+                        {{ probing ? '探测中' : '探测' }}
+                      </button>
+                    </form>
+                  </div>
+                </template>
+              </div>
+            </div>
+
+            <!-- 视图 3：本地战绩与最高分 -->
             <div class="side-view" :class="{ active: activeSide === 'stats' }">
               <div class="lb-panel">
                 <div class="lb-controls">
@@ -609,17 +2068,18 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <!-- 视图 3：插件说明 -->
+            <!-- 视图 4：插件说明 -->
             <div class="side-view" :class="{ active: activeSide === 'info' }">
               <div class="guide-doc">
-                <h4>// 云舵纯静态插件 (v2)</h4>
-                <p>内置 <strong>19 款</strong>经典休闲与棋牌游戏，全部本地运行，不依赖外部服务器、不发起联网请求。</p>
-                <h4>// CS 枪击 (3A)</h4>
-                <p>受插件安全策略（禁止 iframe）限制，选中 <code>cs_shooter</code> 后通过启动器打开独立 <strong>CS 3D 窗口</strong>，内置画质、静音、全屏与重载控制栏。</p>
-                <h4>// 数据与快捷键</h4>
-                <p>最高分、玩法偏好、伪装主题与战绩自动通过 <code>opsdeckPlugin.storage</code> 持久化。</p>
-                <p>按 <code>Esc</code> 一键切换当前皮肤对应的纯工作画面（TypeScript / Java Spring / Figma 设计规范画板）。</p>
-                <p>提示：原版 WebSocket 联机大厅与在线排行榜需独立后端，当前纯静态插件版仅提供单机 AI 与本地双人同屏。</p>
+                <h4>// 云舵摸鱼游戏中心 (v1.1.0)</h4>
+                <p>内置 <strong>19 款</strong>经典休闲与棋牌游戏，支持单机 AI、本地双人同屏以及 <strong>原生局域网联机</strong>。</p>
+                <h4>// 局域网自动发现与邀请</h4>
+                <p>自动发现同网段在线同事，支持手动输入 <code>IP</code> 或 <code>IP:端口</code> 探测（适应企业 Wi-Fi 隔离）。房主可建房、查看实时邀请回执、开启 AI 补位（斗地主/麻将/泡泡堂等）。</p>
+                <p>纯单机游戏（消消乐、蜘蛛纸牌、天天酷跑、植物大战僵尸、CS 枪击 3A）不支持联机。</p>
+                <h4>// 零 GPU 后台常驻侦测</h4>
+                <p>开启「后台常驻侦测」后，关闭主窗会彻底销毁 WebView 释放内存与 GPU，仅在 Rust 原生层保留极轻量侦测。收到邀请时弹出右下角 <code>360×184</code> 液态玻璃卡片，支持 30s 倒计时、接受/拒绝/勿扰以及收到与接受双端合成提示音（可在联机面板静音）。</p>
+                <h4>// Esc 防社死伪装与存储</h4>
+                <p>按 <code>Esc</code> 一键切换纯工作画面（TypeScript / Java Spring / Figma 画板），并自动向局域网同步 <code>stealth</code> 状态停弹邀请卡片，退出后恢复原状态。战绩、皮肤、昵称与静音偏好通过 <code>opsdeckPlugin.storage</code> 持久化。</p>
               </div>
             </div>
           </aside>
@@ -663,17 +2123,103 @@ onBeforeUnmount(() => {
                   <button
                     type="button"
                     class="ide-btn"
-                    :disabled="Boolean(currentMeta.standaloneWindow)"
+                    :disabled="Boolean(currentMeta.standaloneWindow) || isRoomPlaying"
+                    :title="isRoomPlaying ? '联机对局不支持悔棋' : '悔棋'"
                     @click="handleUndo"
                   >
                     ↩ 悔棋
                   </button>
-                  <button type="button" class="ide-btn ide-btn-primary" @click="handleRestart">
+                  <button
+                    type="button"
+                    class="ide-btn ide-btn-primary"
+                    :disabled="currentMode === 'online' && Boolean(room) && !isHost"
+                    :title="currentMode === 'online' && room && !isHost ? '仅房主可重开本局' : '重开本局'"
+                    @click="handleRestart"
+                  >
                     ↺ 重开本局
                   </button>
                 </div>
               </div>
-              <div ref="stageRef" class="stage-container" id="stage-container"></div>
+
+              <!-- 切游戏离开房间内联确认条（无原生 confirm） -->
+              <div v-if="pendingSwitchGameKey" class="switch-confirm-bar">
+                <span>当前正在联机房间 #{{ room?.roomCode }} 中，切换至「{{ GAMES_BY_KEY[pendingSwitchGameKey]?.short }}」将离开房间：</span>
+                <div class="switch-confirm-actions">
+                  <button type="button" class="ide-btn ide-btn-primary mini-btn" @click="performSwitchGame(pendingSwitchGameKey)">离开并切换</button>
+                  <button type="button" class="ide-btn mini-btn" @click="pendingSwitchGameKey = null">取消</button>
+                </div>
+              </div>
+
+              <!-- 联机房间大厅等待视图 -->
+              <div v-if="isRoomLobbyView && room" class="lobby-stage-panel">
+                <div class="lobby-stage-card">
+                  <div class="lobby-stage-head">
+                    <div>
+                      <div class="lobby-stage-eyebrow">局域网联机房间 · {{ getOnlineGroupLabel(room.gameKey) }}</div>
+                      <h2>{{ room.gameTitle }}</h2>
+                    </div>
+                    <button type="button" class="room-code-hero" title="点击复制房间码" @click="copyRoomCode">
+                      <small>房间码</small>
+                      <strong>{{ room.roomCode }}</strong>
+                    </button>
+                  </div>
+
+                  <div class="lobby-seats-grid">
+                    <div
+                      v-for="slot in room.maxPlayers"
+                      :key="slot"
+                      class="lobby-seat-tile"
+                      :class="{ filled: Boolean(sortedMembers[slot - 1]), ai: Boolean(sortedMembers[slot - 1]?.isAi) }"
+                    >
+                      <template v-if="sortedMembers[slot - 1]">
+                        <span class="seat-tile-idx">席位 {{ slot }}</span>
+                        <strong>{{ sortedMembers[slot - 1].nickname }}</strong>
+                        <small>
+                          {{ sortedMembers[slot - 1].isAi ? 'AI 托管' : sortedMembers[slot - 1].role === 'host' ? '房主' : '玩家' }}
+                          · {{ sortedMembers[slot - 1].connected ? '在线' : '重连中' }}
+                        </small>
+                      </template>
+                      <template v-else>
+                        <span class="seat-tile-idx">席位 {{ slot }}</span>
+                        <span class="seat-tile-empty">{{ room.fillWithAi ? '开局自动补 AI' : '等待邀请加入' }}</span>
+                      </template>
+                    </div>
+                  </div>
+
+                  <div class="lobby-stage-footer">
+                    <template v-if="isHost">
+                      <button
+                        v-if="room.maxPlayers >= 3 || room.members.length < room.maxPlayers"
+                        type="button"
+                        class="ide-btn"
+                        @click="handleToggleFillAi"
+                      >
+                        {{ room.fillWithAi ? '✓ AI 补齐空位' : '+ AI 补齐空位' }}
+                      </button>
+                      <button
+                        type="button"
+                        class="ide-btn ide-btn-primary"
+                        :disabled="!canStartGame || roomBusy"
+                        :title="startDisabledHint"
+                        @click="handleStartGame"
+                      >
+                        {{ roomBusy ? '启动中…' : '开始对局' }}
+                      </button>
+                    </template>
+                    <span v-else class="lobby-waiting-tip">已就绪，等待房主开始对局…</span>
+                    <button
+                      type="button"
+                      class="ide-btn"
+                      :class="{ 'btn-danger-confirm': confirmLeaveRoom }"
+                      @click="requestLeaveRoom"
+                    >
+                      {{ confirmLeaveRoom ? '确认离开' : (isHost ? '解散房间' : '离开房间') }}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div v-show="!isRoomLobbyView" ref="stageRef" class="stage-container" id="stage-container"></div>
             </main>
 
             <!-- Esc 伪装工作视图 -->
@@ -766,7 +2312,9 @@ onBeforeUnmount(() => {
                 <span class="term-tab active">{{ brand.term1 }}</span>
                 <span class="term-tab">{{ brand.term2 }}</span>
                 <span class="term-tab only-idea">SERVICES</span>
-                <span class="term-right" id="term-conn-info">local · 19 games ready</span>
+                <span class="term-right" id="term-conn-info">
+                  {{ lanSupported ? (lanWsConnected ? `lan · ${onlinePeerCount} peers online` : 'lan · connecting…') : 'local · 19 games ready' }}
+                </span>
               </div>
               <div ref="terminalLogRef" class="terminal-body" id="terminal-log">
                 <div v-for="entry in logs" :key="entry.id" :class="`log-${entry.level}`">
@@ -813,10 +2361,22 @@ onBeforeUnmount(() => {
           <div class="status-left">
             <span>⎇ main*</span>
             <span>{{ stealthMode ? brand.stealthTab : (brand.files[currentGameKey] || currentMeta.themeFiles.vscode) }}</span>
-            <span id="status-room-badge">{{ currentMeta.standaloneWindow ? 'Local 3D Window' : currentMode === 'local' ? 'Local 2P' : currentMode === 'solo' ? 'Solo' : 'Local AI' }}</span>
+            <span id="status-room-badge">
+              {{
+                currentMeta.standaloneWindow
+                  ? 'Local 3D Window'
+                  : currentMode === 'online'
+                    ? (room ? `LAN #${room.roomCode} (${room.members.length}/${room.maxPlayers})` : 'LAN Lobby')
+                    : currentMode === 'local'
+                      ? 'Local 2P'
+                      : currentMode === 'solo'
+                        ? 'Solo'
+                        : 'Local AI'
+              }}
+            </span>
           </div>
           <div class="status-right">
-            <span>Local v2</span>
+            <span>v1.1.0</span>
             <span>UTF-8</span>
             <span>{{ brand.lang }}</span>
             <span class="only-idea">512 / 2048M</span>

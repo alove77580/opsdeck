@@ -26,7 +26,8 @@ const permissionMeta: Record<string, { label: string; icon: string }> = {
   confirm: { label: '操作确认', icon: 'check' },
   localSystem: { label: '本机文件/进程', icon: 'terminal' },
   background: { label: '后台常驻', icon: 'zap' },
-  session: { label: '只读会话', icon: 'shield' }
+  session: { label: '只读会话', icon: 'shield' },
+  lan: { label: '局域网联机', icon: 'topology' }
 }
 
 interface PluginItem {
@@ -745,7 +746,7 @@ onUnmounted(() => {
         <div v-if="tab === 'installed' && item.installedVersion" class="pm-bg-bar">
           <div class="pm-bg-copy">
             <strong>后台常驻</strong>
-            <small>{{ item.backgroundRecommended ? '推荐开启以保持提醒与刷新' : '关闭后按需启动更省内存' }}</small>
+            <small>{{ (item.installedManifest || item.manifest)?.lanNativeBackground ? '零 WebView 原生后台监听，关闭窗口仍可收到局域网邀请' : item.backgroundRecommended ? '推荐开启以保持提醒与刷新' : '关闭后按需启动更省内存' }}</small>
           </div>
           <SettingsToggle
             :model-value="item.background"

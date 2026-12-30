@@ -186,12 +186,22 @@ window.Games.createDrawGuess = function (ctx) {
   let drawing = false;
   let lastPt = null;
   let aiTimers = [];
+  let nextRoundTimer = null;
+  let roundAdvanced = false;
 
-  const mySeat = ctx.mode === "online" ? (ctx.seat ?? (ctx.role === "host" ? 0 : 1)) : 0;
+  const myRole = ctx.myRole || ctx.role || (ctx.seat === 0 ? "host" : "guest");
+  const isHost = myRole === "host";
+  const mySeat = ctx.mode === "online"
+    ? (Number.isInteger(ctx.seat) && ctx.seat >= 0 ? ctx.seat : (isHost ? 0 : 1))
+    : 0;
 
   function clearAiTimers() {
     aiTimers.forEach((id) => clearTimeout(id));
     aiTimers = [];
+    if (nextRoundTimer) {
+      clearTimeout(nextRoundTimer);
+      nextRoundTimer = null;
+    }
   }
 
   function isDrawer() {
@@ -267,7 +277,10 @@ window.Games.createDrawGuess = function (ctx) {
   function addChat(sender, text, cls = "") {
     const div = document.createElement("div");
     div.className = `dg-msg ${cls}`;
-    div.innerHTML = `<strong>${sender}：</strong>${text}`;
+    const strong = document.createElement("strong");
+    strong.textContent = `${String(sender ?? "")}：`;
+    div.appendChild(strong);
+    div.appendChild(document.createTextNode(String(text ?? "")));
     msgBox.appendChild(div);
     msgBox.scrollTop = msgBox.scrollHeight;
     while (msgBox.children.length > 40) msgBox.firstElementChild.remove();
@@ -357,8 +370,20 @@ window.Games.createDrawGuess = function (ctx) {
 
   function startNextOnlineRound() {
     const item = DG_WORDS[Math.floor(Math.random() * DG_WORDS.length)];
-    const playerCount = Math.max(2, (ctx.players && ctx.players.length) || 2);
-    const nextDrawer = (drawerSeat + 1) % playerCount;
+    const humans = Array.isArray(ctx.players)
+      ? ctx.players.filter((p) => p && !p.isAi && p.connected !== false)
+      : [];
+    const seatPool = humans
+      .map((p) => p.seat)
+      .filter((s) => Number.isInteger(s) && s >= 0);
+    let nextDrawer;
+    if (seatPool.length > 0) {
+      const curIdx = seatPool.indexOf(drawerSeat);
+      nextDrawer = seatPool[(curIdx + 1) % seatPool.length];
+    } else {
+      const playerCount = Math.max(2, (Array.isArray(ctx.players) && ctx.players.length) || 2);
+      nextDrawer = (drawerSeat + 1) % playerCount;
+    }
     const nextPayload = {
       type: "new_round",
       drawerSeat: nextDrawer,
@@ -371,10 +396,15 @@ window.Games.createDrawGuess = function (ctx) {
   }
 
   function applyRemoteRound(p) {
-    round = p.round;
-    drawerSeat = p.drawerSeat;
+    if (nextRoundTimer) {
+      clearTimeout(nextRoundTimer);
+      nextRoundTimer = null;
+    }
+    roundAdvanced = false;
+    round = Number.isInteger(p.round) ? p.round : round + 1;
+    drawerSeat = Number.isInteger(p.drawerSeat) ? p.drawerSeat : 0;
     currentWord = p.word;
-    currentCat = p.cat;
+    currentCat = typeof p.cat === "string" ? p.cat : "";
     clearCanvas();
     updatePromptUi();
     addChat("系统", `进入第 ${round} 轮！提示：${currentWord.length}个字【${currentCat}】`, "sys");
@@ -399,11 +429,15 @@ window.Games.createDrawGuess = function (ctx) {
   canvas.addEventListener("pointermove", (e) => {
     if (!drawing || !lastPt || !isDrawer()) return;
     const pt = canvasPos(e);
+    if (Math.hypot(pt.x - lastPt.x, pt.y - lastPt.y) < 1.5) return;
     const color = isEraser ? "#ffffff" : brushColor;
     const size = isEraser ? brushSize * 3 : brushSize;
     drawStrokeSegment(lastPt.x, lastPt.y, pt.x, pt.y, color, size);
     if (ctx.mode === "online") {
-      ctx.sendAction({ x0: lastPt.x, y0: lastPt.y, x1: pt.x, y1: pt.y, color, size }, "draw_stroke");
+      ctx.sendAction(
+        { x0: +lastPt.x.toFixed(1), y0: +lastPt.y.toFixed(1), x1: +pt.x.toFixed(1), y1: +pt.y.toFixed(1), color, size },
+        "draw_stroke"
+      );
     }
     lastPt = pt;
   });
@@ -456,7 +490,7 @@ window.Games.createDrawGuess = function (ctx) {
       round += 1;
       clearCanvas();
       updatePromptUi();
-    } else if (isDrawer() || ctx.role === "host") {
+    } else if (isDrawer() || isHost) {
       startNextOnlineRound();
     }
   });
@@ -486,7 +520,7 @@ window.Games.createDrawGuess = function (ctx) {
     if (!val) return;
     guessInput.value = "";
 
-    const myName = localStorage.getItem("ide_arcade_nickname_v1") || "我";
+    const myName = ctx.myName || localStorage.getItem("ide_arcade_nickname_v1") || "我";
 
     if (ctx.mode === "ai") {
       if (soloFreeDraw) {
@@ -560,22 +594,37 @@ window.Games.createDrawGuess = function (ctx) {
     onRemoteAction(payload, actionType) {
       if (!payload) return;
       if (actionType === "draw_stroke") {
-        drawStrokeSegment(payload.x0, payload.y0, payload.x1, payload.y1, payload.color, payload.size);
+        if (
+          Number.isFinite(payload.x0) && Number.isFinite(payload.y0) &&
+          Number.isFinite(payload.x1) && Number.isFinite(payload.y1) &&
+          Number.isFinite(payload.size) && typeof payload.color === "string"
+        ) {
+          drawStrokeSegment(
+            payload.x0,
+            payload.y0,
+            payload.x1,
+            payload.y1,
+            payload.color,
+            Math.max(1, Math.min(40, payload.size))
+          );
+        }
         return;
       }
+      if (actionType && actionType !== "move") return;
       if (payload.type === "clear") {
         clearCanvas();
-      } else if (payload.type === "chat") {
+      } else if (payload.type === "chat" && typeof payload.text === "string") {
         addChat(payload.name || "同事", payload.text);
-      } else if (payload.type === "correct") {
+      } else if (payload.type === "correct" && typeof payload.name === "string") {
         scoreBoard[payload.name] = (scoreBoard[payload.name] || 0) + 10;
         if (isDrawer()) myScore += 5;
-        addChat("🎉 猜对了", `${payload.name} 猜中了【${payload.word}】！`, "ok");
+        addChat("🎉 猜对了", `${payload.name} 猜中了【${payload.word || currentWord}】！`, "ok");
         updatePromptUi();
-        if (ctx.role === "host") {
-          setTimeout(() => startNextOnlineRound(), 1400);
+        if (isHost && !roundAdvanced) {
+          roundAdvanced = true;
+          nextRoundTimer = setTimeout(() => startNextOnlineRound(), 1400);
         }
-      } else if (payload.type === "new_round") {
+      } else if (payload.type === "new_round" && typeof payload.word === "string" && payload.word.length > 0) {
         applyRemoteRound(payload);
       }
     },

@@ -93,8 +93,10 @@ window.Games.createMinesweeper = function (ctx) {
     );
 
     if (Array.isArray(presetMines) && presetMines.length > 0) {
-      for (const [r, c] of presetMines) {
-        if (grid[r] && grid[r][c]) grid[r][c].mine = true;
+      for (const entry of presetMines) {
+        if (Array.isArray(entry) && grid[entry[0]] && grid[entry[0]][entry[1]]) {
+          grid[entry[0]][entry[1]].mine = true;
+        }
       }
       computeAdj();
       started = true;
@@ -299,6 +301,7 @@ window.Games.createMinesweeper = function (ctx) {
         localStorage.setItem(MS_DIFF_KEY, nextDiff);
         if (ctx.mode === "online") {
           const nextBoard = window.Games.generateMinesweeperBoard(nextDiff);
+          initGame(nextBoard.diffKey, nextBoard.mines);
           ctx.sendAction({ initData: nextBoard }, "reset");
         } else {
           initGame(nextDiff);
@@ -348,15 +351,29 @@ window.Games.createMinesweeper = function (ctx) {
     undo() {
       ctx.log("扫雷不支持悔棋，点「重开本局」可随时重来。", "warn");
     },
-    onRemoteAction(payload) {
+    onRemoteAction(payload, actionType) {
       if (!payload) return;
-      oppProgress = payload;
-      if (!finished && payload.state === "won") {
+      if (actionType === "reset") {
+        const nextInit = payload.initData || payload;
+        if (nextInit && Array.isArray(nextInit.mines)) {
+          initGame(MS_DIFFS[nextInit.diffKey] ? nextInit.diffKey : diffKey, nextInit.mines);
+        }
+        return;
+      }
+      if (actionType && actionType !== "score_sync") return;
+      const totalSafeFallback = cfg.rows * cfg.cols - cfg.mines;
+      oppProgress = {
+        opened: Number.isFinite(payload.opened) ? payload.opened : oppProgress.opened,
+        totalSafe: Number.isFinite(payload.totalSafe) ? payload.totalSafe : totalSafeFallback,
+        state: typeof payload.state === "string" ? payload.state : oppProgress.state,
+        time: Number.isFinite(payload.time) ? payload.time : oppProgress.time,
+      };
+      if (!finished && oppProgress.state === "won") {
         finished = true;
         won = false;
         stopTimer();
-        ctx.log(`minesweeper.online -> 对手率先清雷通关 (${payload.time}s)！`, "warn");
-      } else if (!finished && payload.state === "boom") {
+        ctx.log(`minesweeper.online -> 对手率先清雷通关 (${oppProgress.time}s)！`, "warn");
+      } else if (!finished && oppProgress.state === "boom") {
         finished = true;
         won = true;
         stopTimer();

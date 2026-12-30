@@ -4,8 +4,20 @@ window.Games = window.Games || {};
 window.Games.createSlither = function (ctx) {
   const W = 860, H = 510, WORLD = 2000;
   const isOnline = ctx.mode === "online";
-  const myId = `${ctx.myRole || ctx.role || "p"}_${ctx.myName || "dev"}_${Math.random().toString(36).slice(2, 5)}`;
+  const myRole = ctx.myRole || ctx.role || (ctx.seat === 0 ? "host" : "guest");
+  const isHost = myRole === "host";
+  const hasExplicitSeat = Number.isInteger(ctx.seat) && ctx.seat >= 0;
+  const mySeat = isOnline ? (hasExplicitSeat ? ctx.seat : (isHost ? 0 : 1)) : 0;
+  const myPeerId =
+    isOnline && Array.isArray(ctx.players)
+      ? ctx.players.find((p) => p && p.seat === mySeat)?.peerId || ""
+      : "";
   const myName = ctx.myName || "你";
+  const myId = myPeerId
+    ? `peer_${myPeerId}`
+    : hasExplicitSeat
+    ? `${myRole}_s${mySeat}_${myName}`
+    : `${myRole}_s${mySeat}_${myName}_${Math.random().toString(36).slice(2, 6)}`;
 
   const SKINS = [
     ["#38bdf8", "#0284c7"], ["#fb923c", "#ea580c"], ["#c084fc", "#7e22ce"],
@@ -138,6 +150,11 @@ window.Games.createSlither = function (ctx) {
       stepSnake(s, dt);
     }
 
+    const now = Date.now();
+    for (const [rid, rs] of remoteSnakes.entries()) {
+      if (now - (rs.updatedAt || 0) > 6000) remoteSnakes.delete(rid);
+    }
+
     const allSnakes = [me, ...aiSnakes, ...Array.from(remoteSnakes.values())].filter((s) => s && s.alive);
     for (const a of allSnakes) {
       if (a.isRemote) continue;
@@ -233,7 +250,8 @@ window.Games.createSlither = function (ctx) {
     mouseY = (e.clientY - rect.top) * (H / rect.height);
   });
   canvas.addEventListener("mousedown", () => { boosting = true; });
-  window.addEventListener("mouseup", () => { boosting = false; });
+  function onMouseUp() { boosting = false; }
+  window.addEventListener("mouseup", onMouseUp);
   function onKeyDown(e) { if (e.code === "Space") { e.preventDefault(); boosting = true; } }
   function onKeyUp(e) { if (e.code === "Space") boosting = false; }
   window.addEventListener("keydown", onKeyDown);
@@ -242,15 +260,25 @@ window.Games.createSlither = function (ctx) {
 
   if (isOnline) {
     let busy = false;
+    let lastSentKey = "";
+    let lastSentAt = 0;
     syncTimer = setInterval(async () => {
-      if (busy || !me) return;
+      if (busy || !me || ctx.isStealth()) return;
+      const head = me.segs[0] || { x: 0, y: 0 };
+      const key = `${me.alive ? 1 : 0}:${Math.round(head.x)}:${Math.round(head.y)}:${+me.ang.toFixed(2)}:${Math.floor(me.score)}`;
+      const now = Date.now();
+      if (!me.alive && lastSentKey.startsWith("0:")) return;
+      if (key === lastSentKey && now - lastSentAt < 1000) return;
       busy = true;
+      lastSentKey = key;
+      lastSentAt = now;
       try {
         const step = Math.max(1, Math.floor(me.segs.length / 22));
         const pts = [];
         for (let i = 0; i < me.segs.length; i += step) pts.push([Math.round(me.segs[i].x), Math.round(me.segs[i].y)]);
         await ctx.sendAction({ id: myId, name: myName, ang: +me.ang.toFixed(2), score: Math.floor(me.score), alive: me.alive, pts }, "pvp_state");
-      } finally { busy = false; }
+      } catch { /* ignore relay errors */ }
+      finally { busy = false; }
     }, 120);
   }
 
@@ -269,17 +297,29 @@ window.Games.createSlither = function (ctx) {
   return {
     undo() {},
     onRemoteAction(payload, type) {
-      if (type === "pvp_state" && payload && payload.id !== myId) {
+      if (type && type !== "pvp_state") return;
+      if (payload && typeof payload.id === "string" && payload.id.length > 0 && payload.id !== myId) {
+        const segs = Array.isArray(payload.pts)
+          ? payload.pts
+              .filter((pt) => Array.isArray(pt) && Number.isFinite(pt[0]) && Number.isFinite(pt[1]))
+              .map(([x, y]) => ({ x: Math.max(0, Math.min(WORLD, x)), y: Math.max(0, Math.min(WORLD, y)) }))
+          : [];
         remoteSnakes.set(payload.id, {
-          name: payload.name || "对手", skin: SKINS[1], ang: payload.ang || 0,
-          score: payload.score || 18, alive: !!payload.alive, isRemote: true,
-          segs: (payload.pts || []).map(([x, y]) => ({ x, y })),
+          name: typeof payload.name === "string" && payload.name ? payload.name : "对手",
+          skin: SKINS[1],
+          ang: Number.isFinite(payload.ang) ? payload.ang : 0,
+          score: Number.isFinite(payload.score) ? Math.max(0, payload.score) : 18,
+          alive: Boolean(payload.alive) && segs.length > 0,
+          isRemote: true,
+          segs,
+          updatedAt: Date.now(),
         });
       }
     },
     destroy() {
       if (rafId) cancelAnimationFrame(rafId);
       if (syncTimer) clearInterval(syncTimer);
+      window.removeEventListener("mouseup", onMouseUp);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     },

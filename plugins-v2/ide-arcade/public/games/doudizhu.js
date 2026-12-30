@@ -31,9 +31,18 @@ window.Games.generateDoudizhuDeal = function () {
 
 window.Games.createDoudizhu = function (ctx) {
   const isAuthoritative = ctx.mode === "online" && Boolean(ctx.initData && ctx.initData.authoritative);
-  const deal = ctx.initData
+  const validDeal =
+    ctx.initData &&
+    Array.isArray(ctx.initData.hands) &&
+    ctx.initData.hands.length === 3 &&
+    ctx.initData.hands.every((h) => Array.isArray(h)) &&
+    Array.isArray(ctx.initData.kitty);
+  const deal = validDeal
     ? JSON.parse(JSON.stringify(ctx.initData))
     : window.Games.generateDoudizhuDeal();
+  if (ctx.mode === "online" && !validDeal && typeof ctx.log === "function") {
+    ctx.log("doudizhu.init -> 未收到有效发牌数据，已使用本地随机发牌。", "warn");
+  }
 
   let hands = deal.hands.map((h) => sortHand(h));
   let kitty = deal.kitty.slice();
@@ -50,14 +59,42 @@ window.Games.createDoudizhu = function (ctx) {
   let aiTimer = null;
   let reported = false;
 
-  const mySeat = ctx.mode === "online" ? (ctx.seat ?? (ctx.role === "host" ? 0 : 1)) : 0;
+  const myRole = ctx.myRole || ctx.role || (ctx.seat === 0 ? "host" : "guest");
+  const isHost = myRole === "host";
+  const mySeat = ctx.mode === "online"
+    ? (Number.isInteger(ctx.seat) && ctx.seat >= 0 && ctx.seat < 3 ? ctx.seat : (isHost ? 0 : 1))
+    : 0;
+
+  function escapeHtml(s) {
+    return String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
 
   function sortHand(cards) {
     return cards.slice().sort((a, b) => b.val - a.val || a.id - b.id);
   }
 
+  function getPlayerBySeat(seat) {
+    if (!Array.isArray(ctx.players) || ctx.players.length === 0) return null;
+    const exact = ctx.players.find((p) => p && p.seat === seat);
+    if (exact) return exact;
+    const byIdx = ctx.players[seat];
+    return byIdx && typeof byIdx.seat !== "number" ? byIdx : null;
+  }
+
   function seatName(seat) {
     if (ctx.mode === "online") {
+      const p = getPlayerBySeat(seat);
+      if (p) {
+        const nm = p.nickname || p.name;
+        if (p.isAi) return nm || `AI-${seat}(托管)`;
+        if (p.connected === false) return `${nm || `${seat}号`}(离线托管)`;
+        if (nm) return nm;
+      }
       if (seat === 0) return ctx.hostName || "房主(0号)";
       if (seat === 1) return ctx.guestName || "AI-1(等待加入)";
       return ctx.guest2Name || "AI-2(托管)";
@@ -69,8 +106,13 @@ window.Games.createDoudizhu = function (ctx) {
   function isAiSeat(seat) {
     if (ctx.mode === "ai") return seat !== 0;
     if (ctx.mode === "local") return false;
-    // 联机模式：由房主代管还没真人加入的空位（2人+1AI 也能直接开局）
+    // 联机模式：由房主代管空位/AI/掉线座位（2人+1AI 也能直接开局）
     if (seat === 0) return false;
+    if (Array.isArray(ctx.players) && ctx.players.length > 0) {
+      const p = getPlayerBySeat(seat);
+      if (!p) return true;
+      return Boolean(p.isAi || p.connected === false);
+    }
     if (seat === 1) return !ctx.guestName;
     if (seat === 2) return !ctx.guest2Name;
     return false;
@@ -307,14 +349,14 @@ window.Games.createDoudizhu = function (ctx) {
         ? `<button type="button" class="ide-btn ide-btn-primary" id="ddz-play">▶ 出牌</button>
            <button type="button" class="ide-btn" id="ddz-hint">💡 提示</button>
            <button type="button" class="ide-btn" id="ddz-pass" ${!lastPlay || lastPlay.seat === turn ? "disabled" : ""}>⏭ 不出</button>`
-        : `<span style="color:var(--text-muted);font-size:12px;">${phase === "gameover" ? "点右上角「重开本局」再来一盘" : `等待 ${seatName(turn)} 思考出牌...`}</span>`;
+        : `<span style="color:var(--text-muted);font-size:12px;">${phase === "gameover" ? "点右上角「重开本局」再来一盘" : `等待 ${escapeHtml(seatName(turn))} 思考出牌...`}</span>`;
 
     tableEl.innerHTML = `
       <div class="ddz-top-row">
         <div class="ddz-seat-col">
           <div class="ddz-seat-card${turn === leftSeat && phase !== "gameover" ? " active-turn" : ""}">
             <div class="ddz-seat-head">
-              <span>上家 · ${seatName(leftSeat)}</span>
+              <span>上家 · ${escapeHtml(seatName(leftSeat))}</span>
               ${landlord === leftSeat ? '<span class="ddz-landlord-tag">地主</span>' : ""}
             </div>
             <div>剩余手牌：<strong>${hands[leftSeat].length}</strong> 张</div>
@@ -325,13 +367,13 @@ window.Games.createDoudizhu = function (ctx) {
         <div class="ddz-kitty-box">
           <span>底牌 (3张)</span>
           <div class="ddz-kitty-cards">${kittyHtml}</div>
-          <span style="margin-top:4px;font-size:11px;color:var(--tok-fn);">${lastPlay ? `当前最大：${seatName(lastPlay.seat)}` : phase === "bidding" ? "叫地主中" : "自由出牌"}</span>
+          <span style="margin-top:4px;font-size:11px;color:var(--tok-fn);">${lastPlay ? `当前最大：${escapeHtml(seatName(lastPlay.seat))}` : phase === "bidding" ? "叫地主中" : "自由出牌"}</span>
         </div>
 
         <div class="ddz-seat-col">
           <div class="ddz-seat-card${turn === rightSeat && phase !== "gameover" ? " active-turn" : ""}">
             <div class="ddz-seat-head">
-              <span>下家 · ${seatName(rightSeat)}</span>
+              <span>下家 · ${escapeHtml(seatName(rightSeat))}</span>
               ${landlord === rightSeat ? '<span class="ddz-landlord-tag">地主</span>' : ""}
             </div>
             <div>剩余手牌：<strong>${hands[rightSeat].length}</strong> 张</div>
@@ -344,7 +386,7 @@ window.Games.createDoudizhu = function (ctx) {
 
       <div class="ddz-seat-card${turn === viewSeat && phase !== "gameover" ? " active-turn" : ""}">
         <div class="ddz-seat-head">
-          <span>当前视角 · ${seatName(viewSeat)} (${hands[viewSeat].length}张)</span>
+          <span>当前视角 · ${escapeHtml(seatName(viewSeat))} (${hands[viewSeat].length}张)</span>
           ${landlord === viewSeat ? '<span class="ddz-landlord-tag">地主</span>' : ""}
         </div>
         <div class="ddz-hand-area" id="ddz-hand-area">
@@ -428,13 +470,15 @@ window.Games.createDoudizhu = function (ctx) {
   }
 
   function applyAction(act, fromRemote = false) {
-    if (phase === "gameover") return;
+    if (phase === "gameover" || !act) return;
 
     // 服务端权威模式下，本地出牌/叫地主直接发送指令给服务端校验，等待按座位裁剪的 auth_state 推送
     if (isAuthoritative && !fromRemote) {
       ctx.sendAction(act, "move");
       return;
     }
+
+    if (!Number.isInteger(act.seat) || act.seat < 0 || act.seat > 2 || act.seat !== turn) return;
 
     if (act.type === "bid" && phase === "bidding") {
       seatLastAction[act.seat] = { type: "bid", want: act.want };
@@ -460,6 +504,7 @@ window.Games.createDoudizhu = function (ctx) {
         }
       }
     } else if (act.type === "play" && phase === "playing") {
+      if (!Array.isArray(act.cardIds) || act.cardIds.length === 0) return;
       const idSet = new Set(act.cardIds);
       const playedCards = hands[act.seat].filter((c) => idSet.has(c.id));
       const pat = analyzePattern(playedCards);
@@ -499,6 +544,8 @@ window.Games.createDoudizhu = function (ctx) {
         passStreak = 0;
       }
       turn = (turn + 1) % 3;
+    } else {
+      return;
     }
 
     render();
@@ -515,7 +562,7 @@ window.Games.createDoudizhu = function (ctx) {
     if (phase === "gameover") return;
     if (!isAiSeat(turn)) return;
     // 联机模式仅由房主端触发托管 AI 并广播，避免重复出牌
-    if (ctx.mode === "online" && ctx.role !== "host") return;
+    if (ctx.mode === "online" && !isHost) return;
 
     aiTimer = setTimeout(() => {
       if (isAuthoritative) {
@@ -552,7 +599,8 @@ window.Games.createDoudizhu = function (ctx) {
     undo() {
       ctx.log("斗地主暂不支持悔棋。", "warn");
     },
-    onRemoteAction(payload) {
+    onRemoteAction(payload, actionType) {
+      if (actionType && actionType !== "move") return;
       if (payload) applyAction(payload, true);
     },
     onAuthState(state) {
@@ -563,7 +611,10 @@ window.Games.createDoudizhu = function (ctx) {
       scheduleAiIfNeeded();
     },
     destroy() {
-      if (aiTimer) clearTimeout(aiTimer);
+      if (aiTimer) {
+        clearTimeout(aiTimer);
+        aiTimer = null;
+      }
     },
   };
 };

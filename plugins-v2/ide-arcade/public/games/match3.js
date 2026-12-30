@@ -163,7 +163,7 @@ window.Games.createMatch3 = function (ctx) {
     el.style.left = `${x}px`;
     el.style.top = `${y}px`;
     floatLayer.appendChild(el);
-    setTimeout(() => el.remove(), 1200);
+    schedule(() => el.remove(), 1200);
   }
 
   function spawnBurstParticles(r, c, color, count = 10, isIce = false) {

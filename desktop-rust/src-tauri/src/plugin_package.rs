@@ -35,6 +35,8 @@ pub struct Manifest {
     pub session_paths: Vec<String>,
     #[serde(default)]
     pub configurable_http: bool,
+    #[serde(default)]
+    pub lan_native_background: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,6 +59,8 @@ pub struct Window {
     pub height: f64,
     #[serde(default)]
     pub floating: bool,
+    #[serde(default)]
+    pub popup: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Release {
@@ -146,6 +150,7 @@ impl Manifest {
                     "notifications",
                     "background",
                     "localSystem",
+                    "lan",
                 ]
                 .contains(&p.as_str())
             })
@@ -184,6 +189,9 @@ impl Manifest {
             if !page.ends_with(".html") || !self.permissions.iter().any(|p| p == "background") {
                 return Err("插件后台入口无效".into());
             }
+        }
+        if self.lan_native_background && !self.permissions.iter().any(|p| p == "lan") {
+            return Err("原生局域网后台必须声明 lan 权限".into());
         }
         if self
             .contributes
@@ -335,6 +343,7 @@ pub fn inspect_manifest(raw: &[u8]) -> Result<Manifest, String> {
             background: None,
             session_paths: Vec::new(),
             configurable_http: false,
+            lan_native_background: false,
         },
         url: String::new(),
         sha256: hash(raw),
@@ -638,5 +647,68 @@ mod tests {
         let wildcard_bytes = sample_manifest_json(r#","sessionPaths":["/api/a*b"]"#);
         let wildcard_manifest: Manifest = serde_json::from_slice(&wildcard_bytes).unwrap();
         assert!(wildcard_manifest.validate().is_err());
+    }
+
+    #[test]
+    fn lan_permission_and_native_background_validation() {
+        let legacy: Manifest = serde_json::from_slice(&sample_manifest_json("")).unwrap();
+        assert!(!legacy.lan_native_background);
+        assert!(legacy.validate().is_ok());
+
+        let missing_lan = sample_manifest_json(r#","lanNativeBackground":true"#);
+        let missing_manifest: Manifest = serde_json::from_slice(&missing_lan).unwrap();
+        assert!(missing_manifest.lan_native_background);
+        assert!(missing_manifest.validate().is_err());
+
+        let with_lan = r#"{
+            "id": "cn.opsdeck.lan-test",
+            "name": "局域网测试插件",
+            "author": "Lethe",
+            "version": "1.0.0",
+            "description": "测试 lan 权限与原生后台",
+            "apiVersion": 2,
+            "dataVersion": 1,
+            "engines": {"min": "0.1.0", "maxExclusive": "9.0.0"},
+            "platforms": ["windows"],
+            "architectures": ["x64"],
+            "permissions": ["windows", "lan"],
+            "lanNativeBackground": true,
+            "contributes": {
+                "windows": [{"id": "main", "title": "主窗口", "page": "index.html", "width": 640, "height": 480}]
+            }
+        }"#;
+        let ok_manifest: Manifest = serde_json::from_str(with_lan).unwrap();
+        assert!(ok_manifest.lan_native_background);
+        assert!(ok_manifest.validate().is_ok());
+    }
+
+    #[test]
+    fn window_popup_defaults_false_and_deserializes_true() {
+        let legacy: Manifest = serde_json::from_slice(&sample_manifest_json("")).unwrap();
+        assert!(!legacy.contributes.windows[0].popup);
+
+        let popup_json = r#"{
+            "id": "cn.opsdeck.popup-test",
+            "name": "弹窗测试",
+            "author": "Lethe",
+            "version": "1.0.0",
+            "description": "测试 popup 窗口",
+            "apiVersion": 2,
+            "dataVersion": 1,
+            "engines": {"min": "0.1.0", "maxExclusive": "9.0.0"},
+            "platforms": ["windows"],
+            "architectures": ["x64"],
+            "permissions": ["windows", "lan"],
+            "contributes": {
+                "windows": [
+                    {"id": "main", "title": "主窗口", "page": "index.html", "width": 640, "height": 480},
+                    {"id": "invite", "title": "联机邀请", "page": "invite.html", "width": 320, "height": 140, "popup": true}
+                ]
+            }
+        }"#;
+        let popup_manifest: Manifest = serde_json::from_str(popup_json).unwrap();
+        assert!(popup_manifest.validate().is_ok());
+        assert!(!popup_manifest.contributes.windows[0].popup);
+        assert!(popup_manifest.contributes.windows[1].popup);
     }
 }

@@ -1,13 +1,13 @@
 {
   "id": "cn.opsdeck.ide-arcade",
   "name": "摸鱼游戏中心",
-  "description": "IDE 与设计稿伪装风本地游戏工作台，内置 19 款经典游戏（含 3A WebGL 战术射击独立窗口）、4 套工作台皮肤、Esc 一键伪装与本地战绩记录。",
+  "description": "IDE 与设计稿伪装风本地及局域网联机游戏工作台，内置 19 款经典游戏、零 WebView 原生后台局域网侦测、右下角液态玻璃邀请弹窗、4 套工作台皮肤与 Esc 一键伪装。",
   "author": "云舵官方",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "apiVersion": 2,
   "dataVersion": 1,
   "engines": {
-    "min": "0.2.5",
+    "min": "0.2.45",
     "maxExclusive": "1.0.0"
   },
   "platforms": [
@@ -21,12 +21,14 @@
   ],
   "permissions": [
     "windows",
-    "storage"
+    "storage",
+    "lan"
   ],
+  "lanNativeBackground": true,
   "files": [
     "dist"
   ],
-  "releaseNotes": "首次发布：整合 19 款经典游戏（五子棋、中国象棋、军棋翻棋、围棋、2048、斗地主、麻将、消消乐、你画我猜、扫雷、蜘蛛纸牌、天天酷跑、CS 枪击 3A 独立窗口、Q版泡泡堂、黄金矿工、森林冰火人、坦克大战、植物大战僵尸、贪吃蛇大作战），支持 VS Code / IDEA / Figma / 即时设计 4 套伪装皮肤、Esc 一键工作伪装与宿主存储持久化。",
+  "releaseNotes": "1.1.0：新增局域网联机（同网段自动发现、手动 IP 探测、房间码与席位管理、实时邀请回执、AI 补位与多人动作同步）；支持零 WebView/零 GPU 原生后台常驻侦测，关闭主窗彻底释放内存；新增右下角 360×184 无边框液态玻璃邀请卡片，支持 30 秒倒计时、接受/拒绝/勿扰、收到与接受双端合成提示音及办公静音开关；Esc 伪装模式自动切换勿扰状态防社死；同步更新插件说明与纯单机提示。",
   "contributes": {
     "windows": [
       {
@@ -43,6 +45,15 @@
         "page": "dist/cs3d.html",
         "width": 1280,
         "height": 760,
+        "commands": []
+      },
+      {
+        "id": "invite",
+        "title": "局域网邀请",
+        "page": "dist/invite.html",
+        "width": 360,
+        "height": 184,
+        "popup": true,
         "commands": []
       }
     ],

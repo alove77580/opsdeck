@@ -185,45 +185,101 @@ window.Games.generateMahjongDeal = function (explicitRule = null) {
 };
 
 window.Games.createMahjong = function (ctx) {
-  const deal = ctx.initData
-    ? JSON.parse(JSON.stringify(ctx.initData))
-    : window.Games.generateMahjongDeal();
+  const myRole = ctx.myRole || ctx.role || (ctx.seat === 0 ? "host" : "guest");
+  const isHost = myRole === "host";
+  const mySeat = ctx.mode === "online"
+    ? (Number.isInteger(ctx.seat) && ctx.seat >= 0 && ctx.seat < 4 ? ctx.seat : (isHost ? 0 : 1))
+    : 0;
 
-  const ruleKey = MJ_RULES[deal.ruleKey] ? deal.ruleKey : getSavedMjRule();
-  const rule = MJ_RULES[ruleKey];
-  localStorage.setItem(MJ_RULE_STORAGE_KEY, ruleKey);
-
-  const wall = deal.wall.slice();
-  const hands = [[], [], [], []];
-  const melds = [[], [], [], []]; // { type: 'chi'|'peng'|'gang', tiles: number[] }
-  const discards = [[], [], [], []];
-  const voidSuits = [null, null, null, null]; // 0万 1筒 2条 (四川血战)
-  const scores = [100, 100, 100, 100];
-  const wonSeats = [null, null, null, null]; // 血战模式已胡记录 { huName, fan, points, tile }
-
-  for (let s = 0; s < 4; s++) {
-    for (let i = 0; i < 13; i++) hands[s].push(wall.pop());
-    hands[s].sort((a, b) => a - b);
-  }
-
+  let ruleKey = "sichuan";
+  let rule = MJ_RULES[ruleKey];
+  let wall = [];
+  let hands = [[], [], [], []];
+  let melds = [[], [], [], []]; // { type: 'chi'|'peng'|'gang', tiles: number[] }
+  let discards = [[], [], [], []];
+  let voidSuits = [null, null, null, null]; // 0万 1筒 2条 (四川血战)
+  let scores = [100, 100, 100, 100];
+  let wonSeats = [null, null, null, null]; // 血战模式已胡记录 { huName, fan, points, tile }
   let turn = 0;
   let lastDrawnTile = null;
   let justGanged = false;
-  let phase = rule.dingque ? "dingque" : "discard"; // dingque | discard | claim | gameover
+  let phase = "dingque"; // dingque | discard | claim | gameover
   let pendingClaim = null; // { fromSeat, tile, waitingSeat, opts, chiCombos }
   let gameSummary = "";
   let aiTimer = null;
 
-  const mySeat = ctx.mode === "online" ? (ctx.seat ?? (ctx.role === "host" ? 0 : 1)) : 0;
+  function initFromDeal(rawDeal, warnIfInvalid = false) {
+    if (aiTimer) {
+      clearTimeout(aiTimer);
+      aiTimer = null;
+    }
+    const validDeal = rawDeal && Array.isArray(rawDeal.wall) && rawDeal.wall.length >= 53;
+    const deal = validDeal
+      ? JSON.parse(JSON.stringify(rawDeal))
+      : window.Games.generateMahjongDeal();
+    if (warnIfInvalid && ctx.mode === "online" && !validDeal && typeof ctx.log === "function") {
+      ctx.log("mahjong.init -> 未收到有效牌墙数据，已使用本地随机洗牌。", "warn");
+    }
 
-  if (!rule.dingque) {
-    lastDrawnTile = wall.pop();
-    hands[0].push(lastDrawnTile);
+    ruleKey = MJ_RULES[deal.ruleKey] ? deal.ruleKey : getSavedMjRule();
+    rule = MJ_RULES[ruleKey];
+    localStorage.setItem(MJ_RULE_STORAGE_KEY, ruleKey);
+
+    wall = deal.wall.slice();
+    hands = [[], [], [], []];
+    melds = [[], [], [], []];
+    discards = [[], [], [], []];
+    voidSuits = [null, null, null, null];
+    scores = [100, 100, 100, 100];
+    wonSeats = [null, null, null, null];
+
+    for (let s = 0; s < 4; s++) {
+      for (let i = 0; i < 13; i++) hands[s].push(wall.pop());
+      hands[s].sort((a, b) => a - b);
+    }
+
+    turn = 0;
+    lastDrawnTile = null;
+    justGanged = false;
+    phase = rule.dingque ? "dingque" : "discard";
+    pendingClaim = null;
+    gameSummary = "";
+
+    if (!rule.dingque) {
+      lastDrawnTile = wall.pop();
+      hands[0].push(lastDrawnTile);
+    }
+  }
+
+  initFromDeal(ctx.initData, true);
+
+  function escapeHtml(s) {
+    return String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function getPlayerBySeat(seat) {
+    if (!Array.isArray(ctx.players) || ctx.players.length === 0) return null;
+    const exact = ctx.players.find((p) => p && p.seat === seat);
+    if (exact) return exact;
+    const byIdx = ctx.players[seat];
+    return byIdx && typeof byIdx.seat !== "number" ? byIdx : null;
   }
 
   function seatName(seat) {
     const wind = ["东", "南", "西", "北"][seat];
     if (ctx.mode === "online") {
+      const p = getPlayerBySeat(seat);
+      if (p) {
+        const nm = p.nickname || p.name;
+        if (p.isAi) return `${wind}·${nm || `AI-${seat}`}`;
+        if (p.connected === false) return `${wind}·${nm || `${seat}号`}(托管)`;
+        if (nm) return `${wind}·${nm}`;
+      }
       if (seat === 0) return `${wind}·${ctx.hostName || "房主"}`;
       if (seat === 1) return `${wind}·${ctx.guestName || "AI-南"}`;
       if (seat === 2) return `${wind}·${ctx.guest2Name || "AI-西"}`;
@@ -237,6 +293,11 @@ window.Games.createMahjong = function (ctx) {
     if (ctx.mode === "ai") return seat !== 0;
     if (ctx.mode === "local") return false;
     if (seat === 0) return false;
+    if (Array.isArray(ctx.players) && ctx.players.length > 0) {
+      const p = getPlayerBySeat(seat);
+      if (!p) return true;
+      return Boolean(p.isAi || p.connected === false);
+    }
     if (seat === 1) return !ctx.guestName;
     if (seat === 2) return !ctx.guest2Name;
     return !ctx.guest3Name;
@@ -484,9 +545,10 @@ window.Games.createMahjong = function (ctx) {
 
   // ================= 统一动作执行 =================
   function applyAction(act, fromRemote = false) {
-    if (phase === "gameover") return;
+    if (phase === "gameover" || !act || !Number.isInteger(act.seat) || act.seat < 0 || act.seat > 3) return;
 
     if (act.type === "dingque" && phase === "dingque") {
+      if (!Number.isInteger(act.suit) || act.suit < 0 || act.suit > 2) return;
       if (voidSuits[act.seat] !== null) return;
       voidSuits[act.seat] = act.suit;
       ctx.log(`mahjong.dingque(${seatName(act.seat)}) -> 定缺【${MJ_SUIT_CN[act.suit]}】`, "info");
@@ -627,7 +689,7 @@ window.Games.createMahjong = function (ctx) {
   function scheduleAiIfNeeded() {
     if (aiTimer) clearTimeout(aiTimer);
     if (phase === "gameover") return;
-    if (ctx.mode === "online" && ctx.role !== "host") return;
+    if (ctx.mode === "online" && !isHost) return;
 
     // 定缺阶段自动让所有 AI 座位依次定缺
     if (phase === "dingque") {
@@ -708,13 +770,14 @@ window.Games.createMahjong = function (ctx) {
   }
 
   function switchRuleMode(newRuleKey) {
-    if (newRuleKey === ruleKey) return;
+    if (newRuleKey === ruleKey || !MJ_RULES[newRuleKey]) return;
     localStorage.setItem(MJ_RULE_STORAGE_KEY, newRuleKey);
+    const nextDeal = window.Games.generateMahjongDeal(newRuleKey);
+    initFromDeal(nextDeal, false);
+    render();
+    scheduleAiIfNeeded();
     if (ctx.mode === "online") {
-      const nextDeal = window.Games.generateMahjongDeal(newRuleKey);
       ctx.sendAction({ initData: nextDeal }, "reset");
-    } else {
-      document.getElementById("btn-restart")?.click();
     }
   }
 
@@ -791,7 +854,7 @@ window.Games.createMahjong = function (ctx) {
         ? "你已胡牌！观战其余玩家血战到底..."
         : canDiscardNow
         ? "点击下方任意一张手牌打出"
-        : `等待 ${seatName(phase === "claim" ? pendingClaim.waitingSeat : turn)} 操作...`
+        : `等待 ${escapeHtml(seatName(phase === "claim" ? pendingClaim.waitingSeat : turn))} 操作...`
     }</span>`;
 
     if (canDingqueNow) {
@@ -843,7 +906,7 @@ window.Games.createMahjong = function (ctx) {
 
       <div class="mj-top-seat">
         <div class="mj-seat-box${turn === topSeat && phase === "discard" ? " active-turn" : ""}">
-          <div class="mj-seat-head"><span>对家 · ${seatName(topSeat)} (${hands[topSeat].length}张)</span><span>${seatBadgeHtml(topSeat)}</span></div>
+          <div class="mj-seat-head"><span>对家 · ${escapeHtml(seatName(topSeat))} (${hands[topSeat].length}张)</span><span>${seatBadgeHtml(topSeat)}</span></div>
           <div class="mj-melds-row">${renderMeldsHtml(topSeat)}</div>
           <div class="mj-river">${renderDiscardsHtml(topSeat)}</div>
         </div>
@@ -851,7 +914,7 @@ window.Games.createMahjong = function (ctx) {
 
       <div class="mj-mid-row">
         <div class="mj-seat-box${turn === leftSeat && phase === "discard" ? " active-turn" : ""}">
-          <div class="mj-seat-head"><span>上家 · ${seatName(leftSeat)} (${hands[leftSeat].length}张)</span><span>${seatBadgeHtml(leftSeat)}</span></div>
+          <div class="mj-seat-head"><span>上家 · ${escapeHtml(seatName(leftSeat))} (${hands[leftSeat].length}张)</span><span>${seatBadgeHtml(leftSeat)}</span></div>
           <div class="mj-melds-row">${renderMeldsHtml(leftSeat)}</div>
           <div class="mj-river">${renderDiscardsHtml(leftSeat)}</div>
         </div>
@@ -862,7 +925,7 @@ window.Games.createMahjong = function (ctx) {
         </div>
 
         <div class="mj-seat-box${turn === rightSeat && phase === "discard" ? " active-turn" : ""}">
-          <div class="mj-seat-head"><span>下家 · ${seatName(rightSeat)} (${hands[rightSeat].length}张)</span><span>${seatBadgeHtml(rightSeat)}</span></div>
+          <div class="mj-seat-head"><span>下家 · ${escapeHtml(seatName(rightSeat))} (${hands[rightSeat].length}张)</span><span>${seatBadgeHtml(rightSeat)}</span></div>
           <div class="mj-melds-row">${renderMeldsHtml(rightSeat)}</div>
           <div class="mj-river">${renderDiscardsHtml(rightSeat)}</div>
         </div>
@@ -870,7 +933,7 @@ window.Games.createMahjong = function (ctx) {
 
       <div class="mj-self-zone mj-seat-box${turn === viewSeat && phase === "discard" ? " active-turn" : ""}">
         <div class="mj-seat-head">
-          <span>当前视角 · ${seatName(viewSeat)} (${myHand.length}张)</span>
+          <span>当前视角 · ${escapeHtml(seatName(viewSeat))} (${myHand.length}张)</span>
           <span>${seatBadgeHtml(viewSeat)}</span>
         </div>
         <div class="mj-river self-river">${renderDiscardsHtml(viewSeat)}</div>
@@ -934,15 +997,29 @@ window.Games.createMahjong = function (ctx) {
     undo() {
       ctx.log("麻将含摸牌随机信息，不支持悔棋。", "warn");
     },
-    onRemoteAction(payload) {
-      if (payload) applyAction(payload, true);
+    onRemoteAction(payload, actionType) {
+      if (!payload) return;
+      if (actionType === "reset") {
+        const nextDeal = payload.initData || payload;
+        if (nextDeal && Array.isArray(nextDeal.wall) && nextDeal.wall.length >= 53) {
+          initFromDeal(nextDeal, false);
+          render();
+          scheduleAiIfNeeded();
+        }
+        return;
+      }
+      if (actionType && actionType !== "move") return;
+      applyAction(payload, true);
     },
     onPeerReady() {
       render();
       scheduleAiIfNeeded();
     },
     destroy() {
-      if (aiTimer) clearTimeout(aiTimer);
+      if (aiTimer) {
+        clearTimeout(aiTimer);
+        aiTimer = null;
+      }
     },
   };
 };

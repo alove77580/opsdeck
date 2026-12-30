@@ -68,7 +68,10 @@ body.stealth-mode #btn-stealth-toggle,
 body.stealth-mode #status-room-badge,
 body.stealth-mode #status-stealth-btn,
 body.stealth-mode #terminal-log,
-body.stealth-mode #term-conn-info {
+body.stealth-mode #term-conn-info,
+body.stealth-mode #online-sidebar-box,
+body.stealth-mode .act-badge,
+body.stealth-mode .mode-mini-pill {
   display: none !important;
 }
 
@@ -96,9 +99,8 @@ body[data-theme="jsdesign"] .only-vscode,
 body[data-theme="jsdesign"] .only-idea,
 body[data-theme="jsdesign"] .only-design { display: none !important; }
 
-/* 纯单机游戏（消消乐）自动隐藏对战模式与联机大厅 */
-body.solo-only-game #mode-sidebar-section,
-body.solo-only-game #online-sidebar-box {
+/* 纯单机游戏（消消乐等）自动隐藏对战模式选择与联机按钮 */
+body.solo-only-game #mode-sidebar-section {
   display: none !important;
 }
 
@@ -3070,3 +3072,666 @@ body[data-theme="jsdesign"] .sp-board {
 .stats-draw { background: rgba(148,163,184,0.2); color: #cbd5e1; }
 .arcade-root button, .arcade-root select, .arcade-root input { font-family: inherit; }
 body[data-theme="design"] .stats-row, body[data-theme="jsdesign"] .stats-row { border-bottom-color: rgba(0,0,0,0.08); }
+
+/* ================= v1.1.0 局域网联机 UI（4 套皮肤高对比度适配） ================= */
+.act-lan-btn {
+  position: relative;
+}
+
+.act-badge {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #10b981;
+  color: #ffffff;
+  font-size: 9.5px;
+  font-weight: 800;
+  line-height: 15px;
+  text-align: center;
+  box-shadow: 0 0 0 1.5px var(--bg-activity);
+}
+
+.mode-btn-online {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.mode-mini-pill {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.22);
+  color: #34d399;
+  font-family: "Cascadia Code", Consolas, monospace;
+}
+
+body[data-theme="design"] .mode-mini-pill,
+body[data-theme="jsdesign"] .mode-mini-pill {
+  background: rgba(5, 150, 105, 0.14);
+  color: #047857;
+}
+
+.online-console {
+  padding: 8px 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.online-back-btn {
+  align-self: flex-start;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 3px 8px;
+  color: var(--text-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+.online-back-btn:hover {
+  color: var(--text-main);
+  border-color: var(--tok-blue);
+}
+
+.online-card {
+  background: rgba(128, 128, 128, 0.08);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.lan-upgrade-card {
+  padding: 12px;
+  border-radius: 6px;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.lan-upgrade-card p { opacity: 0.85; }
+
+.online-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.status-seg {
+  display: inline-flex;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  overflow: hidden;
+  background: rgba(0, 0, 0, 0.14);
+}
+
+.seg-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.seg-btn:hover { color: var(--text-main); }
+.seg-btn.active {
+  background: var(--status-blue);
+  color: #ffffff;
+}
+
+.mute-btn {
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-main);
+  padding: 3px 7px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.mute-btn:hover { border-color: var(--tok-blue); }
+.mute-btn.is-muted {
+  color: var(--text-muted);
+  border-style: dashed;
+}
+
+.bg-reside-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+  cursor: pointer;
+}
+
+.bg-reside-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.bg-reside-text strong { font-size: 11.5px; }
+.bg-reside-text small { font-size: 10.5px; color: var(--text-muted); line-height: 1.3; }
+
+.toggle-pill {
+  position: relative;
+  width: 34px;
+  height: 19px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(128, 128, 128, 0.35);
+  padding: 0;
+  cursor: pointer;
+  transition: background 0.16s ease;
+}
+.toggle-pill.on {
+  background: #10b981;
+  border-color: #10b981;
+}
+.toggle-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #ffffff;
+  transition: transform 0.16s ease;
+}
+.toggle-pill.on .toggle-knob {
+  transform: translateX(15px);
+}
+
+.fw-hint-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 5px;
+  font-size: 11px;
+  line-height: 1.4;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.36);
+  color: var(--text-main);
+}
+.fw-ok-btn {
+  padding: 2px 7px;
+  font-size: 10.5px;
+  flex-shrink: 0;
+}
+
+.solo-hint-box {
+  margin: 0 10px;
+  padding: 7px 9px;
+  border-radius: 5px;
+  border: 1px dashed var(--border);
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.online-card .solo-hint-box { margin: 0; }
+
+.peer-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #94a3b8;
+}
+.peer-dot-idle { background: #10b981; }
+.peer-dot-in_game { background: #f59e0b; }
+.peer-dot-dnd { background: #64748b; }
+.peer-dot-stealth { background: #64748b; }
+
+.online-peer-list {
+  max-height: 220px;
+}
+
+.peer-card .lobby-item-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.peer-nick {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.peer-state-tag {
+  flex-shrink: 0;
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 0 5px;
+  border-radius: 999px;
+  line-height: 15px;
+}
+.peer-state-tag.st-idle { background: rgba(16, 185, 129, 0.18); color: #34d399; }
+.peer-state-tag.st-in_game { background: rgba(245, 158, 11, 0.2); color: #fbbf24; }
+.peer-state-tag.st-dnd,
+.peer-state-tag.st-stealth { background: rgba(148, 163, 184, 0.2); color: #94a3b8; }
+
+.probe-row {
+  display: flex;
+  gap: 5px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+.probe-input {
+  text-transform: none !important;
+  font-size: 11px !important;
+}
+
+.mini-btn {
+  padding: 2px 7px;
+  font-size: 10.5px;
+  flex-shrink: 0;
+}
+
+.room-active-card {
+  border-color: rgba(59, 130, 246, 0.45);
+}
+
+.room-head-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.room-code-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: rgba(59, 130, 246, 0.14);
+  color: var(--text-main);
+  padding: 2px 7px;
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.room-code-btn small { font-size: 9.5px; font-weight: 500; opacity: 0.72; }
+
+.room-cap-pill {
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.16);
+  color: #34d399;
+}
+
+.room-role-tag {
+  margin-left: auto;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.18);
+  color: var(--text-muted);
+}
+.room-role-tag.host {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fbbf24;
+}
+
+.room-game-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+.room-game-meta small { color: var(--text-muted); font-size: 10.5px; }
+
+.sub-sec-title {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+  padding-top: 4px;
+  border-top: 1px dashed var(--border);
+}
+
+.seat-list,
+.invite-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.seat-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.12);
+  font-size: 11px;
+}
+.seat-idx {
+  font-family: "Cascadia Code", Consolas, monospace;
+  color: var(--text-muted);
+  font-size: 10px;
+  min-width: 18px;
+}
+.seat-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.seat-name em { font-style: normal; opacity: 0.65; font-size: 10px; margin-left: 3px; }
+.seat-tag {
+  font-size: 9.5px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(148, 163, 184, 0.18);
+  color: var(--text-muted);
+}
+.seat-tag.tag-host { background: rgba(245, 158, 11, 0.2); color: #fbbf24; }
+.seat-tag.tag-ai { background: rgba(168, 85, 247, 0.22); color: #c084fc; }
+.seat-conn { font-size: 10px; }
+.seat-conn.ok { color: #34d399; }
+.seat-conn.reconn { color: #fbbf24; }
+
+.invite-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.12);
+  font-size: 11px;
+}
+.invite-row-info {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.invite-row-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.inv-status-pill {
+  flex-shrink: 0;
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 0 5px;
+  border-radius: 999px;
+  line-height: 15px;
+}
+.inv-tone-ok { background: rgba(16, 185, 129, 0.2); color: #34d399; }
+.inv-tone-pending { background: rgba(59, 130, 246, 0.22); color: #60a5fa; }
+.inv-tone-warn { background: rgba(245, 158, 11, 0.2); color: #fbbf24; }
+.inv-tone-muted { background: rgba(148, 163, 184, 0.2); color: #94a3b8; }
+
+.room-actions-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 4px;
+}
+
+.create-room-box {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.create-room-info {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+.create-room-info small { color: var(--text-muted); font-size: 11px; }
+
+.btn-danger-confirm {
+  background: rgba(239, 68, 68, 0.2) !important;
+  border-color: rgba(239, 68, 68, 0.65) !important;
+  color: #fca5a5 !important;
+}
+
+.switch-confirm-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 14px;
+  font-size: 12px;
+  background: rgba(245, 158, 11, 0.14);
+  border-bottom: 1px solid rgba(245, 158, 11, 0.35);
+  color: var(--text-main);
+  flex-shrink: 0;
+}
+.switch-confirm-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* 联机大厅主舞台等待卡 */
+.lobby-stage-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  overflow: auto;
+}
+
+.lobby-stage-card {
+  width: min(640px, 100%);
+  padding: 24px;
+  border-radius: 10px;
+  background: var(--bg-sidebar);
+  border: 1px solid var(--border);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.lobby-stage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.lobby-stage-eyebrow {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}
+.lobby-stage-head h2 {
+  font-size: 22px;
+  color: var(--text-main);
+  margin: 0;
+}
+
+.room-code-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 8px 16px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(59, 130, 246, 0.12);
+  color: var(--text-main);
+  cursor: pointer;
+}
+.room-code-hero small { font-size: 10px; color: var(--text-muted); }
+.room-code-hero strong { font-family: "Cascadia Code", Consolas, monospace; font-size: 19px; letter-spacing: 2px; }
+
+.lobby-seats-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 10px;
+}
+.lobby-seat-tile {
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px dashed var(--border);
+  background: rgba(128, 128, 128, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.lobby-seat-tile.filled {
+  border-style: solid;
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.08);
+}
+.lobby-seat-tile.ai {
+  border-color: rgba(168, 85, 247, 0.45);
+  background: rgba(168, 85, 247, 0.08);
+}
+.seat-tile-idx { font-size: 10.5px; color: var(--text-muted); }
+.seat-tile-empty { font-size: 12px; color: var(--text-muted); }
+.lobby-seat-tile small { font-size: 11px; color: var(--text-muted); }
+
+.lobby-stage-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.lobby-waiting-tip {
+  margin-right: auto;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* 浅色皮肤（Figma / 即时设计）高对比度覆盖 */
+body[data-theme="design"] .online-card,
+body[data-theme="jsdesign"] .online-card {
+  background: #f8fafc;
+  border-color: #e2e8f0;
+}
+body[data-theme="design"] .status-seg,
+body[data-theme="jsdesign"] .status-seg {
+  background: #ffffff;
+  border-color: #d4d8df;
+}
+body[data-theme="design"] .seat-row,
+body[data-theme="jsdesign"] .seat-row,
+body[data-theme="design"] .invite-row,
+body[data-theme="jsdesign"] .invite-row {
+  background: #ffffff;
+  border: 1px solid #eceff4;
+}
+body[data-theme="design"] .peer-state-tag.st-idle,
+body[data-theme="jsdesign"] .peer-state-tag.st-idle,
+body[data-theme="design"] .inv-tone-ok,
+body[data-theme="jsdesign"] .inv-tone-ok,
+body[data-theme="design"] .room-cap-pill,
+body[data-theme="jsdesign"] .room-cap-pill,
+body[data-theme="design"] .seat-conn.ok,
+body[data-theme="jsdesign"] .seat-conn.ok {
+  color: #047857;
+}
+body[data-theme="design"] .peer-state-tag.st-in_game,
+body[data-theme="jsdesign"] .peer-state-tag.st-in_game,
+body[data-theme="design"] .inv-tone-warn,
+body[data-theme="jsdesign"] .inv-tone-warn,
+body[data-theme="design"] .room-role-tag.host,
+body[data-theme="jsdesign"] .room-role-tag.host,
+body[data-theme="design"] .seat-tag.tag-host,
+body[data-theme="jsdesign"] .seat-tag.tag-host,
+body[data-theme="design"] .seat-conn.reconn,
+body[data-theme="jsdesign"] .seat-conn.reconn {
+  color: #b45309;
+}
+body[data-theme="design"] .inv-tone-pending,
+body[data-theme="jsdesign"] .inv-tone-pending {
+  color: #1d4ed8;
+}
+body[data-theme="design"] .seat-tag.tag-ai,
+body[data-theme="jsdesign"] .seat-tag.tag-ai {
+  color: #7e22ce;
+}
+body[data-theme="design"] .btn-danger-confirm,
+body[data-theme="jsdesign"] .btn-danger-confirm {
+  color: #b91c1c !important;
+  background: rgba(239, 68, 68, 0.1) !important;
+}
+body[data-theme="design"] .lobby-stage-card,
+body[data-theme="jsdesign"] .lobby-stage-card {
+  background: #ffffff;
+  border-color: #dcdcdc;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.08);
+}
+body[data-theme="design"] .lobby-stage-panel {
+  background-color: #e5e5e5;
+  background-image: radial-gradient(#cccccc 1px, transparent 1px);
+  background-size: 16px 16px;
+}
+body[data-theme="jsdesign"] .lobby-stage-panel {
+  background-color: #f2f3f5;
+}
+body[data-theme="design"] .lan-upgrade-card,
+body[data-theme="jsdesign"] .lan-upgrade-card {
+  background: #fffbeb;
+  color: #92400e;
+}
+body[data-theme="design"] .fw-hint-bar,
+body[data-theme="jsdesign"] .fw-hint-bar {
+  background: #eff6ff;
+  color: #1e40af;
+}
+body[data-theme="design"] .switch-confirm-bar,
+body[data-theme="jsdesign"] .switch-confirm-bar {
+  background: #fffbeb;
+  color: #92400e;
+}
+body[data-theme="design"] .peer-state-tag.st-dnd,
+body[data-theme="design"] .peer-state-tag.st-stealth,
+body[data-theme="jsdesign"] .peer-state-tag.st-dnd,
+body[data-theme="jsdesign"] .peer-state-tag.st-stealth,
+body[data-theme="design"] .inv-tone-muted,
+body[data-theme="jsdesign"] .inv-tone-muted {
+  color: #475569;
+}
+body[data-theme="idea"] .online-card {
+  background: rgba(57, 59, 64, 0.35);
+  border-color: #393b40;
+}
+body[data-theme="idea"] .seg-btn.active {
+  background: #3574f0;
+}
+body[data-theme="idea"] .lobby-stage-card {
+  background: #2b2d30;
+  border-color: #393b40;
+}

@@ -6,7 +6,18 @@ window.Games.createGoldMiner = function (ctx) {
   const isOnline = ctx.mode === "online";
   const isLocal = ctx.mode === "local";
   const is2P = isLocal || isOnline;
-  const myIdx = isOnline ? (ctx.role === "host" ? 0 : 1) : 0;
+  const myRole = ctx.myRole || ctx.role;
+  const isHost = myRole === "host" || (!myRole && ctx.seat === 0);
+  const myIdx = isOnline ? (Number.isInteger(ctx.seat) && ctx.seat >= 0 && ctx.seat <= 1 ? ctx.seat : (isHost ? 0 : 1)) : 0;
+
+  function getPlayerName(idx) {
+    if (!isOnline) return idx === 0 ? "P1" : "P2";
+    if (Array.isArray(ctx.players) && ctx.players.length > 0) {
+      const p = ctx.players.find((it) => it && it.seat === idx) || (typeof ctx.players[idx]?.seat !== "number" ? ctx.players[idx] : null);
+      if (p && (p.nickname || p.name)) return p.nickname || p.name;
+    }
+    return idx === 0 ? (ctx.hostName || "P1") : (ctx.guestName || "P2");
+  }
 
   let level = 1, targetScore = 650, timeLeft = 60, state = "playing";
   let items = [], miners = [], particles = [], floatTexts = [], pebbles = [];
@@ -42,7 +53,7 @@ window.Games.createGoldMiner = function (ctx) {
 
   function makeMiner(idx, x) {
     return {
-      idx, name: idx === 0 ? (isOnline ? (ctx.hostName || "P1") : "P1") : (isOnline ? (ctx.guestName || "P2") : "P2"),
+      idx, name: getPlayerName(idx),
       x, y: 102, angle: 0.2, dir: 1, len: 38, mode: "swing", grab: null,
       score: 0, bombs: 1, strength: false, clover: false, diamondBoost: false,
     };
@@ -135,7 +146,11 @@ window.Games.createGoldMiner = function (ctx) {
         <p style="margin:0;color:#e2e8f0;">本关收益 <strong style="color:#fde047;">$${total}</strong> / 目标 <strong>$${targetScore}</strong></p>
         <button type="button" class="ide-btn ide-btn-primary" id="gm-retry-btn" style="padding:8px 22px;">↺ 从第 1 关重新开挖</button>
       `;
-      document.getElementById("gm-retry-btn").addEventListener("click", () => initGame(Date.now()));
+      document.getElementById("gm-retry-btn").addEventListener("click", () => {
+        const seed = Date.now();
+        initGame(seed);
+        if (isOnline) ctx.sendAction({ seed }, "gm_reset");
+      });
       return;
     }
     const goods = [
@@ -395,19 +410,37 @@ window.Games.createGoldMiner = function (ctx) {
   }
   canvas.addEventListener("mousedown", () => launchHook(miners[myIdx], true));
   window.addEventListener("keydown", onKeyDown);
-  document.getElementById("gm-restart").addEventListener("click", () => initGame(Date.now()));
+  document.getElementById("gm-restart").addEventListener("click", () => {
+    const seed = Date.now();
+    initGame(seed);
+    if (isOnline) ctx.sendAction({ seed }, "gm_reset");
+  });
 
-  initGame(ctx.initData?.seed || 439901);
+  initGame(Number.isFinite(ctx.initData?.seed) ? ctx.initData.seed : 439901);
   rafId = requestAnimationFrame(loop);
 
   return {
     undo() {},
     onRemoteAction(payload, type) {
       if (!payload) return;
-      if (type === "gm_launch" && miners[payload.idx] && payload.idx !== myIdx) { miners[payload.idx].angle = payload.angle; launchHook(miners[payload.idx], false); }
-      else if (type === "gm_bomb" && miners[payload.idx] && payload.idx !== myIdx) useBomb(miners[payload.idx], false);
-      else if (type === "gm_next") setupLevel(payload.lv, payload.seed);
+      if (type === "gm_launch" && Number.isInteger(payload.idx) && miners[payload.idx] && payload.idx !== myIdx) {
+        if (Number.isFinite(payload.angle)) {
+          miners[payload.idx].angle = Math.max(-1.24, Math.min(1.24, payload.angle));
+        }
+        launchHook(miners[payload.idx], false);
+      } else if (type === "gm_bomb" && Number.isInteger(payload.idx) && miners[payload.idx] && payload.idx !== myIdx) {
+        useBomb(miners[payload.idx], false);
+      } else if (type === "gm_next") {
+        const lv = Number.isInteger(payload.lv) && payload.lv >= 1 ? payload.lv : level + 1;
+        const seed = Number.isFinite(payload.seed) ? payload.seed : lv * 7919 + 4399;
+        setupLevel(lv, seed);
+      } else if (type === "gm_reset") {
+        initGame(Number.isFinite(payload.seed) ? payload.seed : 439901);
+      }
     },
-    destroy() { if (rafId) cancelAnimationFrame(rafId); window.removeEventListener("keydown", onKeyDown); },
+    destroy() {
+      if (rafId) cancelAnimationFrame(rafId);
+      window.removeEventListener("keydown", onKeyDown);
+    },
   };
 };

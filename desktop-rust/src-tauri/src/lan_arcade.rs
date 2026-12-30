@@ -1,0 +1,5231 @@
+// 作者：Lethe；创建日期：2026-12-30。
+// 摸鱼局域网原生联机引擎：零 WebView 后台 UDP 自动发现、HTTP 信令与房间 WebSocket 转发。
+// 注意：所有局域网 HTTP 请求均显式禁用代理（.no_proxy()），避免本机系统代理劫持内网地址。
+use axum::{
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        ConnectInfo, DefaultBodyLimit, Query, State,
+    },
+    http::StatusCode,
+    response::IntoResponse,
+    routing::{get, post},
+    Json, Router,
+};
+use futures_util::{SinkExt, StreamExt};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    fs,
+    net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket as StdUdpSocket},
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use tauri::Manager;
+use tokio::{
+    net::{TcpListener, UdpSocket},
+    sync::{broadcast, mpsc, watch, Mutex},
+    task::JoinHandle,
+};
+use tokio_tungstenite::tungstenite::Message as WsClientMessage;
+use uuid::Uuid;
+
+pub const DISCOVERY_PORT: u16 = 43990;
+pub const SIGNAL_PORT: u16 = 43991;
+const DISCOVERY_MAGIC: &str = "OPSD_LAN_ARCADE";
+const DISCOVERY_VER: u32 = 1;
+const MAX_UDP_PACKET_BYTES: usize = 4096;
+const MAX_HTTP_BODY_BYTES: usize = 64 * 1024;
+const MAX_WS_MESSAGE_BYTES: usize = 256 * 1024;
+const PEER_STALE_MS: u64 = 10_000;
+const ANNOUNCE_INTERVAL_SECS: u64 = 3;
+const INVITE_TIMEOUT_MS: u64 = 30_000;
+const DISCONNECT_GRACE_SECS: u64 = 25;
+const HIGH_FREQ_MIN_INTERVAL: Duration = Duration::from_millis(25);
+const WS_OUTBOX_CAPACITY: usize = 128;
+const HTTP_RATE_LIMIT_MAX_PER_SEC: u32 = 30;
+const HTTP_RATE_LIMIT_WINDOW: Duration = Duration::from_secs(1);
+const RECONNECT_BACKOFF_MS: &[u64] = &[500, 1000, 2000, 3000];
+const MAX_ACTION_LOG_LEN: usize = 1024;
+const MAX_ACTION_LOG_BYTES: usize = 1024 * 1024;
+
+const PROFILE_FILE_NAME: &str = "lan-arcade-profile.json";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedProfile {
+    peer_id: String,
+    nickname: String,
+    #[serde(default)]
+    muted: bool,
+    #[serde(default)]
+    firewall_hint_dismissed: bool,
+    #[serde(default = "default_true")]
+    background_enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerInfo {
+    pub peer_id: String,
+    pub nickname: String,
+    pub device_name: String,
+    pub ip: String,
+    pub signal_port: u16,
+    pub status: String,
+    pub game_key: String,
+    pub room_id: String,
+    pub last_seen_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manual: Option<bool>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomMember {
+    pub peer_id: String,
+    pub nickname: String,
+    pub device_name: String,
+    pub seat: u8,
+    pub role: String,
+    pub connected: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_ai: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ready: Option<bool>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutgoingInvite {
+    pub invite_id: String,
+    pub peer_id: String,
+    pub peer_name: String,
+    pub device_name: String,
+    #[serde(default, skip_serializing)]
+    pub peer_ip: Option<String>,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub created_at: u64,
+    pub expires_at: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomSnapshot {
+    pub room_id: String,
+    pub room_code: String,
+    pub room_token: String,
+    pub game_key: String,
+    pub game_title: String,
+    pub max_players: u8,
+    pub host_peer_id: String,
+    pub host_ip: String,
+    pub host_port: u16,
+    pub my_role: String,
+    pub my_seat: u8,
+    pub phase: String,
+    #[serde(default)]
+    pub round_id: u64,
+    pub fill_with_ai: bool,
+    pub members: Vec<RoomMember>,
+    pub invites: Vec<OutgoingInvite>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IncomingInvite {
+    pub invite_id: String,
+    pub room_id: String,
+    pub room_code: String,
+    pub game_key: String,
+    pub game_title: String,
+    pub max_players: u8,
+    pub current_players: u8,
+    pub host_peer_id: String,
+    pub host_name: String,
+    pub host_device: String,
+    pub host_ip: String,
+    pub host_port: u16,
+    pub expires_at: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub muted: Option<bool>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingJoin {
+    pub room_id: String,
+    pub room_code: String,
+    pub room_token: String,
+    pub game_key: String,
+    pub game_title: String,
+    pub max_players: u8,
+    pub host_peer_id: String,
+    pub host_name: String,
+    pub host_device: String,
+    pub host_ip: String,
+    pub host_port: u16,
+    pub seat: u8,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DiscoveryPacket {
+    magic: String,
+    ver: u32,
+    kind: String, // "announce" | "bye"
+    peer_id: String,
+    #[serde(default)]
+    nickname: String,
+    #[serde(default)]
+    device_name: String,
+    #[serde(default)]
+    signal_port: u16,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    game_key: String,
+    #[serde(default)]
+    room_id: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InviteRequestPayload {
+    invite_id: String,
+    room_id: String,
+    #[serde(default)]
+    room_code: String,
+    #[serde(default)]
+    game_key: String,
+    #[serde(default)]
+    game_title: String,
+    #[serde(default = "default_max_players")]
+    max_players: u8,
+    #[serde(default)]
+    current_players: u8,
+    host_peer_id: String,
+    #[serde(default)]
+    host_name: String,
+    #[serde(default)]
+    host_device: String,
+    host_port: u16,
+    #[serde(default)]
+    expires_at: u64,
+}
+
+fn default_max_players() -> u8 {
+    2
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InviteReplyPayload {
+    invite_id: String,
+    room_id: String,
+    peer_id: String,
+    #[serde(default)]
+    nickname: String,
+    #[serde(default)]
+    device_name: String,
+    decision: String, // "accept" | "decline" | "dnd"
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InviteCancelPayload {
+    invite_id: String,
+    #[serde(default)]
+    room_id: String,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RoomWsQuery {
+    room_id: String,
+    token: String,
+    peer_id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    device: String,
+    #[serde(default)]
+    round_id: u64,
+    #[serde(default)]
+    last_seq: u64,
+}
+
+struct MemberAuth {
+    token: String,
+    bound_ip: String,
+}
+
+struct LoggedGameAction {
+    round_id: u64,
+    seq: u64,
+    msg_json: String,
+    byte_len: usize,
+}
+
+struct RoomState {
+    snapshot: RoomSnapshot,
+    // 房主维护每位在线成员的 WS 下行通道与连接代际，用于 25s 断线宽限精准判定。
+    member_senders: HashMap<String, mpsc::Sender<String>>,
+    member_conn_gen: HashMap<String, u64>,
+    // 房主为每位已获准入座的真人访客颁发独立 WS 凭证并绑定来源 IP，严禁远端冒用房主或其他成员。
+    member_auth: HashMap<String, MemberAuth>,
+    // 记录待决邀请对应的目标 IP 与端口，方便取消或解散房间时通知对方关窗。
+    invite_targets: HashMap<String, (String, u16)>,
+    // 当前局号、初始化数据与有界动作重放日志，用于断线跨局恢复或不可恢复时安全中止。
+    round_id: u64,
+    active_init_data: Option<Value>,
+    active_start_ts: Option<u64>,
+    next_action_seq: u64,
+    last_received_seq: u64,
+    action_log: VecDeque<LoggedGameAction>,
+    action_log_bytes: usize,
+    action_log_truncated: bool,
+    // 访客端 WS 客户端上行发送通道与后台任务句柄。
+    guest_tx: Option<mpsc::Sender<String>>,
+    guest_task: Option<JoinHandle<()>>,
+    next_conn_gen: u64,
+}
+
+impl RoomState {
+    fn new_host(snapshot: RoomSnapshot) -> Self {
+        let round_id = snapshot.round_id;
+        Self {
+            snapshot,
+            member_senders: HashMap::new(),
+            member_conn_gen: HashMap::new(),
+            member_auth: HashMap::new(),
+            invite_targets: HashMap::new(),
+            round_id,
+            active_init_data: None,
+            active_start_ts: None,
+            next_action_seq: 1,
+            last_received_seq: 0,
+            action_log: VecDeque::new(),
+            action_log_bytes: 0,
+            action_log_truncated: false,
+            guest_tx: None,
+            guest_task: None,
+            next_conn_gen: 1,
+        }
+    }
+
+    fn new_guest(snapshot: RoomSnapshot) -> Self {
+        let round_id = snapshot.round_id;
+        Self {
+            snapshot,
+            member_senders: HashMap::new(),
+            member_conn_gen: HashMap::new(),
+            member_auth: HashMap::new(),
+            invite_targets: HashMap::new(),
+            round_id,
+            active_init_data: None,
+            active_start_ts: None,
+            next_action_seq: 1,
+            last_received_seq: 0,
+            action_log: VecDeque::new(),
+            action_log_bytes: 0,
+            action_log_truncated: false,
+            guest_tx: None,
+            guest_task: None,
+            next_conn_gen: 1,
+        }
+    }
+
+    fn reset_round_buffer(&mut self) {
+        self.active_init_data = None;
+        self.active_start_ts = None;
+        self.next_action_seq = 1;
+        self.last_received_seq = 0;
+        self.action_log.clear();
+        self.action_log_bytes = 0;
+        self.action_log_truncated = false;
+    }
+
+    fn record_action(&mut self, round_id: u64, seq: u64, msg_json: String) {
+        let byte_len = msg_json.len();
+        self.action_log_bytes = self.action_log_bytes.saturating_add(byte_len);
+        self.action_log.push_back(LoggedGameAction {
+            round_id,
+            seq,
+            msg_json,
+            byte_len,
+        });
+        while self.action_log.len() > MAX_ACTION_LOG_LEN
+            || self.action_log_bytes > MAX_ACTION_LOG_BYTES
+        {
+            if let Some(oldest) = self.action_log.pop_front() {
+                self.action_log_bytes = self.action_log_bytes.saturating_sub(oldest.byte_len);
+                self.action_log_truncated = true;
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn can_replay_from(&self, last_seq: u64) -> bool {
+        if last_seq >= self.next_action_seq {
+            return false;
+        }
+        if last_seq == self.next_action_seq.saturating_sub(1) {
+            return true;
+        }
+        if last_seq == 0 {
+            return !self.action_log_truncated;
+        }
+        self.action_log
+            .front()
+            .map(|entry| entry.round_id == self.round_id && entry.seq <= last_seq + 1)
+            .unwrap_or(false)
+    }
+
+    fn collect_replay_after(&self, last_seq: u64) -> Vec<String> {
+        self.action_log
+            .iter()
+            .filter(|entry| entry.round_id == self.round_id && entry.seq > last_seq)
+            .map(|entry| entry.msg_json.clone())
+            .collect()
+    }
+
+    fn build_game_start_for_peer(&self, peer_id: &str, recovered: bool) -> String {
+        let viewer = viewer_room_snapshot(&self.snapshot, peer_id);
+        let init_data = self.active_init_data.clone().unwrap_or(Value::Null);
+        let ts = self.active_start_ts.unwrap_or_else(now_ms);
+        json!({
+            "type": "game_start",
+            "roomId": viewer.room_id,
+            "roundId": self.round_id,
+            "recovered": recovered,
+            "gameKey": viewer.game_key,
+            "fillWithAi": viewer.fill_with_ai,
+            "initData": init_data,
+            "room": viewer,
+            "ts": ts,
+        })
+        .to_string()
+    }
+
+    fn build_game_end_for_peer(&self, peer_id: &str, reason: &str, ts: u64) -> String {
+        let viewer = viewer_room_snapshot(&self.snapshot, peer_id);
+        json!({
+            "type": "game_end",
+            "roomId": viewer.room_id,
+            "roundId": self.round_id,
+            "reason": reason,
+            "room": viewer,
+            "ts": ts,
+        })
+        .to_string()
+    }
+
+    fn abort_unrecoverable_round(
+        &mut self,
+        reason: &str,
+        ts: u64,
+        exclude_peer: Option<&str>,
+    ) -> (RoomSnapshot, Value) {
+        self.snapshot.phase = "lobby".to_owned();
+        self.snapshot.members.retain(|m| !m.is_ai.unwrap_or(false));
+        self.reset_round_buffer();
+        let snap = self.snapshot.clone();
+        let end_payload = json!({
+            "type": "game_end",
+            "roomId": snap.room_id,
+            "roundId": self.round_id,
+            "reason": reason,
+            "room": snap,
+            "ts": ts,
+        });
+        for (pid, tx) in &self.member_senders {
+            if exclude_peer == Some(pid.as_str()) {
+                continue;
+            }
+            let _ = tx.try_send(self.build_game_end_for_peer(pid, reason, ts));
+        }
+        self.broadcast_room_state(exclude_peer);
+        (snap, end_payload)
+    }
+
+    fn real_member_count(&self) -> usize {
+        self.snapshot
+            .members
+            .iter()
+            .filter(|m| !m.is_ai.unwrap_or(false))
+            .count()
+    }
+
+    fn connected_real_count(&self) -> usize {
+        self.snapshot
+            .members
+            .iter()
+            .filter(|m| !m.is_ai.unwrap_or(false) && m.connected)
+            .count()
+    }
+
+    fn find_free_seat(&self) -> Option<u8> {
+        let taken: HashSet<u8> = self
+            .snapshot
+            .members
+            .iter()
+            .filter(|m| !m.is_ai.unwrap_or(false))
+            .map(|m| m.seat)
+            .collect();
+        (1..self.snapshot.max_players).find(|s| !taken.contains(s))
+    }
+
+    fn broadcast_raw(&self, msg: &str, exclude_peer: Option<&str>) {
+        for (pid, tx) in &self.member_senders {
+            if exclude_peer == Some(pid.as_str()) {
+                continue;
+            }
+            let _ = tx.try_send(msg.to_owned());
+        }
+    }
+
+    fn broadcast_room_state(&self, exclude_peer: Option<&str>) {
+        for (pid, tx) in &self.member_senders {
+            if exclude_peer == Some(pid.as_str()) {
+                continue;
+            }
+            let viewer = viewer_room_snapshot(&self.snapshot, pid);
+            let msg = json!({ "type": "room_state", "room": viewer }).to_string();
+            let _ = tx.try_send(msg);
+        }
+    }
+
+    fn broadcast_game_start(&self, init_data: &Value, ts: u64) {
+        for (pid, tx) in &self.member_senders {
+            let viewer = viewer_room_snapshot(&self.snapshot, pid);
+            let msg = json!({
+                "type": "game_start",
+                "roomId": viewer.room_id,
+                "roundId": self.round_id,
+                "gameKey": viewer.game_key,
+                "fillWithAi": viewer.fill_with_ai,
+                "initData": init_data,
+                "room": viewer,
+                "ts": ts,
+            })
+            .to_string();
+            let _ = tx.try_send(msg);
+        }
+    }
+
+    fn broadcast_game_end(&self, reason: &str, ts: u64) {
+        for (pid, tx) in &self.member_senders {
+            let msg = self.build_game_end_for_peer(pid, reason, ts);
+            let _ = tx.try_send(msg);
+        }
+    }
+
+    fn send_to_peer(&self, peer_id: &str, msg: &str) {
+        if let Some(tx) = self.member_senders.get(peer_id) {
+            let _ = tx.try_send(msg.to_owned());
+        }
+    }
+
+    fn abort_guest(&mut self) {
+        self.guest_tx = None;
+        if let Some(task) = self.guest_task.take() {
+            task.abort();
+        }
+    }
+}
+
+struct RateLimiter {
+    last_sent: HashMap<(String, String, Option<String>), Instant>,
+}
+
+impl RateLimiter {
+    fn new() -> Self {
+        Self {
+            last_sent: HashMap::new(),
+        }
+    }
+
+    fn allow(&mut self, sender_key: &str, action_type: &str, target_key: Option<String>) -> bool {
+        if !matches!(action_type, "pvp_state" | "draw_stroke") {
+            return true;
+        }
+        let now = Instant::now();
+        let key = (sender_key.to_owned(), action_type.to_owned(), target_key);
+        if let Some(prev) = self.last_sent.get(&key) {
+            if now.duration_since(*prev) < HIGH_FREQ_MIN_INTERVAL {
+                return false;
+            }
+        }
+        if self.last_sent.len() > 256 {
+            self.last_sent
+                .retain(|_, ts| now.duration_since(*ts) < Duration::from_secs(10));
+        }
+        self.last_sent.insert(key, now);
+        true
+    }
+
+    fn clear(&mut self) {
+        self.last_sent.clear();
+    }
+}
+
+struct HttpRateLimiter {
+    windows: HashMap<IpAddr, (Instant, u32)>,
+    last_cleanup: Instant,
+}
+
+impl HttpRateLimiter {
+    fn new() -> Self {
+        Self {
+            windows: HashMap::new(),
+            last_cleanup: Instant::now(),
+        }
+    }
+
+    fn allow(&mut self, ip: IpAddr) -> bool {
+        let ip = ip.to_canonical();
+        let now = Instant::now();
+        if self.windows.len() > 256
+            || now.duration_since(self.last_cleanup) >= Duration::from_secs(30)
+        {
+            self.windows
+                .retain(|_, (start, _)| now.duration_since(*start) < Duration::from_secs(10));
+            self.last_cleanup = now;
+        }
+        let entry = self.windows.entry(ip).or_insert((now, 0));
+        if now.duration_since(entry.0) >= HTTP_RATE_LIMIT_WINDOW {
+            *entry = (now, 1);
+            return true;
+        }
+        if entry.1 >= HTTP_RATE_LIMIT_MAX_PER_SEC {
+            return false;
+        }
+        entry.1 += 1;
+        true
+    }
+
+    fn clear(&mut self) {
+        self.windows.clear();
+        self.last_cleanup = Instant::now();
+    }
+}
+
+struct EngineState {
+    profile: PersistedProfile,
+    device_name: String,
+    status: String, // "idle" | "in_game" | "dnd" | "stealth"
+    game_key: String,
+    theme: String,
+    plugin_id: String,
+    plugin_enabled: bool,
+    running: bool,
+    signal_port: u16,
+    local_ips: Vec<Ipv4Addr>,
+    peers: BTreeMap<String, PeerInfo>,
+    room: Option<RoomState>,
+    current_invite: Option<IncomingInvite>,
+    pending_join: Option<PendingJoin>,
+    rate_limiter: RateLimiter,
+    shutdown_tx: Option<watch::Sender<bool>>,
+    udp_sock: Option<Arc<UdpSocket>>,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+struct Inner {
+    app: Option<tauri::AppHandle>,
+    profile_path: PathBuf,
+    http_client: reqwest::Client,
+    events: broadcast::Sender<Value>,
+    state: Mutex<EngineState>,
+    http_rate_limiter: Mutex<HttpRateLimiter>,
+    // 串行化启停操作，避免并发切换开关引发端口抢占或重复发 bye。
+    lifecycle_lock: Mutex<()>,
+}
+
+#[derive(Clone)]
+pub struct LanArcade(Arc<Inner>);
+
+impl LanArcade {
+    /// 初始化局域网联机引擎并托管至 Tauri 状态容器。
+    pub fn init(app: &tauri::AppHandle, data_dir: PathBuf) -> LanArcade {
+        let _ = fs::create_dir_all(&data_dir);
+        let profile_path = data_dir.join(PROFILE_FILE_NAME);
+        let profile = load_or_create_profile(&profile_path);
+        let instance = Self::build_internal(Some(app.clone()), profile_path, profile);
+        app.manage(instance.clone());
+        instance
+    }
+
+    #[cfg(test)]
+    pub fn new_for_test(data_dir: PathBuf, nickname: &str) -> LanArcade {
+        let _ = fs::create_dir_all(&data_dir);
+        let profile_path = data_dir.join(PROFILE_FILE_NAME);
+        let profile = PersistedProfile {
+            peer_id: Uuid::new_v4().to_string(),
+            nickname: nickname.to_owned(),
+            muted: false,
+            firewall_hint_dismissed: false,
+            background_enabled: true,
+        };
+        Self::build_internal(None, profile_path, profile)
+    }
+
+    fn build_internal(
+        app: Option<tauri::AppHandle>,
+        profile_path: PathBuf,
+        profile: PersistedProfile,
+    ) -> LanArcade {
+        let (events, _) = broadcast::channel(256);
+        let http_client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .expect("failed to build lan arcade no-proxy http client");
+        let device_name = detect_device_name();
+        let state = EngineState {
+            profile,
+            device_name,
+            status: "idle".to_owned(),
+            game_key: String::new(),
+            theme: "dark".to_owned(),
+            plugin_id: String::new(),
+            plugin_enabled: false,
+            running: false,
+            signal_port: SIGNAL_PORT,
+            local_ips: Vec::new(),
+            peers: BTreeMap::new(),
+            room: None,
+            current_invite: None,
+            pending_join: None,
+            rate_limiter: RateLimiter::new(),
+            shutdown_tx: None,
+            udp_sock: None,
+            tasks: Vec::new(),
+        };
+        LanArcade(Arc::new(Inner {
+            app,
+            profile_path,
+            http_client,
+            events,
+            state: Mutex::new(state),
+            http_rate_limiter: Mutex::new(HttpRateLimiter::new()),
+            lifecycle_lock: Mutex::new(()),
+        }))
+    }
+
+    /// 订阅本机 `/lan-ws` 桥接事件，消息格式为 `{"event": "...", "data": ...}`。
+    pub fn subscribe(&self) -> broadcast::Receiver<Value> {
+        self.0.events.subscribe()
+    }
+
+    fn emit(&self, event: &str, data: Value) {
+        let _ = self.0.events.send(json!({ "event": event, "data": data }));
+    }
+
+    async fn check_http_rate_limit(&self, ip: IpAddr) -> bool {
+        self.0.http_rate_limiter.lock().await.allow(ip)
+    }
+
+    fn notify_tray_changed(&self) {
+        if let Some(app) = &self.0.app {
+            if let Some(runtime) = app.try_state::<crate::dynamic_plugins::DynamicPlugins>() {
+                runtime.notify_tray_changed();
+            }
+        }
+    }
+
+    fn close_invite_window(&self, plugin_id: &str) {
+        if plugin_id.is_empty() {
+            return;
+        }
+        if let Some(app) = &self.0.app {
+            if let Some(runtime) = app.try_state::<crate::dynamic_plugins::DynamicPlugins>() {
+                runtime.close_window(plugin_id, "invite");
+            }
+        }
+    }
+
+    fn spawn_close_invite_window_delayed(&self, plugin_id: String, delay: Duration) {
+        if plugin_id.is_empty() {
+            return;
+        }
+        let Some(app) = self.0.app.clone() else {
+            return;
+        };
+        let engine = self.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(delay).await;
+            let still_empty = { engine.0.state.lock().await.current_invite.is_none() };
+            if !still_empty {
+                return;
+            }
+            if let Some(runtime) = app.try_state::<crate::dynamic_plugins::DynamicPlugins>() {
+                runtime.close_window(&plugin_id, "invite");
+            }
+        });
+    }
+
+    fn spawn_open_window(&self, plugin_id: String, window_id: &'static str) {
+        if plugin_id.is_empty() {
+            return;
+        }
+        let Some(app) = self.0.app.clone() else {
+            return;
+        };
+        tauri::async_runtime::spawn(async move {
+            if let Some(runtime) = app.try_state::<crate::dynamic_plugins::DynamicPlugins>() {
+                let _ = runtime.open(&plugin_id, window_id).await;
+            }
+        });
+    }
+
+    /// 根据插件启停与后台驻留开关，控制原生 UDP + HTTP/WS 服务生命周期。
+    pub async fn set_plugin_context(&self, plugin_id: String, enabled: bool, bg_enabled: bool) {
+        let _guard = self.0.lifecycle_lock.lock().await;
+        let should_run = enabled && bg_enabled && !plugin_id.is_empty();
+        let (already_running, prev_plugin_id) = {
+            let mut st = self.0.state.lock().await;
+            let prev = st.plugin_id.clone();
+            st.plugin_id = plugin_id.clone();
+            st.plugin_enabled = enabled;
+            // 始终与动态插件侧传入的权威后台驻留开关保持一致，避免快照展示陈旧值。
+            if st.profile.background_enabled != bg_enabled {
+                st.profile.background_enabled = bg_enabled;
+                save_profile(&self.0.profile_path, &st.profile);
+            }
+            (st.running, prev)
+        };
+
+        if should_run {
+            if !already_running {
+                self.start_services_locked().await;
+            } else if prev_plugin_id != plugin_id {
+                self.notify_tray_changed();
+            }
+        } else if already_running {
+            self.stop_services_locked().await;
+        } else {
+            self.notify_tray_changed();
+        }
+    }
+
+    /// 应用退出清理：广播 bye、关闭房间与邀请、回收监听任务。
+    pub async fn shutdown(&self) {
+        let _guard = self.0.lifecycle_lock.lock().await;
+        self.stop_services_locked().await;
+    }
+
+    /// 供云舵托盘展示的精简状态卡片；未在后台运行时返回 None。
+    pub async fn tray_summary(&self) -> Option<Value> {
+        let st = self.0.state.lock().await;
+        if !st.running || st.plugin_id.is_empty() {
+            return None;
+        }
+        let now = now_ms();
+        let online_count = st
+            .peers
+            .values()
+            .filter(|p| p.manual.unwrap_or(false) || now.saturating_sub(p.last_seen_ms) <= PEER_STALE_MS)
+            .count();
+        let (status_label, tray_status) = match st.status.as_str() {
+            "in_game" => ("游戏中", "对局中"),
+            "dnd" | "stealth" => ("勿扰", "勿扰"),
+            _ => ("空闲", "待命"),
+        };
+        Some(json!({
+            "id": st.plugin_id,
+            "title": "摸鱼局域网",
+            "detail": format!("在线 {} 人 · {}", online_count, status_label),
+            "status": tray_status,
+            "command": "open"
+        }))
+    }
+
+    /// 返回与 `lan.getState` 完全一致的状态快照。
+    pub async fn snapshot(&self) -> Value {
+        let st = self.0.state.lock().await;
+        build_snapshot(&st)
+    }
+
+    /// 插件窗口销毁联动：避免关闭主窗后状态卡在 in_game，或在房主对局中关闭主窗时及时解散房间。
+    pub fn on_plugin_window_destroyed(&self, plugin_id: &str, window_id: &str) {
+        let engine = self.clone();
+        let plugin_id = plugin_id.to_owned();
+        let window_id = window_id.to_owned();
+        tauri::async_runtime::spawn(async move {
+            match window_id.as_str() {
+                "main" => {
+                    let (matches_plugin, need_leave, need_reset_idle) = {
+                        let st = engine.0.state.lock().await;
+                        let matches = st.plugin_id.is_empty() || st.plugin_id == plugin_id;
+                        if !matches {
+                            (false, false, false)
+                        } else if let Some(room) = &st.room {
+                            let host_playing = room.snapshot.my_role == "host"
+                                && room.snapshot.phase == "playing";
+                            let guest_playing = room.snapshot.my_role == "guest"
+                                && room.snapshot.phase == "playing";
+                            let non_lobby_in_game =
+                                st.status == "in_game" && room.snapshot.phase != "lobby";
+                            (true, host_playing || guest_playing, non_lobby_in_game)
+                        } else {
+                            (true, false, st.status == "in_game")
+                        }
+                    };
+                    if !matches_plugin {
+                        return;
+                    }
+                    if need_leave {
+                        let _ = engine.leave_room_internal().await;
+                    } else if need_reset_idle {
+                        let packet = {
+                            let mut st = engine.0.state.lock().await;
+                            if st.status == "in_game" {
+                                st.status = "idle".to_owned();
+                                st.game_key.clear();
+                            }
+                            build_self_packet(&st, "announce")
+                        };
+                        engine.send_udp_packet(&packet).await;
+                        let snap = engine.snapshot().await;
+                        engine.emit("state", snap);
+                        engine.notify_tray_changed();
+                    }
+                }
+                "invite" => {
+                    // 若用户直接点右上角关闭邀请弹窗且未作答，静默回传 decline 避免双方长时间占态。
+                    let pending = {
+                        let mut st = engine.0.state.lock().await;
+                        if !st.plugin_id.is_empty() && st.plugin_id != plugin_id {
+                            None
+                        } else {
+                            st.current_invite.take().map(|inv| {
+                                (
+                                    inv,
+                                    st.profile.peer_id.clone(),
+                                    st.profile.nickname.clone(),
+                                    st.device_name.clone(),
+                                )
+                            })
+                        }
+                    };
+                    if let Some((inv, peer_id, nickname, device_name)) = pending {
+                        engine.emit(
+                            "invite_closed",
+                            json!({ "inviteId": inv.invite_id, "reason": "window_closed" }),
+                        );
+                        engine
+                            .post_invite_reply_best_effort(
+                                &inv.host_ip,
+                                inv.host_port,
+                                json!({
+                                    "inviteId": inv.invite_id,
+                                    "roomId": inv.room_id,
+                                    "peerId": peer_id,
+                                    "nickname": nickname,
+                                    "deviceName": device_name,
+                                    "decision": "decline",
+                                    "reason": "closed",
+                                }),
+                            )
+                            .await;
+                    }
+                }
+                _ => {}
+            }
+        });
+    }
+
+    /// 处理插件宿主 IPC 调用（17 个方法）；`invite` 弹窗仅允许调用安全子集。
+    pub async fn handle_host_call(
+        &self,
+        method: &str,
+        value: &Value,
+        is_invite_window: bool,
+    ) -> Result<Value, String> {
+        if is_invite_window
+            && !matches!(method, "lan.getInvite" | "lan.replyInvite" | "lan.getState")
+        {
+            return Err("邀请弹窗无权调用该局域网接口".to_owned());
+        }
+
+        match method {
+            "lan.getState" => Ok(self.snapshot().await),
+            "lan.getInvite" => {
+                let st = self.0.state.lock().await;
+                Ok(json!({ "invite": st.current_invite }))
+            }
+            "lan.setProfile" => self.cmd_set_profile(value).await,
+            "lan.refreshPeers" => self.cmd_refresh_peers().await,
+            "lan.probePeer" => self.cmd_probe_peer(value).await,
+            "lan.createRoom" => self.cmd_create_room(value).await,
+            "lan.leaveRoom" => self.leave_room_internal().await,
+            "lan.invitePeer" => self.cmd_invite_peer(value).await,
+            "lan.cancelInvite" => self.cmd_cancel_invite(value).await,
+            "lan.replyInvite" => self.cmd_reply_invite(value).await,
+            "lan.consumePendingJoin" => self.cmd_consume_pending_join().await,
+            "lan.fillWithAi" => self.cmd_fill_with_ai(value).await,
+            "lan.startGame" => self.cmd_start_game(value).await,
+            "lan.sendAction" => self.cmd_send_action(value).await,
+            "lan.endGame" => self.cmd_end_game(value).await,
+            "lan.setBackgroundEnabled" => self.cmd_set_background_enabled(value).await,
+            "lan.dismissFirewallHint" => self.cmd_dismiss_firewall_hint().await,
+            _ => Err(format!("不支持的局域网方法：{method}")),
+        }
+    }
+
+    async fn start_services_locked(&self) {
+        let local_ips = discover_local_ipv4_addrs().await;
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+        // 绑定 HTTP/WS 信令端口：优先 43991，冲突则回退随机空闲端口。
+        let listener = match TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], SIGNAL_PORT))).await {
+            Ok(l) => l,
+            Err(_) => match TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], 0))).await {
+                Ok(l) => l,
+                Err(_) => return,
+            },
+        };
+        let signal_port = listener
+            .local_addr()
+            .map(|a| a.port())
+            .unwrap_or(SIGNAL_PORT);
+
+        let router = self.build_router();
+        let mut http_shutdown = shutdown_rx.clone();
+        let http_task = tokio::spawn(async move {
+            let service = router.into_make_service_with_connect_info::<SocketAddr>();
+            let _ = axum::serve(listener, service)
+                .with_graceful_shutdown(async move {
+                    while !*http_shutdown.borrow() {
+                        if http_shutdown.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                })
+                .await;
+        });
+
+        // 绑定 UDP 自动发现端口：失败时优雅降级（仍可使用手动直连 probePeer）。
+        let udp_sock = bind_discovery_socket(DISCOVERY_PORT).map(Arc::new);
+        let mut tasks = vec![http_task];
+
+        {
+            let mut st = self.0.state.lock().await;
+            st.running = true;
+            st.signal_port = signal_port;
+            st.local_ips = local_ips;
+            st.shutdown_tx = Some(shutdown_tx);
+            st.udp_sock = udp_sock.clone();
+        }
+
+        if let Some(sock) = udp_sock {
+            let engine_recv = self.clone();
+            let sock_recv = sock.clone();
+            let mut recv_shutdown = shutdown_rx.clone();
+            tasks.push(tokio::spawn(async move {
+                let mut buf = [0u8; MAX_UDP_PACKET_BYTES + 1];
+                loop {
+                    tokio::select! {
+                        _ = recv_shutdown.changed() => {
+                            if *recv_shutdown.borrow() {
+                                break;
+                            }
+                        }
+                        res = sock_recv.recv_from(&mut buf) => {
+                            match res {
+                                Ok((len, src)) => {
+                                    engine_recv.handle_udp_datagram(&buf[..len], src).await;
+                                }
+                                Err(_) => {
+                                    tokio::time::sleep(Duration::from_millis(200)).await;
+                                }
+                            }
+                        }
+                    }
+                }
+            }));
+
+            let engine_tx = self.clone();
+            let mut tx_shutdown = shutdown_rx;
+            tasks.push(tokio::spawn(async move {
+                let mut ticker = tokio::time::interval(Duration::from_secs(ANNOUNCE_INTERVAL_SECS));
+                loop {
+                    tokio::select! {
+                        _ = tx_shutdown.changed() => {
+                            if *tx_shutdown.borrow() {
+                                break;
+                            }
+                        }
+                        _ = ticker.tick() => {
+                            engine_tx.prune_stale_peers().await;
+                            let packet = {
+                                let st = engine_tx.0.state.lock().await;
+                                if !st.running {
+                                    continue;
+                                }
+                                build_self_packet(&st, "announce")
+                            };
+                            engine_tx.send_udp_packet(&packet).await;
+                        }
+                    }
+                }
+            }));
+        } else {
+            // UDP 不可用时仍保留节点过期清理任务。
+            let engine_prune = self.clone();
+            let mut prune_shutdown = shutdown_rx;
+            tasks.push(tokio::spawn(async move {
+                let mut ticker = tokio::time::interval(Duration::from_secs(ANNOUNCE_INTERVAL_SECS));
+                loop {
+                    tokio::select! {
+                        _ = prune_shutdown.changed() => {
+                            if *prune_shutdown.borrow() {
+                                break;
+                            }
+                        }
+                        _ = ticker.tick() => {
+                            engine_prune.prune_stale_peers().await;
+                        }
+                    }
+                }
+            }));
+        }
+
+        {
+            let mut st = self.0.state.lock().await;
+            st.tasks = tasks;
+        }
+        let snap = self.snapshot().await;
+        self.emit("state", snap);
+        self.notify_tray_changed();
+    }
+
+    async fn stop_services_locked(&self) {
+        let (bye_packet, udp_sock, shutdown_tx, tasks, plugin_id, had_invite) = {
+            let mut st = self.0.state.lock().await;
+            if !st.running && st.shutdown_tx.is_none() && st.room.is_none() {
+                return;
+            }
+            let bye = build_self_packet(&st, "bye");
+            let sock = st.udp_sock.take();
+            let tx = st.shutdown_tx.take();
+            let tasks = std::mem::take(&mut st.tasks);
+            let plugin_id = st.plugin_id.clone();
+            let had_invite = st.current_invite.take().is_some();
+            st.running = false;
+            st.peers.clear();
+            st.pending_join = None;
+            st.rate_limiter.clear();
+            if st.status == "in_game" {
+                st.status = "idle".to_owned();
+                st.game_key.clear();
+            }
+            (bye, sock, tx, tasks, plugin_id, had_invite)
+        };
+
+        // 先尝试解散房间与取消未决邀请，再发送 bye 广播。
+        let _ = self.leave_room_internal().await;
+        self.0.http_rate_limiter.lock().await.clear();
+        if had_invite {
+            self.emit("invite_closed", json!({ "reason": "stopped" }));
+            self.close_invite_window(&plugin_id);
+        }
+        if let Some(sock) = udp_sock {
+            let ips = { self.0.state.lock().await.local_ips.clone() };
+            send_udp_broadcast_raw(&sock, &ips, &bye_packet).await;
+        }
+        if let Some(tx) = shutdown_tx {
+            let _ = tx.send(true);
+        }
+        for handle in tasks {
+            handle.abort();
+        }
+        let snap = self.snapshot().await;
+        self.emit("state", snap);
+        self.notify_tray_changed();
+    }
+
+    fn build_router(&self) -> Router {
+        Router::new()
+            .route("/lan/info", get(http_lan_info))
+            .route("/lan/invite", post(http_lan_invite))
+            .route("/lan/invite-reply", post(http_lan_invite_reply))
+            .route("/lan/invite-cancel", post(http_lan_invite_cancel))
+            .route("/lan/room-ws", get(http_lan_room_ws))
+            .layer(DefaultBodyLimit::max(MAX_HTTP_BODY_BYTES))
+            .with_state(self.clone())
+    }
+
+    async fn handle_udp_datagram(&self, bytes: &[u8], src: SocketAddr) {
+        if !is_lan_ip(src.ip()) {
+            return;
+        }
+        let my_peer_id = { self.0.state.lock().await.profile.peer_id.clone() };
+        let Some(packet) = parse_udp_packet(bytes, &my_peer_id) else {
+            return;
+        };
+        let src_ip = src.ip().to_canonical().to_string();
+        let (changed, peers_list) = {
+            let mut st = self.0.state.lock().await;
+            if !st.running {
+                return;
+            }
+            if packet.kind == "bye" {
+                let removed = st.peers.remove(&packet.peer_id).is_some();
+                (removed, st.peers.values().cloned().collect::<Vec<_>>())
+            } else {
+                let port = if packet.signal_port == 0 {
+                    SIGNAL_PORT
+                } else {
+                    packet.signal_port
+                };
+                let peer = PeerInfo {
+                    peer_id: packet.peer_id.clone(),
+                    nickname: sanitize_nickname(&packet.nickname),
+                    device_name: sanitize_short(&packet.device_name, 48),
+                    ip: src_ip,
+                    signal_port: port,
+                    status: normalize_status(&packet.status).to_owned(),
+                    game_key: sanitize_short(&packet.game_key, 48),
+                    room_id: sanitize_short(&packet.room_id, 64),
+                    last_seen_ms: now_ms(),
+                    manual: None,
+                };
+                let changed = match st.peers.get(&packet.peer_id) {
+                    Some(prev) => {
+                        prev.nickname != peer.nickname
+                            || prev.status != peer.status
+                            || prev.game_key != peer.game_key
+                            || prev.room_id != peer.room_id
+                            || prev.ip != peer.ip
+                            || prev.signal_port != peer.signal_port
+                    }
+                    None => true,
+                };
+                st.peers.insert(packet.peer_id, peer);
+                (changed, st.peers.values().cloned().collect::<Vec<_>>())
+            }
+        };
+        if changed {
+            self.emit("peers", json!({ "peers": peers_list }));
+            self.notify_tray_changed();
+        }
+    }
+
+    async fn prune_stale_peers(&self) {
+        let now = now_ms();
+        let (removed, peers_list) = {
+            let mut st = self.0.state.lock().await;
+            let before = st.peers.len();
+            st.peers.retain(|_, p| {
+                p.manual.unwrap_or(false) || now.saturating_sub(p.last_seen_ms) <= PEER_STALE_MS
+            });
+            (
+                st.peers.len() != before,
+                st.peers.values().cloned().collect::<Vec<_>>(),
+            )
+        };
+        if removed {
+            self.emit("peers", json!({ "peers": peers_list }));
+            self.notify_tray_changed();
+        }
+    }
+
+    async fn send_udp_packet(&self, packet: &DiscoveryPacket) {
+        let (sock, ips) = {
+            let st = self.0.state.lock().await;
+            (st.udp_sock.clone(), st.local_ips.clone())
+        };
+        if let Some(sock) = sock {
+            send_udp_broadcast_raw(&sock, &ips, packet).await;
+        }
+    }
+
+    async fn cmd_set_profile(&self, value: &Value) -> Result<Value, String> {
+        let mut silent_reply: Option<(IncomingInvite, String, String, String, String, Option<String>)> = None;
+        let (plugin_id, packet, snap, self_peer, muted, theme) = {
+            let mut st = self.0.state.lock().await;
+            let mut persist = false;
+            if let Some(nick) = value.get("nickname").and_then(Value::as_str) {
+                let clean = sanitize_nickname(nick);
+                if !clean.is_empty() && clean != st.profile.nickname {
+                    st.profile.nickname = clean;
+                    persist = true;
+                }
+            }
+            if let Some(muted) = value.get("muted").and_then(Value::as_bool) {
+                if st.profile.muted != muted {
+                    st.profile.muted = muted;
+                    persist = true;
+                }
+                // 热同步当前已打开的邀请弹窗静音状态。
+                if let Some(inv) = &mut st.current_invite {
+                    inv.muted = Some(muted);
+                }
+            }
+            if let Some(theme) = value.get("theme").and_then(Value::as_str) {
+                st.theme = if theme == "light" { "light" } else { "dark" }.to_owned();
+            }
+            if let Some(game_key) = value.get("gameKey").and_then(Value::as_str) {
+                st.game_key = sanitize_short(game_key, 48);
+            }
+            if let Some(raw_status) = value.get("status").and_then(Value::as_str) {
+                if matches!(raw_status, "idle" | "in_game" | "dnd" | "stealth") {
+                    st.status = raw_status.to_owned();
+                    if matches!(raw_status, "dnd" | "stealth" | "in_game") {
+                        if let Some(inv) = st.current_invite.take() {
+                            let (decision, reason) = match raw_status {
+                                "dnd" => ("dnd", Some("dnd".to_owned())),
+                                "stealth" => ("decline", Some("stealth".to_owned())),
+                                _ => ("decline", Some("busy".to_owned())),
+                            };
+                            silent_reply = Some((
+                                inv,
+                                st.profile.peer_id.clone(),
+                                st.profile.nickname.clone(),
+                                st.device_name.clone(),
+                                decision.to_owned(),
+                                reason,
+                            ));
+                        }
+                    }
+                }
+            }
+            if persist {
+                save_profile(&self.0.profile_path, &st.profile);
+            }
+            // 同步自己在房间成员列表中的昵称。
+            let my_id = st.profile.peer_id.clone();
+            let my_nick = st.profile.nickname.clone();
+            if let Some(room) = &mut st.room {
+                if let Some(m) = room.snapshot.members.iter_mut().find(|m| m.peer_id == my_id) {
+                    m.nickname = my_nick;
+                }
+            }
+            let self_peer = build_self_peer(&st);
+            let muted = st.profile.muted;
+            let theme = st.theme.clone();
+            (
+                st.plugin_id.clone(),
+                build_self_packet(&st, "announce"),
+                build_snapshot(&st),
+                self_peer,
+                muted,
+                theme,
+            )
+        };
+
+        if let Some((inv, peer_id, nickname, device_name, decision, reason)) = silent_reply {
+            self.emit(
+                "invite_closed",
+                json!({ "inviteId": inv.invite_id, "reason": reason.clone().unwrap_or_else(|| "busy".to_owned()) }),
+            );
+            self.close_invite_window(&plugin_id);
+            let mut body = json!({
+                "inviteId": inv.invite_id,
+                "roomId": inv.room_id,
+                "peerId": peer_id,
+                "nickname": nickname,
+                "deviceName": device_name,
+                "decision": decision,
+            });
+            if let Some(r) = reason {
+                body["reason"] = json!(r);
+            }
+            self.post_invite_reply_best_effort(&inv.host_ip, inv.host_port, body)
+                .await;
+        }
+
+        self.send_udp_packet(&packet).await;
+        self.emit("state", snap);
+        self.notify_tray_changed();
+        Ok(json!({
+            "ok": true,
+            "selfPeer": self_peer,
+            "muted": muted,
+            "theme": theme,
+        }))
+    }
+
+    async fn cmd_refresh_peers(&self) -> Result<Value, String> {
+        let local_ips = discover_local_ipv4_addrs().await;
+        let (packet, peers) = {
+            let mut st = self.0.state.lock().await;
+            st.local_ips = local_ips;
+            let now = now_ms();
+            st.peers.retain(|_, p| {
+                p.manual.unwrap_or(false) || now.saturating_sub(p.last_seen_ms) <= PEER_STALE_MS
+            });
+            (
+                build_self_packet(&st, "announce"),
+                st.peers.values().cloned().collect::<Vec<_>>(),
+            )
+        };
+        self.send_udp_packet(&packet).await;
+        self.emit("peers", json!({ "peers": peers }));
+        self.notify_tray_changed();
+        Ok(json!({ "peers": peers }))
+    }
+
+    async fn cmd_probe_peer(&self, value: &Value) -> Result<Value, String> {
+        let raw_host = value
+            .get("host")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "请输入对方局域网 IP 地址".to_owned())?;
+        let port = value
+            .get("port")
+            .and_then(Value::as_u64)
+            .filter(|p| *p >= 1 && *p <= 65535)
+            .map(|p| p as u16)
+            .unwrap_or(SIGNAL_PORT);
+
+        let parsed_ip: IpAddr = raw_host
+            .parse()
+            .map_err(|_| "请输入有效的局域网 IPv4 或 IPv6 地址".to_owned())?;
+        if !is_lan_ip(parsed_ip) {
+            return Err("仅允许探测局域网或本机地址".to_owned());
+        }
+        let ip_str = parsed_ip.to_canonical().to_string();
+        let url = format_http_url(&ip_str, port, "/lan/info");
+        let resp = self
+            .0
+            .http_client
+            .get(url)
+            .send()
+            .await
+            .map_err(|_| "无法连接对方信令端口，请检查防火墙或 IP 是否正确".to_owned())?;
+        if !resp.status().is_success() {
+            return Err(format!("探测失败（HTTP {}）", resp.status().as_u16()));
+        }
+        let mut info: PeerInfo = resp
+            .json()
+            .await
+            .map_err(|_| "对方返回的节点信息格式无效".to_owned())?;
+        let my_peer_id = { self.0.state.lock().await.profile.peer_id.clone() };
+        if info.peer_id == my_peer_id {
+            return Err("不能添加自己作为联机对手".to_owned());
+        }
+        info.ip = ip_str;
+        info.signal_port = if info.signal_port == 0 {
+            port
+        } else {
+            info.signal_port
+        };
+        info.nickname = sanitize_nickname(&info.nickname);
+        info.device_name = sanitize_short(&info.device_name, 48);
+        info.status = normalize_status(&info.status).to_owned();
+        info.last_seen_ms = now_ms();
+        info.manual = Some(true);
+
+        let peers = {
+            let mut st = self.0.state.lock().await;
+            st.peers.insert(info.peer_id.clone(), info.clone());
+            st.peers.values().cloned().collect::<Vec<_>>()
+        };
+        self.emit("peers", json!({ "peers": peers }));
+        self.notify_tray_changed();
+        Ok(json!({ "peer": info }))
+    }
+
+    async fn cmd_create_room(&self, value: &Value) -> Result<Value, String> {
+        let has_room = { self.0.state.lock().await.room.is_some() };
+        if has_room {
+            let _ = self.leave_room_internal().await;
+        }
+        let game_key = value
+            .get("gameKey")
+            .and_then(Value::as_str)
+            .map(|s| sanitize_short(s, 48))
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "缺少游戏标识 gameKey".to_owned())?;
+        let game_title = value
+            .get("gameTitle")
+            .and_then(Value::as_str)
+            .map(|s| sanitize_short(s, 48))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| game_key.clone());
+        let max_players = value
+            .get("maxPlayers")
+            .and_then(Value::as_u64)
+            .unwrap_or(2)
+            .clamp(2, 6) as u8;
+
+        let (snapshot, packet) = {
+            let mut st = self.0.state.lock().await;
+            let room_id = Uuid::new_v4().to_string();
+            let room_code = generate_room_code();
+            let room_token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+            let host_ip = st
+                .local_ips
+                .first()
+                .map(|ip| ip.to_string())
+                .unwrap_or_else(|| "127.0.0.1".to_owned());
+            let host_member = RoomMember {
+                peer_id: st.profile.peer_id.clone(),
+                nickname: st.profile.nickname.clone(),
+                device_name: st.device_name.clone(),
+                seat: 0,
+                role: "host".to_owned(),
+                connected: true,
+                is_ai: None,
+                ready: Some(true),
+            };
+            let snapshot = RoomSnapshot {
+                room_id,
+                room_code,
+                room_token,
+                game_key: game_key.clone(),
+                game_title,
+                max_players,
+                host_peer_id: st.profile.peer_id.clone(),
+                host_ip,
+                host_port: st.signal_port,
+                my_role: "host".to_owned(),
+                my_seat: 0,
+                phase: "lobby".to_owned(),
+                round_id: 0,
+                fill_with_ai: false,
+                members: vec![host_member],
+                invites: Vec::new(),
+            };
+            st.game_key = game_key;
+            st.room = Some(RoomState::new_host(snapshot.clone()));
+            (snapshot, build_self_packet(&st, "announce"))
+        };
+
+        self.send_udp_packet(&packet).await;
+        self.emit("room_state", json!({ "room": snapshot }));
+        self.notify_tray_changed();
+        Ok(json!({ "room": snapshot }))
+    }
+
+    async fn leave_room_internal(&self) -> Result<Value, String> {
+        let (cancel_targets, packet) = {
+            let mut st = self.0.state.lock().await;
+            let mut targets = Vec::new();
+            if let Some(mut room) = st.room.take() {
+                if room.snapshot.my_role == "host" {
+                    let close_msg = json!({
+                        "type": "room_closed",
+                        "roomId": room.snapshot.room_id,
+                        "reason": "host_left"
+                    })
+                    .to_string();
+                    room.broadcast_raw(&close_msg, None);
+                    for inv in &room.snapshot.invites {
+                        if matches!(inv.status.as_str(), "sending" | "pending") {
+                            if let Some((ip, port)) = room.invite_targets.get(&inv.invite_id) {
+                                targets.push((
+                                    ip.clone(),
+                                    *port,
+                                    inv.invite_id.clone(),
+                                    room.snapshot.room_id.clone(),
+                                ));
+                            }
+                        }
+                    }
+                } else {
+                    room.abort_guest();
+                }
+            }
+            if st.status == "in_game" {
+                st.status = "idle".to_owned();
+                st.game_key.clear();
+            }
+            st.rate_limiter.clear();
+            (targets, build_self_packet(&st, "announce"))
+        };
+
+        for (ip, port, invite_id, room_id) in cancel_targets {
+            let client = self.0.http_client.clone();
+            tokio::spawn(async move {
+                let url = format_http_url(&ip, port, "/lan/invite-cancel");
+                let _ = client
+                    .post(url)
+                    .json(&json!({
+                        "inviteId": invite_id,
+                        "roomId": room_id,
+                        "reason": "closed"
+                    }))
+                    .send()
+                    .await;
+            });
+        }
+
+        self.send_udp_packet(&packet).await;
+        self.emit("room_state", json!({ "room": Value::Null }));
+        let snap = self.snapshot().await;
+        self.emit("state", snap);
+        self.notify_tray_changed();
+        Ok(json!({ "ok": true }))
+    }
+
+    async fn cmd_invite_peer(&self, value: &Value) -> Result<Value, String> {
+        let peer_id = value
+            .get("peerId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "缺少 target peerId".to_owned())?;
+
+        let (invite, target_ip, target_port, req_body, room_id, room_snap) = {
+            let mut st = self.0.state.lock().await;
+            let peer = st
+                .peers
+                .get(peer_id)
+                .cloned()
+                .ok_or_else(|| "目标玩家已离线或未发现".to_owned())?;
+            let host_peer_id = st.profile.peer_id.clone();
+            let host_name = st.profile.nickname.clone();
+            let host_device = st.device_name.clone();
+            let host_port = st.signal_port;
+            let theme = st.theme.clone();
+            let room = st
+                .room
+                .as_mut()
+                .ok_or_else(|| "请先创建联机房间".to_owned())?;
+            if room.snapshot.my_role != "host" {
+                return Err("只有房主可以发起邀请".to_owned());
+            }
+            if room.snapshot.phase != "lobby" {
+                return Err("当前对局已开始，无法继续邀请".to_owned());
+            }
+            if room.real_member_count() >= room.snapshot.max_players as usize {
+                return Err("房间已满".to_owned());
+            }
+            if room
+                .snapshot
+                .members
+                .iter()
+                .any(|m| m.peer_id == peer.peer_id && !m.is_ai.unwrap_or(false))
+            {
+                return Err("该玩家已在房间内".to_owned());
+            }
+
+            let now = now_ms();
+            let expires_at = now + INVITE_TIMEOUT_MS;
+            let invite_id = Uuid::new_v4().to_string();
+            let invite = OutgoingInvite {
+                invite_id: invite_id.clone(),
+                peer_id: peer.peer_id.clone(),
+                peer_name: peer.nickname.clone(),
+                device_name: peer.device_name.clone(),
+                peer_ip: Some(peer.ip.clone()),
+                status: "sending".to_owned(),
+                reason: None,
+                created_at: now,
+                expires_at,
+            };
+            room.snapshot.invites.retain(|i| i.peer_id != peer.peer_id);
+            room.snapshot.invites.push(invite.clone());
+            room.invite_targets
+                .insert(invite_id.clone(), (peer.ip.clone(), peer.signal_port));
+
+            let body = json!({
+                "inviteId": invite_id,
+                "roomId": room.snapshot.room_id,
+                "roomCode": room.snapshot.room_code,
+                "gameKey": room.snapshot.game_key,
+                "gameTitle": room.snapshot.game_title,
+                "maxPlayers": room.snapshot.max_players,
+                "currentPlayers": room.real_member_count() as u8,
+                "hostPeerId": host_peer_id,
+                "hostName": host_name,
+                "hostDevice": host_device,
+                "hostPort": host_port,
+                "expiresAt": expires_at,
+                "theme": theme,
+            });
+            (
+                invite,
+                peer.ip,
+                peer.signal_port,
+                body,
+                room.snapshot.room_id.clone(),
+                room.snapshot.clone(),
+            )
+        };
+
+        self.emit("invite_status", build_invite_status_payload(&invite));
+        self.emit("room_state", json!({ "room": room_snap }));
+
+        let url = format_http_url(&target_ip, target_port, "/lan/invite");
+        let (final_status, reason) = match self.0.http_client.post(url).json(&req_body).send().await {
+            Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
+                Ok(data) => {
+                    let delivery = data
+                        .get("delivery")
+                        .and_then(Value::as_str)
+                        .unwrap_or("error");
+                    let normalized = match delivery {
+                        "pending" | "busy" | "dnd" | "stealth" | "offline" => delivery,
+                        _ => "error",
+                    };
+                    let reason = data
+                        .get("reason")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    (normalized.to_owned(), reason)
+                }
+                Err(_) => ("error".to_owned(), Some("invalid_response".to_owned())),
+            },
+            Ok(resp) => (
+                "error".to_owned(),
+                Some(format!("http_{}", resp.status().as_u16())),
+            ),
+            Err(_) => ("offline".to_owned(), Some("unreachable".to_owned())),
+        };
+
+        let (updated_invite, updated_room) = {
+            let mut st = self.0.state.lock().await;
+            let mut out = None;
+            let mut rsnap = None;
+            if let Some(room) = &mut st.room {
+                if room.snapshot.room_id == room_id {
+                    if let Some(inv) = room
+                        .snapshot
+                        .invites
+                        .iter_mut()
+                        .find(|i| i.invite_id == invite.invite_id && i.status == "sending")
+                    {
+                        inv.status = final_status.clone();
+                        inv.reason = reason;
+                        out = Some(inv.clone());
+                        rsnap = Some(room.snapshot.clone());
+                    }
+                }
+            }
+            (out, rsnap)
+        };
+
+        let result_invite = updated_invite.unwrap_or(invite);
+        if let Some(rsnap) = updated_room {
+            self.emit("invite_status", build_invite_status_payload(&result_invite));
+            self.emit("room_state", json!({ "room": rsnap }));
+        }
+
+        if result_invite.status == "pending" {
+            let engine = self.clone();
+            let inv_id = result_invite.invite_id.clone();
+            let r_id = room_id;
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(INVITE_TIMEOUT_MS)).await;
+                let changed = {
+                    let mut st = engine.0.state.lock().await;
+                    if let Some(room) = &mut st.room {
+                        if room.snapshot.room_id == r_id {
+                            if let Some(inv) = room
+                                .snapshot
+                                .invites
+                                .iter_mut()
+                                .find(|i| i.invite_id == inv_id && i.status == "pending")
+                            {
+                                inv.status = "timeout".to_owned();
+                                inv.reason = Some("timeout".to_owned());
+                                Some((inv.clone(), room.snapshot.clone()))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                };
+                if let Some((inv, rsnap)) = changed {
+                    engine.emit("invite_status", build_invite_status_payload(&inv));
+                    engine.emit("room_state", json!({ "room": rsnap }));
+                }
+            });
+        }
+
+        Ok(json!({ "invite": result_invite }))
+    }
+
+    async fn cmd_cancel_invite(&self, value: &Value) -> Result<Value, String> {
+        let invite_id = value
+            .get("inviteId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "缺少 inviteId".to_owned())?;
+
+        let (target, room_id, updated) = {
+            let mut st = self.0.state.lock().await;
+            let Some(room) = &mut st.room else {
+                return Ok(json!({ "ok": true }));
+            };
+            let target = room.invite_targets.remove(invite_id);
+            let r_id = room.snapshot.room_id.clone();
+            let mut out = None;
+            if let Some(inv) = room
+                .snapshot
+                .invites
+                .iter_mut()
+                .find(|i| i.invite_id == invite_id)
+            {
+                if matches!(inv.status.as_str(), "sending" | "pending") {
+                    inv.status = "cancelled".to_owned();
+                    inv.reason = Some("cancelled".to_owned());
+                    out = Some((inv.clone(), room.snapshot.clone()));
+                }
+            }
+            (target, r_id, out)
+        };
+
+        if let Some((inv, rsnap)) = updated {
+            self.emit("invite_status", build_invite_status_payload(&inv));
+            self.emit("room_state", json!({ "room": rsnap }));
+        }
+        if let Some((ip, port)) = target {
+            let client = self.0.http_client.clone();
+            let inv_id = invite_id.to_owned();
+            tokio::spawn(async move {
+                let url = format_http_url(&ip, port, "/lan/invite-cancel");
+                let _ = client
+                    .post(url)
+                    .json(&json!({
+                        "inviteId": inv_id,
+                        "roomId": room_id,
+                        "reason": "cancelled"
+                    }))
+                    .send()
+                    .await;
+            });
+        }
+        Ok(json!({ "ok": true }))
+    }
+
+    async fn cmd_reply_invite(&self, value: &Value) -> Result<Value, String> {
+        let invite_id = value
+            .get("inviteId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "缺少 inviteId".to_owned())?;
+        let decision = value
+            .get("decision")
+            .and_then(Value::as_str)
+            .filter(|s| matches!(*s, "accept" | "decline" | "dnd"))
+            .ok_or_else(|| "无效的邀请决策".to_owned())?;
+
+        let (inv, peer_id, nickname, device_name, plugin_id, status_packet) = {
+            let mut st = self.0.state.lock().await;
+            let Some(current) = &st.current_invite else {
+                return Err("该邀请已过期或被取消".to_owned());
+            };
+            if current.invite_id != invite_id {
+                return Err("邀请编号不匹配".to_owned());
+            }
+            let inv = st.current_invite.take().unwrap();
+            let pkt = if decision == "dnd" {
+                st.status = "dnd".to_owned();
+                Some(build_self_packet(&st, "announce"))
+            } else {
+                None
+            };
+            (
+                inv,
+                st.profile.peer_id.clone(),
+                st.profile.nickname.clone(),
+                st.device_name.clone(),
+                st.plugin_id.clone(),
+                pkt,
+            )
+        };
+
+        if let Some(pkt) = status_packet {
+            self.send_udp_packet(&pkt).await;
+            self.notify_tray_changed();
+        }
+
+        let url = format_http_url(&inv.host_ip, inv.host_port, "/lan/invite-reply");
+        let resp = self
+            .0
+            .http_client
+            .post(url)
+            .json(&json!({
+                "inviteId": inv.invite_id,
+                "roomId": inv.room_id,
+                "peerId": peer_id,
+                "nickname": nickname,
+                "deviceName": device_name,
+                "decision": decision,
+            }))
+            .send()
+            .await;
+
+        self.emit(
+            "invite_closed",
+            json!({ "inviteId": inv.invite_id, "decision": decision }),
+        );
+
+        if decision != "accept" {
+            self.close_invite_window(&plugin_id);
+            return Ok(json!({ "ok": true, "accepted": false }));
+        }
+
+        let data: Value = match resp {
+            Ok(r) => match r.json::<Value>().await {
+                Ok(v) => v,
+                Err(_) => {
+                    self.close_invite_window(&plugin_id);
+                    return Ok(json!({
+                        "ok": false,
+                        "accepted": false,
+                        "reason": "invalid_response",
+                        "error": "房主响应格式无效"
+                    }));
+                }
+            },
+            Err(_) => {
+                self.close_invite_window(&plugin_id);
+                return Ok(json!({
+                    "ok": false,
+                    "accepted": false,
+                    "reason": "unreachable",
+                    "error": "无法连接到房主"
+                }));
+            }
+        };
+
+        let accepted = data
+            .get("accepted")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !accepted {
+            let reason = data
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("room_full");
+            let msg = data
+                .get("error")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| match reason {
+                    "room_full" => "房间已满",
+                    "expired" => "邀请已过期",
+                    "cancelled" => "对方已取消邀请",
+                    "unauthorized" => "邀请校验未通过",
+                    "already_started" => "对局已开始",
+                    _ => "无法加入该房间",
+                });
+            self.close_invite_window(&plugin_id);
+            return Ok(json!({
+                "ok": false,
+                "accepted": false,
+                "reason": reason,
+                "error": msg
+            }));
+        }
+
+        let Some(ws_token) = data
+            .get("wsToken")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+        else {
+            self.close_invite_window(&plugin_id);
+            return Ok(json!({
+                "ok": false,
+                "accepted": false,
+                "reason": "invalid_response",
+                "error": "房主未颁发有效的成员凭证"
+            }));
+        };
+        let seat = data.get("seat").and_then(Value::as_u64).unwrap_or(1) as u8;
+        let pending = PendingJoin {
+            room_id: inv.room_id,
+            room_code: inv.room_code,
+            room_token: ws_token,
+            game_key: inv.game_key,
+            game_title: inv.game_title,
+            max_players: inv.max_players,
+            host_peer_id: inv.host_peer_id,
+            host_name: inv.host_name,
+            host_device: inv.host_device,
+            host_ip: inv.host_ip,
+            host_port: inv.host_port,
+            seat,
+        };
+        {
+            let mut st = self.0.state.lock().await;
+            st.pending_join = Some(pending.clone());
+        }
+        // 先广播 pending_join 让已打开的主窗立即入房，再拉起主窗并延迟 450ms 关闭邀请弹窗避免截断提示音。
+        self.emit("pending_join", json!({ "pendingJoin": pending.clone() }));
+        self.spawn_open_window(plugin_id.clone(), "main");
+        self.spawn_close_invite_window_delayed(plugin_id, Duration::from_millis(450));
+        Ok(json!({ "ok": true, "accepted": true, "pendingJoin": pending }))
+    }
+
+    async fn cmd_consume_pending_join(&self) -> Result<Value, String> {
+        let existing_room = { self.0.state.lock().await.room.is_some() };
+        let pending = { self.0.state.lock().await.pending_join.take() };
+        let Some(pj) = pending else {
+            let room_snap = {
+                let st = self.0.state.lock().await;
+                st.room.as_ref().map(|r| r.snapshot.clone())
+            };
+            return Ok(json!({ "pendingJoin": Value::Null, "room": room_snap }));
+        };
+        if existing_room {
+            let _ = self.leave_room_internal().await;
+        }
+
+        let (peer_id, nickname, device_name, room_snap) = {
+            let mut st = self.0.state.lock().await;
+            let my_id = st.profile.peer_id.clone();
+            let my_nick = st.profile.nickname.clone();
+            let my_dev = st.device_name.clone();
+            let members = vec![
+                RoomMember {
+                    peer_id: pj.host_peer_id.clone(),
+                    nickname: pj.host_name.clone(),
+                    device_name: pj.host_device.clone(),
+                    seat: 0,
+                    role: "host".to_owned(),
+                    connected: true,
+                    is_ai: None,
+                    ready: Some(true),
+                },
+                RoomMember {
+                    peer_id: my_id.clone(),
+                    nickname: my_nick.clone(),
+                    device_name: my_dev.clone(),
+                    seat: pj.seat,
+                    role: "guest".to_owned(),
+                    connected: false,
+                    is_ai: None,
+                    ready: Some(true),
+                },
+            ];
+            let snapshot = RoomSnapshot {
+                room_id: pj.room_id.clone(),
+                room_code: pj.room_code.clone(),
+                room_token: pj.room_token.clone(),
+                game_key: pj.game_key.clone(),
+                game_title: pj.game_title.clone(),
+                max_players: pj.max_players,
+                host_peer_id: pj.host_peer_id.clone(),
+                host_ip: pj.host_ip.clone(),
+                host_port: pj.host_port,
+                my_role: "guest".to_owned(),
+                my_seat: pj.seat,
+                phase: "lobby".to_owned(),
+                round_id: 0,
+                fill_with_ai: false,
+                members,
+                invites: Vec::new(),
+            };
+            st.game_key = pj.game_key.clone();
+            st.room = Some(RoomState::new_guest(snapshot.clone()));
+            (my_id, my_nick, my_dev, snapshot)
+        };
+
+        self.start_guest_ws_client(
+            pj.host_ip.clone(),
+            pj.host_port,
+            pj.room_id.clone(),
+            pj.room_token.clone(),
+            peer_id,
+            nickname,
+            device_name,
+        )
+        .await;
+
+        self.emit("room_state", json!({ "room": room_snap }));
+        let snap = self.snapshot().await;
+        self.emit("state", snap);
+        self.notify_tray_changed();
+        Ok(json!({ "pendingJoin": pj, "room": room_snap }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn start_guest_ws_client(
+        &self,
+        host_ip: String,
+        host_port: u16,
+        room_id: String,
+        room_token: String,
+        peer_id: String,
+        nickname: String,
+        device_name: String,
+    ) {
+        let (tx, mut rx) = mpsc::channel::<String>(WS_OUTBOX_CAPACITY);
+        let engine = self.clone();
+        let expected_room_id = room_id.clone();
+        let self_peer_id = peer_id.clone();
+
+        let handle = tokio::spawn(async move {
+            let mut grace_deadline: Option<Instant> = None;
+            let mut attempt: usize = 0;
+
+            loop {
+                // 每次连接/重连前确认仍处于该房间，并携带当前局号与已收序号以支持跨局/漏步恢复。
+                let resume_opt = {
+                    let st = engine.0.state.lock().await;
+                    st.room
+                        .as_ref()
+                        .filter(|r| r.snapshot.room_id == expected_room_id)
+                        .map(|r| (r.snapshot.my_seat, r.snapshot.round_id, r.last_received_seq))
+                };
+                let Some((my_seat, round_id, last_seq)) = resume_opt else {
+                    break;
+                };
+
+                let mut ws_url = match url::Url::parse(&format_ws_url(&host_ip, host_port, "/lan/room-ws")) {
+                    Ok(u) => u,
+                    Err(_) => break,
+                };
+                ws_url
+                    .query_pairs_mut()
+                    .append_pair("roomId", &expected_room_id)
+                    .append_pair("token", &room_token)
+                    .append_pair("peerId", &peer_id)
+                    .append_pair("name", &nickname)
+                    .append_pair("device", &device_name)
+                    .append_pair("roundId", &round_id.to_string())
+                    .append_pair("lastSeq", &last_seq.to_string());
+                let url_str = ws_url.to_string();
+
+                let connect_timeout = match grace_deadline {
+                    Some(deadline) => {
+                        let remaining = deadline.saturating_duration_since(Instant::now());
+                        if remaining.is_zero() {
+                            engine
+                                .finalize_guest_room_closed(
+                                    &expected_room_id,
+                                    "disconnect_timeout",
+                                )
+                                .await;
+                            break;
+                        }
+                        Duration::from_secs(6).min(remaining)
+                    }
+                    None => Duration::from_secs(6),
+                };
+
+                let connect_res = tokio::time::timeout(
+                    connect_timeout,
+                    tokio_tungstenite::connect_async(&url_str),
+                )
+                .await;
+
+                let ws_stream = match connect_res {
+                    Ok(Ok((stream, _))) => stream,
+                    Ok(Err(tokio_tungstenite::tungstenite::Error::Http(resp)))
+                        if matches!(resp.status().as_u16(), 401 | 403 | 404) =>
+                    {
+                        let code = resp.status().as_u16();
+                        engine
+                            .finalize_guest_room_closed(
+                                &expected_room_id,
+                                &format!("rejected_{code}"),
+                            )
+                            .await;
+                        break;
+                    }
+                    _ => {
+                        let now = Instant::now();
+                        let deadline = match grace_deadline {
+                            Some(d) => d,
+                            None => {
+                                let d = now + Duration::from_secs(DISCONNECT_GRACE_SECS);
+                                grace_deadline = Some(d);
+                                engine.emit(
+                                    "peer_left",
+                                    json!({
+                                        "roomId": expected_room_id,
+                                        "peerId": self_peer_id,
+                                        "seat": my_seat,
+                                        "grace": true,
+                                    }),
+                                );
+                                d
+                            }
+                        };
+                        if now >= deadline {
+                            engine
+                                .finalize_guest_room_closed(
+                                    &expected_room_id,
+                                    "disconnect_timeout",
+                                )
+                                .await;
+                            break;
+                        }
+                        let delay_ms = RECONNECT_BACKOFF_MS
+                            .get(attempt)
+                            .copied()
+                            .unwrap_or(3000);
+                        attempt = attempt.saturating_add(1);
+                        let sleep_dur =
+                            Duration::from_millis(delay_ms).min(deadline.saturating_duration_since(now));
+                        tokio::time::sleep(sleep_dur).await;
+                        continue;
+                    }
+                };
+
+                let (mut writer, mut reader) = ws_stream.split();
+                let mut ping_ticker = tokio::time::interval(Duration::from_secs(10));
+                ping_ticker.tick().await;
+                let mut closed_by_host = false;
+                let mut channel_dropped = false;
+
+                loop {
+                    tokio::select! {
+                        _ = ping_ticker.tick() => {
+                            let ping = json!({ "type": "ping", "ts": now_ms() }).to_string();
+                            if writer.send(WsClientMessage::Text(ping.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                        outgoing = rx.recv() => {
+                            match outgoing {
+                                Some(text) => {
+                                    if writer.send(WsClientMessage::Text(text.into())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                None => {
+                                    channel_dropped = true;
+                                    break;
+                                }
+                            }
+                        }
+                        incoming = reader.next() => {
+                            match incoming {
+                                Some(Ok(WsClientMessage::Text(text))) => {
+                                    let raw = text.as_str();
+                                    if raw.len() > MAX_WS_MESSAGE_BYTES {
+                                        continue;
+                                    }
+                                    if let Ok(msg) = serde_json::from_str::<Value>(raw) {
+                                        if engine.handle_guest_ws_message(&expected_room_id, msg).await {
+                                            closed_by_host = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                                Some(Ok(WsClientMessage::Ping(bytes))) => {
+                                    let _ = writer.send(WsClientMessage::Pong(bytes)).await;
+                                }
+                                Some(Ok(WsClientMessage::Close(_))) | Some(Err(_)) | None => break,
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+
+                if closed_by_host || channel_dropped {
+                    break;
+                }
+
+                // 若已被主动 leaveRoom 或切换房间，立即退出不再重连。
+                let current_seat = {
+                    let st = engine.0.state.lock().await;
+                    st.room
+                        .as_ref()
+                        .filter(|r| r.snapshot.room_id == expected_room_id)
+                        .map(|r| r.snapshot.my_seat)
+                };
+                let Some(seat) = current_seat else {
+                    break;
+                };
+
+                // 非预期断线：推 peer_left(grace: true)，进入 25s 退避重连窗口。
+                grace_deadline = Some(Instant::now() + Duration::from_secs(DISCONNECT_GRACE_SECS));
+                attempt = 1;
+                engine.emit(
+                    "peer_left",
+                    json!({
+                        "roomId": expected_room_id,
+                        "peerId": self_peer_id,
+                        "seat": seat,
+                        "grace": true,
+                    }),
+                );
+                tokio::time::sleep(Duration::from_millis(RECONNECT_BACKOFF_MS[0])).await;
+            }
+        });
+
+        let mut st = self.0.state.lock().await;
+        if let Some(room) = &mut st.room {
+            if room.snapshot.room_id == room_id {
+                room.abort_guest();
+                room.guest_tx = Some(tx);
+                room.guest_task = Some(handle);
+            } else {
+                handle.abort();
+            }
+        } else {
+            handle.abort();
+        }
+    }
+
+    async fn finalize_guest_room_closed(&self, expected_room_id: &str, reason: &str) {
+        let packet = {
+            let mut st = self.0.state.lock().await;
+            let matches = st
+                .room
+                .as_ref()
+                .map(|r| r.snapshot.room_id == expected_room_id)
+                .unwrap_or(false);
+            if !matches {
+                return;
+            }
+            if let Some(mut room) = st.room.take() {
+                // 不在此处调用 abort_guest()，避免从 guest_task 自身触发时自杀导致事件丢失。
+                room.guest_tx = None;
+                let _ = room.guest_task.take();
+            }
+            if st.status == "in_game" {
+                st.status = "idle".to_owned();
+                st.game_key.clear();
+            }
+            st.rate_limiter.clear();
+            build_self_packet(&st, "announce")
+        };
+        self.send_udp_packet(&packet).await;
+        self.emit(
+            "room_closed",
+            json!({ "roomId": expected_room_id, "reason": reason }),
+        );
+        self.emit("room_state", json!({ "room": Value::Null }));
+        let snap = self.snapshot().await;
+        self.emit("state", snap);
+        self.notify_tray_changed();
+    }
+
+    async fn handle_guest_ws_message(&self, expected_room_id: &str, msg: Value) -> bool {
+        let msg_type = msg.get("type").and_then(Value::as_str).unwrap_or("");
+        match msg_type {
+            "room_state" => {
+                if let Some(remote_room) = msg.get("room") {
+                    let parsed = serde_json::from_value::<RoomSnapshot>(remote_room.clone()).ok();
+                    if let Some(rs) = parsed {
+                        let updated = {
+                            let mut st = self.0.state.lock().await;
+                            let my_id = st.profile.peer_id.clone();
+                            if let Some(room) = &mut st.room {
+                                if room.snapshot.room_id == expected_room_id {
+                                    let viewer = normalize_room_for_peer(
+                                        rs,
+                                        &my_id,
+                                        room.snapshot.my_seat,
+                                        &room.snapshot.room_token,
+                                        &room.snapshot.host_ip,
+                                        room.snapshot.host_port,
+                                    );
+                                    if viewer.phase == "lobby" {
+                                        room.reset_round_buffer();
+                                    }
+                                    room.round_id = viewer.round_id;
+                                    room.snapshot = viewer.clone();
+                                    Some(viewer)
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(viewer) = updated {
+                            self.emit("room_state", json!({ "room": viewer }));
+                        }
+                    }
+                }
+            }
+            "game_start" => {
+                let init_data = msg.get("initData").cloned().unwrap_or(Value::Null);
+                let ts = msg
+                    .get("ts")
+                    .cloned()
+                    .unwrap_or_else(|| json!(now_ms()));
+                let recovered = msg
+                    .get("recovered")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let remote_room = msg
+                    .get("room")
+                    .and_then(|v| serde_json::from_value::<RoomSnapshot>(v.clone()).ok());
+                let msg_round_id = msg.get("roundId").and_then(Value::as_u64);
+                let updated = {
+                    let mut st = self.0.state.lock().await;
+                    let my_id = st.profile.peer_id.clone();
+                    let next_room = if let Some(room) = &mut st.room {
+                        if room.snapshot.room_id == expected_room_id {
+                            let base = remote_room.unwrap_or_else(|| room.snapshot.clone());
+                            let next_round_id = msg_round_id.unwrap_or(base.round_id);
+                            let mut viewer = normalize_room_for_peer(
+                                base,
+                                &my_id,
+                                room.snapshot.my_seat,
+                                &room.snapshot.room_token,
+                                &room.snapshot.host_ip,
+                                room.snapshot.host_port,
+                            );
+                            if next_round_id != room.snapshot.round_id
+                                || room.snapshot.phase != "playing"
+                            {
+                                room.reset_round_buffer();
+                            }
+                            viewer.phase = "playing".to_owned();
+                            viewer.round_id = next_round_id;
+                            room.round_id = next_round_id;
+                            room.active_init_data = Some(init_data.clone());
+                            room.active_start_ts = ts.as_u64();
+                            room.snapshot = viewer.clone();
+                            Some(viewer)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(viewer) = next_room {
+                        st.status = "in_game".to_owned();
+                        st.game_key = viewer.game_key.clone();
+                        Some((viewer, build_self_packet(&st, "announce")))
+                    } else {
+                        None
+                    }
+                };
+                if let Some((viewer_room, packet)) = updated {
+                    self.send_udp_packet(&packet).await;
+                    self.emit(
+                        "game_start",
+                        json!({
+                            "roomId": viewer_room.room_id,
+                            "roundId": viewer_room.round_id,
+                            "recovered": recovered,
+                            "gameKey": viewer_room.game_key,
+                            "fillWithAi": viewer_room.fill_with_ai,
+                            "initData": init_data,
+                            "room": viewer_room,
+                            "ts": ts,
+                        }),
+                    );
+                    self.emit("room_state", json!({ "room": viewer_room }));
+                    self.notify_tray_changed();
+                }
+            }
+            "game_action" => {
+                let should_emit = {
+                    let mut st = self.0.state.lock().await;
+                    if let Some(room) = &mut st.room {
+                        if room.snapshot.room_id == expected_room_id {
+                            let msg_round = msg.get("roundId").and_then(Value::as_u64).unwrap_or(0);
+                            let msg_seq = msg.get("seq").and_then(Value::as_u64).unwrap_or(0);
+                            let cur_round = room.snapshot.round_id;
+                            if msg_round > 0 && cur_round > 0 && msg_round < cur_round {
+                                false
+                            } else if msg_round == cur_round && msg_seq > 0 {
+                                if msg_seq <= room.last_received_seq {
+                                    false
+                                } else {
+                                    room.last_received_seq = msg_seq;
+                                    true
+                                }
+                            } else {
+                                true
+                            }
+                        } else {
+                            false
+                        }
+                    } else {
+                        true
+                    }
+                };
+                if should_emit {
+                    self.emit("game_action", msg);
+                }
+            }
+            "game_end" => {
+                let reason = msg
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("ended")
+                    .to_owned();
+                let ts = msg
+                    .get("ts")
+                    .cloned()
+                    .unwrap_or_else(|| json!(now_ms()));
+                let msg_round_id = msg.get("roundId").and_then(Value::as_u64);
+                let remote_room = msg
+                    .get("room")
+                    .and_then(|v| serde_json::from_value::<RoomSnapshot>(v.clone()).ok());
+                let updated = {
+                    let mut st = self.0.state.lock().await;
+                    let my_id = st.profile.peer_id.clone();
+                    let next_room = if let Some(room) = &mut st.room {
+                        if room.snapshot.room_id == expected_room_id {
+                            let base = remote_room.unwrap_or_else(|| room.snapshot.clone());
+                            let mut viewer = normalize_room_for_peer(
+                                base,
+                                &my_id,
+                                room.snapshot.my_seat,
+                                &room.snapshot.room_token,
+                                &room.snapshot.host_ip,
+                                room.snapshot.host_port,
+                            );
+                            if let Some(r) = msg_round_id {
+                                viewer.round_id = r;
+                            }
+                            viewer.phase = "lobby".to_owned();
+                            room.round_id = viewer.round_id;
+                            room.reset_round_buffer();
+                            room.snapshot = viewer.clone();
+                            Some(viewer)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(viewer) = next_room {
+                        if st.status == "in_game" {
+                            st.status = "idle".to_owned();
+                        }
+                        Some((viewer, build_self_packet(&st, "announce")))
+                    } else {
+                        None
+                    }
+                };
+                if let Some((viewer_room, packet)) = updated {
+                    self.send_udp_packet(&packet).await;
+                    self.emit(
+                        "game_end",
+                        json!({
+                            "roomId": viewer_room.room_id,
+                            "roundId": viewer_room.round_id,
+                            "reason": reason,
+                            "room": viewer_room,
+                            "ts": ts,
+                        }),
+                    );
+                    self.emit("room_state", json!({ "room": viewer_room }));
+                    self.notify_tray_changed();
+                }
+            }
+            "peer_left" => {
+                self.emit("peer_left", msg);
+            }
+            "room_closed" => {
+                let reason = msg
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("host_closed")
+                    .to_owned();
+                self.finalize_guest_room_closed(expected_room_id, &reason)
+                    .await;
+                return true;
+            }
+            "pong" => {}
+            _ => {}
+        }
+        false
+    }
+
+    async fn cmd_fill_with_ai(&self, value: &Value) -> Result<Value, String> {
+        let fill = value.get("fill").and_then(Value::as_bool).unwrap_or(false);
+        let room_snap = {
+            let mut st = self.0.state.lock().await;
+            let room = st
+                .room
+                .as_mut()
+                .ok_or_else(|| "当前不在房间内".to_owned())?;
+            if room.snapshot.my_role != "host" {
+                return Err("只有房主可以切换 AI 补位".to_owned());
+            }
+            room.snapshot.fill_with_ai = fill;
+            let snap = room.snapshot.clone();
+            room.broadcast_room_state(None);
+            snap
+        };
+        self.emit("room_state", json!({ "room": room_snap }));
+        Ok(json!({ "room": room_snap }))
+    }
+
+    async fn cmd_start_game(&self, value: &Value) -> Result<Value, String> {
+        let init_data = value.get("initData").cloned().unwrap_or(Value::Null);
+        let (room_snap, start_msg, packet) = {
+            let mut st = self.0.state.lock().await;
+            let room = st
+                .room
+                .as_mut()
+                .ok_or_else(|| "当前不在房间内".to_owned())?;
+            if room.snapshot.my_role != "host" {
+                return Err("只有房主可以开始对局".to_owned());
+            }
+            let connected_real = room.connected_real_count();
+            if !room.snapshot.fill_with_ai && connected_real < 2 {
+                return Err("至少需要 2 名已连接玩家，或开启 AI 补位".to_owned());
+            }
+            if room.snapshot.fill_with_ai && connected_real < 1 {
+                return Err("房间内没有已连接玩家".to_owned());
+            }
+            // 支持 lobby 开局以及 playing 状态下联机重开本局：保留已连接真人并按需补齐/复用 AI 座位。
+            if room.snapshot.fill_with_ai {
+                let taken_real: HashSet<u8> = room
+                    .snapshot
+                    .members
+                    .iter()
+                    .filter(|m| !m.is_ai.unwrap_or(false))
+                    .map(|m| m.seat)
+                    .collect();
+                room.snapshot
+                    .members
+                    .retain(|m| !m.is_ai.unwrap_or(false) || !taken_real.contains(&m.seat));
+                let existing_ai: HashSet<u8> = room
+                    .snapshot
+                    .members
+                    .iter()
+                    .filter(|m| m.is_ai.unwrap_or(false))
+                    .map(|m| m.seat)
+                    .collect();
+                for seat in 0..room.snapshot.max_players {
+                    if !taken_real.contains(&seat) && !existing_ai.contains(&seat) {
+                        room.snapshot.members.push(RoomMember {
+                            peer_id: format!("ai-seat-{}", seat),
+                            nickname: format!("AI 电脑 {}", seat + 1),
+                            device_name: "AI 托管".to_owned(),
+                            seat,
+                            role: "guest".to_owned(),
+                            connected: true,
+                            is_ai: Some(true),
+                            ready: Some(true),
+                        });
+                    }
+                }
+                room.snapshot.members.sort_by_key(|m| m.seat);
+            } else {
+                room.snapshot.members.retain(|m| !m.is_ai.unwrap_or(false));
+            }
+
+            room.round_id = room.round_id.saturating_add(1);
+            room.snapshot.round_id = room.round_id;
+            room.snapshot.phase = "playing".to_owned();
+            room.reset_round_buffer();
+            let ts = now_ms();
+            room.active_init_data = Some(init_data.clone());
+            room.active_start_ts = Some(ts);
+            let snap = room.snapshot.clone();
+            let start_payload = json!({
+                "type": "game_start",
+                "roomId": snap.room_id,
+                "roundId": snap.round_id,
+                "gameKey": snap.game_key,
+                "fillWithAi": snap.fill_with_ai,
+                "initData": init_data,
+                "room": snap,
+                "ts": ts,
+            });
+            room.broadcast_game_start(&init_data, ts);
+            room.broadcast_room_state(None);
+
+            st.status = "in_game".to_owned();
+            st.game_key = snap.game_key.clone();
+            (snap, start_payload, build_self_packet(&st, "announce"))
+        };
+        self.send_udp_packet(&packet).await;
+        self.emit("game_start", start_msg);
+        self.emit("room_state", json!({ "room": room_snap }));
+        self.notify_tray_changed();
+        Ok(json!({ "room": room_snap }))
+    }
+
+    async fn cmd_send_action(&self, value: &Value) -> Result<Value, String> {
+        let action_type = value
+            .get("actionType")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "缺少 actionType".to_owned())?;
+        let payload = value.get("payload").cloned().unwrap_or(Value::Null);
+        let target_key = extract_rate_limit_target_key(&payload);
+
+        let guest_tx_opt = {
+            let mut st = self.0.state.lock().await;
+            let my_id = st.profile.peer_id.clone();
+            if !st.rate_limiter.allow(&my_id, action_type, target_key) {
+                return Ok(json!({ "ok": true, "throttled": true }));
+            }
+            let room = st
+                .room
+                .as_mut()
+                .ok_or_else(|| "当前不在联机房间内".to_owned())?;
+            if room.snapshot.my_role == "host" {
+                let is_playing = room.snapshot.phase == "playing";
+                let round_id = room.round_id;
+                let seq = if is_playing { room.next_action_seq } else { 0 };
+                let msg = json!({
+                    "type": "game_action",
+                    "roomId": room.snapshot.room_id,
+                    "roundId": round_id,
+                    "seq": seq,
+                    "fromPeerId": my_id,
+                    "fromSeat": room.snapshot.my_seat,
+                    "actionType": action_type,
+                    "payload": payload,
+                    "ts": now_ms(),
+                })
+                .to_string();
+                if msg.len() > MAX_WS_MESSAGE_BYTES {
+                    return Err("联机动作数据包过大".to_owned());
+                }
+                if is_playing {
+                    room.next_action_seq = room.next_action_seq.saturating_add(1);
+                    room.record_action(round_id, seq, msg.clone());
+                }
+                room.broadcast_raw(&msg, Some(&my_id));
+                None
+            } else {
+                let msg = json!({
+                    "type": "game_action",
+                    "actionType": action_type,
+                    "payload": payload,
+                    "ts": now_ms(),
+                })
+                .to_string();
+                if msg.len() > MAX_WS_MESSAGE_BYTES {
+                    return Err("联机动作数据包过大".to_owned());
+                }
+                let tx = room
+                    .guest_tx
+                    .clone()
+                    .ok_or_else(|| "尚未连接到房主房间通道".to_owned())?;
+                Some((tx, msg))
+            }
+        };
+
+        if let Some((tx, msg)) = guest_tx_opt {
+            tx.try_send(msg)
+                .map_err(|_| "房间通道拥堵，请稍后再试".to_owned())?;
+        }
+        Ok(json!({ "ok": true }))
+    }
+
+    async fn cmd_end_game(&self, value: &Value) -> Result<Value, String> {
+        let reason = value
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or("ended")
+            .to_owned();
+        let (room_snap, end_msg, packet) = {
+            let mut st = self.0.state.lock().await;
+            let room = st
+                .room
+                .as_mut()
+                .ok_or_else(|| "当前不在房间内".to_owned())?;
+            if room.snapshot.my_role != "host" {
+                return Err("只有房主可以结束对局".to_owned());
+            }
+            room.snapshot.phase = "lobby".to_owned();
+            // 回到大厅后清理临时 AI 成员与本局动作缓冲，确保后续仍可正常邀请真人入座。
+            room.snapshot.members.retain(|m| !m.is_ai.unwrap_or(false));
+            room.reset_round_buffer();
+            let ts = now_ms();
+            let snap = room.snapshot.clone();
+            let end_payload = json!({
+                "type": "game_end",
+                "roomId": snap.room_id,
+                "roundId": snap.round_id,
+                "reason": reason,
+                "room": snap,
+                "ts": ts,
+            });
+            room.broadcast_game_end(&reason, ts);
+            room.broadcast_room_state(None);
+
+            if st.status == "in_game" {
+                st.status = "idle".to_owned();
+            }
+            (snap, end_payload, build_self_packet(&st, "announce"))
+        };
+        self.send_udp_packet(&packet).await;
+        self.emit("game_end", end_msg);
+        self.emit("room_state", json!({ "room": room_snap }));
+        self.notify_tray_changed();
+        Ok(json!({ "room": room_snap }))
+    }
+
+    async fn cmd_set_background_enabled(&self, value: &Value) -> Result<Value, String> {
+        let enabled = value
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        // 仅持久化配置；实际服务启停由 dynamic_plugins.rs 持 lan_sync_lock 串行调用 set_plugin_context，避免竞态。
+        let snap = {
+            let mut st = self.0.state.lock().await;
+            st.profile.background_enabled = enabled;
+            save_profile(&self.0.profile_path, &st.profile);
+            build_snapshot(&st)
+        };
+        self.emit("state", snap);
+        self.notify_tray_changed();
+        Ok(json!({ "ok": true, "enabled": enabled }))
+    }
+
+    async fn cmd_dismiss_firewall_hint(&self) -> Result<Value, String> {
+        let mut st = self.0.state.lock().await;
+        st.profile.firewall_hint_dismissed = true;
+        save_profile(&self.0.profile_path, &st.profile);
+        Ok(json!({ "ok": true }))
+    }
+
+    async fn post_invite_reply_best_effort(&self, host_ip: &str, host_port: u16, body: Value) {
+        let client = self.0.http_client.clone();
+        let url = format_http_url(host_ip, host_port, "/lan/invite-reply");
+        tokio::spawn(async move {
+            let _ = client.post(url).json(&body).send().await;
+        });
+    }
+}
+
+// ======================= HTTP / WS 路由处理器 =======================
+
+async fn http_lan_info(
+    State(engine): State<LanArcade>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+) -> impl IntoResponse {
+    if !is_lan_ip(addr.ip()) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "仅允许局域网访问" })),
+        );
+    }
+    if !engine.check_http_rate_limit(addr.ip()).await {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "error": "请求过于频繁" })),
+        );
+    }
+    let st = engine.0.state.lock().await;
+    let ip = st
+        .local_ips
+        .first()
+        .map(|i| i.to_string())
+        .unwrap_or_else(|| "127.0.0.1".to_owned());
+    let info = PeerInfo {
+        peer_id: st.profile.peer_id.clone(),
+        nickname: st.profile.nickname.clone(),
+        device_name: st.device_name.clone(),
+        ip,
+        signal_port: st.signal_port,
+        status: st.status.clone(),
+        game_key: st.game_key.clone(),
+        room_id: st
+            .room
+            .as_ref()
+            .map(|r| r.snapshot.room_id.clone())
+            .unwrap_or_default(),
+        last_seen_ms: now_ms(),
+        manual: None,
+    };
+    (StatusCode::OK, Json(json!(info)))
+}
+
+async fn http_lan_invite(
+    State(engine): State<LanArcade>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Json(payload): Json<InviteRequestPayload>,
+) -> impl IntoResponse {
+    if !is_lan_ip(addr.ip()) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "ok": false, "delivery": "offline", "reason": "non_lan" })),
+        );
+    }
+    if !engine.check_http_rate_limit(addr.ip()).await {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "ok": false, "delivery": "error", "reason": "rate_limited" })),
+        );
+    }
+    let host_ip = addr.ip().to_canonical().to_string();
+    let (delivery, plugin_id, incoming) = {
+        let mut st = engine.0.state.lock().await;
+        if st.status == "dnd" {
+            return (
+                StatusCode::OK,
+                Json(json!({ "ok": true, "delivery": "dnd", "reason": "dnd" })),
+            );
+        }
+        if st.status == "stealth" {
+            return (
+                StatusCode::OK,
+                Json(json!({ "ok": true, "delivery": "stealth", "reason": "stealth" })),
+            );
+        }
+        if st.status != "idle" || st.room.is_some() || st.current_invite.is_some() {
+            return (
+                StatusCode::OK,
+                Json(json!({ "ok": true, "delivery": "busy", "reason": "busy" })),
+            );
+        }
+        let inv = IncomingInvite {
+            invite_id: payload.invite_id.clone(),
+            room_id: payload.room_id.clone(),
+            room_code: sanitize_short(&payload.room_code, 16),
+            game_key: sanitize_short(&payload.game_key, 48),
+            game_title: sanitize_short(&payload.game_title, 48),
+            max_players: payload.max_players.clamp(2, 6),
+            current_players: payload.current_players,
+            host_peer_id: sanitize_short(&payload.host_peer_id, 64),
+            host_name: sanitize_nickname(&payload.host_name),
+            host_device: sanitize_short(&payload.host_device, 48),
+            host_ip,
+            host_port: payload.host_port,
+            expires_at: if payload.expires_at > 0 {
+                payload.expires_at
+            } else {
+                now_ms() + INVITE_TIMEOUT_MS
+            },
+            // 始终采用受邀本机（接收方）当前的 theme 与 muted，确保弹窗展示及提示音一致。
+            theme: Some(st.theme.clone()),
+            muted: Some(st.profile.muted),
+        };
+        st.current_invite = Some(inv.clone());
+        ("pending", st.plugin_id.clone(), inv)
+    };
+
+    engine.emit("invite_incoming", json!({ "invite": incoming }));
+    engine.spawn_open_window(plugin_id.clone(), "invite");
+
+    // 受邀端 30s 超时清理并自动关闭邀请弹窗。
+    let engine_timeout = engine.clone();
+    let inv_id = incoming.invite_id.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(INVITE_TIMEOUT_MS)).await;
+        let expired = {
+            let mut st = engine_timeout.0.state.lock().await;
+            if st
+                .current_invite
+                .as_ref()
+                .map(|i| i.invite_id == inv_id)
+                .unwrap_or(false)
+            {
+                st.current_invite.take()
+            } else {
+                None
+            }
+        };
+        if expired.is_some() {
+            engine_timeout.emit(
+                "invite_closed",
+                json!({ "inviteId": inv_id, "reason": "timeout" }),
+            );
+            engine_timeout.close_invite_window(&plugin_id);
+        }
+    });
+
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "delivery": delivery })),
+    )
+}
+
+async fn http_lan_invite_reply(
+    State(engine): State<LanArcade>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Json(payload): Json<InviteReplyPayload>,
+) -> impl IntoResponse {
+    if !is_lan_ip(addr.ip()) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "ok": false,
+                "accepted": false,
+                "reason": "unauthorized",
+                "error": "仅允许局域网访问"
+            })),
+        );
+    }
+    if !engine.check_http_rate_limit(addr.ip()).await {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({
+                "ok": false,
+                "accepted": false,
+                "reason": "rate_limited",
+                "error": "请求过于频繁"
+            })),
+        );
+    }
+
+    let (http_status, response_json, emit_invite, emit_room) = {
+        let mut st = engine.0.state.lock().await;
+        let Some(room) = &mut st.room else {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "ok": false,
+                    "accepted": false,
+                    "reason": "invalid_invite",
+                    "error": "房间不存在或已关闭"
+                })),
+            );
+        };
+        if room.snapshot.my_role != "host" || room.snapshot.room_id != payload.room_id {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "ok": false,
+                    "accepted": false,
+                    "reason": "unauthorized",
+                    "error": "房间不匹配或无权操作"
+                })),
+            );
+        }
+
+        // 在同一临界区内原子完成邀请记录、身份、来源 IP、状态与过期时间校验。
+        let fallback_target_ip = room
+            .invite_targets
+            .get(&payload.invite_id)
+            .map(|(ip, _)| ip.clone());
+        let Some(inv_idx) = room
+            .snapshot
+            .invites
+            .iter()
+            .position(|i| i.invite_id == payload.invite_id)
+        else {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "ok": false,
+                    "accepted": false,
+                    "reason": "unauthorized",
+                    "error": "未找到对应的邀请记录"
+                })),
+            );
+        };
+        {
+            let inv = &room.snapshot.invites[inv_idx];
+            if inv.peer_id != payload.peer_id {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "ok": false,
+                        "accepted": false,
+                        "reason": "unauthorized",
+                        "error": "受邀人身份不匹配"
+                    })),
+                );
+            }
+            let expected_ip = inv
+                .peer_ip
+                .as_deref()
+                .or(fallback_target_ip.as_deref());
+            let ip_ok = expected_ip
+                .map(|ip| ips_match(ip, addr.ip()))
+                .unwrap_or(false);
+            if !ip_ok {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "ok": false,
+                        "accepted": false,
+                        "reason": "unauthorized",
+                        "error": "来源 IP 与受邀人不匹配"
+                    })),
+                );
+            }
+            match inv.status.as_str() {
+                "sending" | "pending" => {}
+                "cancelled" => {
+                    return (
+                        StatusCode::OK,
+                        Json(json!({
+                            "ok": false,
+                            "accepted": false,
+                            "reason": "cancelled",
+                            "error": "邀请已取消"
+                        })),
+                    );
+                }
+                "timeout" => {
+                    return (
+                        StatusCode::OK,
+                        Json(json!({
+                            "ok": false,
+                            "accepted": false,
+                            "reason": "expired",
+                            "error": "邀请已过期"
+                        })),
+                    );
+                }
+                _ => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({
+                            "ok": false,
+                            "accepted": false,
+                            "reason": "invalid_invite",
+                            "error": "邀请已处理或已失效"
+                        })),
+                    );
+                }
+            }
+        }
+
+        if now_ms() > room.snapshot.invites[inv_idx].expires_at {
+            room.invite_targets.remove(&payload.invite_id);
+            let inv = &mut room.snapshot.invites[inv_idx];
+            inv.status = "timeout".to_owned();
+            inv.reason = Some("timeout".to_owned());
+            let out_inv = inv.clone();
+            (
+                StatusCode::OK,
+                json!({
+                    "ok": false,
+                    "accepted": false,
+                    "reason": "expired",
+                    "error": "邀请已过期"
+                }),
+                Some(out_inv),
+                Some(room.snapshot.clone()),
+            )
+        } else if !matches!(payload.decision.as_str(), "accept" | "decline" | "dnd") {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "ok": false,
+                    "accepted": false,
+                    "reason": "invalid_invite",
+                    "error": "无效的邀请决策"
+                })),
+            );
+        } else {
+            room.invite_targets.remove(&payload.invite_id);
+            if payload.decision != "accept" {
+                let status = if payload.decision == "dnd" {
+                    "dnd"
+                } else {
+                    "declined"
+                };
+                let inv = &mut room.snapshot.invites[inv_idx];
+                inv.status = status.to_owned();
+                inv.reason = payload.reason.clone().or_else(|| Some(status.to_owned()));
+                let out_inv = inv.clone();
+                (
+                    StatusCode::OK,
+                    json!({ "ok": true, "accepted": false, "reason": status }),
+                    Some(out_inv),
+                    Some(room.snapshot.clone()),
+                )
+            } else if room.snapshot.phase != "lobby" {
+                let inv = &mut room.snapshot.invites[inv_idx];
+                inv.status = "error".to_owned();
+                inv.reason = Some("already_started".to_owned());
+                let out_inv = inv.clone();
+                (
+                    StatusCode::OK,
+                    json!({
+                        "ok": false,
+                        "accepted": false,
+                        "reason": "already_started",
+                        "error": "对局已开始"
+                    }),
+                    Some(out_inv),
+                    Some(room.snapshot.clone()),
+                )
+            } else if let Some(existing) = room
+                .snapshot
+                .members
+                .iter()
+                .find(|m| m.peer_id == payload.peer_id && !m.is_ai.unwrap_or(false))
+            {
+                let seat = existing.seat;
+                let ws_token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+                room.member_auth.insert(
+                    payload.peer_id.clone(),
+                    MemberAuth {
+                        token: ws_token.clone(),
+                        bound_ip: addr.ip().to_canonical().to_string(),
+                    },
+                );
+                let inv = &mut room.snapshot.invites[inv_idx];
+                inv.status = "accepted".to_owned();
+                inv.reason = None;
+                let out_inv = inv.clone();
+                let snap = room.snapshot.clone();
+                let viewer = viewer_room_snapshot(&snap, &payload.peer_id);
+                (
+                    StatusCode::OK,
+                    json!({ "ok": true, "accepted": true, "seat": seat, "wsToken": ws_token, "room": viewer }),
+                    Some(out_inv),
+                    Some(snap),
+                )
+            } else if let Some(seat) = room.find_free_seat() {
+                // 原子锁座：在持锁期间完成查空位、写入成员并颁发绑定成员与来源 IP 的专属 WS 凭证。
+                room.snapshot
+                    .members
+                    .retain(|m| !(m.is_ai.unwrap_or(false) && m.seat == seat));
+                let peer_id_clean = sanitize_short(&payload.peer_id, 64);
+                let member = RoomMember {
+                    peer_id: peer_id_clean.clone(),
+                    nickname: sanitize_nickname(&payload.nickname),
+                    device_name: sanitize_short(&payload.device_name, 48),
+                    seat,
+                    role: "guest".to_owned(),
+                    connected: false,
+                    is_ai: None,
+                    ready: Some(true),
+                };
+                room.snapshot.members.push(member);
+                room.snapshot.members.sort_by_key(|m| m.seat);
+                let ws_token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+                room.member_auth.insert(
+                    peer_id_clean,
+                    MemberAuth {
+                        token: ws_token.clone(),
+                        bound_ip: addr.ip().to_canonical().to_string(),
+                    },
+                );
+                let inv = &mut room.snapshot.invites[inv_idx];
+                inv.status = "accepted".to_owned();
+                inv.reason = None;
+                let out_inv = inv.clone();
+                let snap = room.snapshot.clone();
+                let viewer = viewer_room_snapshot(&snap, &payload.peer_id);
+                room.broadcast_room_state(None);
+                (
+                    StatusCode::OK,
+                    json!({ "ok": true, "accepted": true, "seat": seat, "wsToken": ws_token, "room": viewer }),
+                    Some(out_inv),
+                    Some(snap),
+                )
+            } else {
+                let inv = &mut room.snapshot.invites[inv_idx];
+                inv.status = "room_full".to_owned();
+                inv.reason = Some("room_full".to_owned());
+                let out_inv = inv.clone();
+                (
+                    StatusCode::OK,
+                    json!({
+                        "ok": false,
+                        "accepted": false,
+                        "reason": "room_full",
+                        "error": "房间已满"
+                    }),
+                    Some(out_inv),
+                    Some(room.snapshot.clone()),
+                )
+            }
+        }
+    };
+
+    if let Some(inv) = emit_invite {
+        engine.emit("invite_status", build_invite_status_payload(&inv));
+    }
+    if let Some(rsnap) = emit_room {
+        engine.emit("room_state", json!({ "room": rsnap }));
+    }
+    (http_status, Json(response_json))
+}
+
+async fn http_lan_invite_cancel(
+    State(engine): State<LanArcade>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Json(payload): Json<InviteCancelPayload>,
+) -> impl IntoResponse {
+    if !is_lan_ip(addr.ip()) {
+        return (StatusCode::FORBIDDEN, Json(json!({ "ok": false })));
+    }
+    if !engine.check_http_rate_limit(addr.ip()).await {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "ok": false, "reason": "rate_limited" })),
+        );
+    }
+    let (matched, plugin_id) = {
+        let mut st = engine.0.state.lock().await;
+        let is_match = st
+            .current_invite
+            .as_ref()
+            .map(|i| {
+                i.invite_id == payload.invite_id
+                    && (payload.room_id.is_empty() || i.room_id == payload.room_id)
+                    && ips_match(&i.host_ip, addr.ip())
+            })
+            .unwrap_or(false);
+        if is_match {
+            st.current_invite = None;
+        }
+        (is_match, st.plugin_id.clone())
+    };
+    if matched {
+        engine.emit(
+            "invite_closed",
+            json!({
+                "inviteId": payload.invite_id,
+                "reason": payload.reason.unwrap_or_else(|| "cancelled".to_owned())
+            }),
+        );
+        engine.close_invite_window(&plugin_id);
+    }
+    (StatusCode::OK, Json(json!({ "ok": true })))
+}
+
+async fn http_lan_room_ws(
+    State(engine): State<LanArcade>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(query): Query<RoomWsQuery>,
+    ws: WebSocketUpgrade,
+) -> impl IntoResponse {
+    if !is_lan_ip(addr.ip()) {
+        return (StatusCode::FORBIDDEN, "仅允许局域网连接").into_response();
+    }
+    if !engine.check_http_rate_limit(addr.ip()).await {
+        return (StatusCode::TOO_MANY_REQUESTS, "请求过于频繁").into_response();
+    }
+
+    let (tx, rx) = mpsc::channel::<String>(WS_OUTBOX_CAPACITY);
+    let validation = {
+        let mut st = engine.0.state.lock().await;
+        let Some(room) = &mut st.room else {
+            return (StatusCode::NOT_FOUND, "房间不存在").into_response();
+        };
+        if room.snapshot.my_role != "host" || room.snapshot.room_id != query.room_id {
+            return (StatusCode::FORBIDDEN, "房间凭证无效").into_response();
+        }
+        // 严禁远端连接冒用房主身份。
+        if query.peer_id.is_empty() || query.peer_id == room.snapshot.host_peer_id {
+            return (StatusCode::FORBIDDEN, "禁止远端连接冒用房主身份").into_response();
+        }
+        // 校验独立颁发的成员凭证与来源 IP 绑定。
+        let auth_ok = room
+            .member_auth
+            .get(&query.peer_id)
+            .map(|auth| {
+                !auth.token.is_empty()
+                    && constant_time_eq(&auth.token, &query.token)
+                    && ips_match(&auth.bound_ip, addr.ip())
+            })
+            .unwrap_or(false);
+        if !auth_ok {
+            return (StatusCode::FORBIDDEN, "成员凭证无效或来源不匹配").into_response();
+        }
+        let Some(member) = room
+            .snapshot
+            .members
+            .iter_mut()
+            .find(|m| m.peer_id == query.peer_id && !m.is_ai.unwrap_or(false) && m.role != "host")
+        else {
+            return (StatusCode::FORBIDDEN, "未获准加入该房间").into_response();
+        };
+        member.connected = true;
+        if !query.name.is_empty() {
+            member.nickname = sanitize_nickname(&query.name);
+        }
+        if !query.device.is_empty() {
+            member.device_name = sanitize_short(&query.device, 48);
+        }
+        let member_seat = member.seat;
+        let gen = room.next_conn_gen;
+        room.next_conn_gen += 1;
+        room.member_senders.insert(query.peer_id.clone(), tx);
+        room.member_conn_gen.insert(query.peer_id.clone(), gen);
+
+        // 在同一临界区内原子生成恢复帧序列（或中止无法恢复的对局），保证严格有序无漏步。
+        let mut initial_messages: Vec<String> = Vec::new();
+        let mut aborted_pair: Option<(RoomSnapshot, Value)> = None;
+        if room.snapshot.phase == "lobby" {
+            if query.round_id > 0 {
+                initial_messages.push(room.build_game_end_for_peer(
+                    &query.peer_id,
+                    "ended_while_offline",
+                    now_ms(),
+                ));
+            }
+            let viewer = viewer_room_snapshot(&room.snapshot, &query.peer_id);
+            initial_messages.push(json!({ "type": "room_state", "room": viewer }).to_string());
+            room.broadcast_room_state(Some(&query.peer_id));
+        } else if query.round_id != room.round_id {
+            if !room.action_log_truncated {
+                initial_messages.push(room.build_game_start_for_peer(&query.peer_id, true));
+                initial_messages.extend(room.collect_replay_after(0));
+                let viewer = viewer_room_snapshot(&room.snapshot, &query.peer_id);
+                initial_messages.push(json!({ "type": "room_state", "room": viewer }).to_string());
+                room.broadcast_room_state(Some(&query.peer_id));
+            } else {
+                let ts = now_ms();
+                let (aborted_snap, end_payload) =
+                    room.abort_unrecoverable_round("resync_failed", ts, Some(&query.peer_id));
+                initial_messages.push(room.build_game_end_for_peer(
+                    &query.peer_id,
+                    "resync_failed",
+                    ts,
+                ));
+                let viewer = viewer_room_snapshot(&room.snapshot, &query.peer_id);
+                initial_messages.push(json!({ "type": "room_state", "room": viewer }).to_string());
+                aborted_pair = Some((aborted_snap, end_payload));
+            }
+        } else if room.can_replay_from(query.last_seq) {
+            initial_messages.extend(room.collect_replay_after(query.last_seq));
+            let viewer = viewer_room_snapshot(&room.snapshot, &query.peer_id);
+            initial_messages.push(json!({ "type": "room_state", "room": viewer }).to_string());
+            room.broadcast_room_state(Some(&query.peer_id));
+        } else {
+            let ts = now_ms();
+            let (aborted_snap, end_payload) =
+                room.abort_unrecoverable_round("resync_failed", ts, Some(&query.peer_id));
+            initial_messages.push(room.build_game_end_for_peer(
+                &query.peer_id,
+                "resync_failed",
+                ts,
+            ));
+            let viewer = viewer_room_snapshot(&room.snapshot, &query.peer_id);
+            initial_messages.push(json!({ "type": "room_state", "room": viewer }).to_string());
+            aborted_pair = Some((aborted_snap, end_payload));
+        }
+
+        let snap = room.snapshot.clone();
+        let aborted_event = aborted_pair.map(|(aborted_snap, end_payload)| {
+            if st.status == "in_game" {
+                st.status = "idle".to_owned();
+            }
+            (aborted_snap, end_payload, build_self_packet(&st, "announce"))
+        });
+        Ok::<_, ()>((gen, snap, member_seat, initial_messages, aborted_event))
+    };
+    let Ok((conn_gen, room_snap, member_seat, initial_messages, aborted_event)) = validation else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "内部状态错误").into_response();
+    };
+    if let Some((aborted_snap, end_payload, packet)) = aborted_event {
+        engine.send_udp_packet(&packet).await;
+        engine.emit("game_end", end_payload);
+        engine.emit("room_state", json!({ "room": aborted_snap }));
+        engine.notify_tray_changed();
+    } else {
+        engine.emit("room_state", json!({ "room": room_snap }));
+    }
+
+    let room_id = query.room_id;
+    let peer_id = query.peer_id;
+    ws.max_message_size(MAX_WS_MESSAGE_BYTES)
+        .max_frame_size(MAX_WS_MESSAGE_BYTES)
+        .on_upgrade(move |socket| {
+            handle_host_ws_socket(
+                engine,
+                socket,
+                rx,
+                room_id,
+                peer_id,
+                member_seat,
+                conn_gen,
+                initial_messages,
+            )
+        })
+        .into_response()
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_host_ws_socket(
+    engine: LanArcade,
+    socket: WebSocket,
+    mut rx: mpsc::Receiver<String>,
+    room_id: String,
+    peer_id: String,
+    seat: u8,
+    conn_gen: u64,
+    initial_messages: Vec<String>,
+) {
+    let (mut writer, mut reader) = socket.split();
+    let mut initial_failed = false;
+    for text in initial_messages {
+        if writer.send(Message::Text(text.into())).await.is_err() {
+            initial_failed = true;
+            break;
+        }
+    }
+    if !initial_failed {
+        loop {
+            tokio::select! {
+                outgoing = rx.recv() => {
+                    match outgoing {
+                        Some(text) => {
+                            if writer.send(Message::Text(text.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                        None => break,
+                    }
+                }
+                incoming = reader.next() => {
+                    match incoming {
+                        Some(Ok(Message::Text(text))) => {
+                            let raw = text.as_str();
+                            if raw.len() > MAX_WS_MESSAGE_BYTES {
+                                continue;
+                            }
+                            let Ok(msg) = serde_json::from_str::<Value>(raw) else {
+                                continue;
+                            };
+                            handle_host_incoming_ws_msg(&engine, &room_id, &peer_id, seat, msg).await;
+                        }
+                        Some(Ok(Message::Ping(bytes))) => {
+                            let _ = writer.send(Message::Pong(bytes)).await;
+                        }
+                        Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    // 断线宽限 25s：立即标记 connected=false 并通知 grace:true，25s 后仍未重连则回收座位。
+    let grace_info = {
+        let mut st = engine.0.state.lock().await;
+        if let Some(room) = &mut st.room {
+            if room.snapshot.room_id == room_id
+                && room.member_conn_gen.get(&peer_id).copied() == Some(conn_gen)
+            {
+                room.member_senders.remove(&peer_id);
+                if let Some(m) = room
+                    .snapshot
+                    .members
+                    .iter_mut()
+                    .find(|m| m.peer_id == peer_id)
+                {
+                    m.connected = false;
+                }
+                let snap = room.snapshot.clone();
+                let left_msg = json!({
+                    "type": "peer_left",
+                    "roomId": room_id,
+                    "peerId": peer_id,
+                    "seat": seat,
+                    "grace": true,
+                });
+                room.broadcast_raw(&left_msg.to_string(), Some(&peer_id));
+                room.broadcast_room_state(Some(&peer_id));
+                Some((left_msg, snap))
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+
+    if let Some((left_msg, snap)) = grace_info {
+        engine.emit("peer_left", left_msg);
+        engine.emit("room_state", json!({ "room": snap }));
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(DISCONNECT_GRACE_SECS)).await;
+            let evicted = {
+                let mut st = engine.0.state.lock().await;
+                if let Some(room) = &mut st.room {
+                    if room.snapshot.room_id == room_id
+                        && room.member_conn_gen.get(&peer_id).copied() == Some(conn_gen)
+                    {
+                        let still_offline = room
+                            .snapshot
+                            .members
+                            .iter()
+                            .any(|m| m.peer_id == peer_id && !m.connected);
+                        if still_offline {
+                            room.snapshot.members.retain(|m| m.peer_id != peer_id);
+                            room.member_conn_gen.remove(&peer_id);
+                            room.member_auth.remove(&peer_id);
+                            let snap = room.snapshot.clone();
+                            let left_msg = json!({
+                                "type": "peer_left",
+                                "roomId": room_id,
+                                "peerId": peer_id,
+                                "seat": seat,
+                                "grace": false,
+                            });
+                            room.broadcast_raw(&left_msg.to_string(), None);
+                            room.broadcast_room_state(None);
+                            Some((left_msg, snap))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some((left_msg, snap)) = evicted {
+                engine.emit("peer_left", left_msg);
+                engine.emit("room_state", json!({ "room": snap }));
+            }
+        });
+    }
+}
+
+async fn handle_host_incoming_ws_msg(
+    engine: &LanArcade,
+    room_id: &str,
+    peer_id: &str,
+    seat: u8,
+    msg: Value,
+) {
+    let msg_type = msg.get("type").and_then(Value::as_str).unwrap_or("");
+    match msg_type {
+        "ping" => {
+            let pong = json!({ "type": "pong", "ts": now_ms() }).to_string();
+            let st = engine.0.state.lock().await;
+            if let Some(room) = &st.room {
+                if room.snapshot.room_id == room_id {
+                    room.send_to_peer(peer_id, &pong);
+                }
+            }
+        }
+        "ready" => {
+            let ready = msg.get("ready").and_then(Value::as_bool).unwrap_or(true);
+            let snap = {
+                let mut st = engine.0.state.lock().await;
+                let Some(room) = &mut st.room else {
+                    return;
+                };
+                if room.snapshot.room_id != room_id {
+                    return;
+                }
+                if let Some(m) = room
+                    .snapshot
+                    .members
+                    .iter_mut()
+                    .find(|m| m.peer_id == peer_id)
+                {
+                    m.ready = Some(ready);
+                }
+                let snap = room.snapshot.clone();
+                room.broadcast_room_state(None);
+                snap
+            };
+            engine.emit("room_state", json!({ "room": snap }));
+        }
+        "game_action" => {
+            let action_type = msg
+                .get("actionType")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            if action_type.is_empty() {
+                return;
+            }
+            let payload = msg.get("payload").cloned().unwrap_or(Value::Null);
+            let target_key = extract_rate_limit_target_key(&payload);
+            let forwarded = {
+                let mut st = engine.0.state.lock().await;
+                if !st.rate_limiter.allow(peer_id, &action_type, target_key) {
+                    return;
+                }
+                let Some(room) = &mut st.room else {
+                    return;
+                };
+                if room.snapshot.room_id != room_id {
+                    return;
+                }
+                let is_playing = room.snapshot.phase == "playing";
+                let round_id = room.round_id;
+                let seq = if is_playing { room.next_action_seq } else { 0 };
+                let fwd = json!({
+                    "type": "game_action",
+                    "roomId": room_id,
+                    "roundId": round_id,
+                    "seq": seq,
+                    "fromPeerId": peer_id,
+                    "fromSeat": seat,
+                    "actionType": action_type,
+                    "payload": payload,
+                    "ts": now_ms(),
+                });
+                let fwd_str = fwd.to_string();
+                if fwd_str.len() > MAX_WS_MESSAGE_BYTES {
+                    return;
+                }
+                if is_playing {
+                    room.next_action_seq = room.next_action_seq.saturating_add(1);
+                    room.record_action(round_id, seq, fwd_str.clone());
+                }
+                room.broadcast_raw(&fwd_str, Some(peer_id));
+                fwd
+            };
+            engine.emit("game_action", forwarded);
+        }
+        "chat" => {
+            let text = msg
+                .get("text")
+                .and_then(Value::as_str)
+                .map(|s| sanitize_short(s, 200))
+                .unwrap_or_default();
+            if text.is_empty() {
+                return;
+            }
+            let forwarded = {
+                let st = engine.0.state.lock().await;
+                let Some(room) = &st.room else {
+                    return;
+                };
+                if room.snapshot.room_id != room_id {
+                    return;
+                }
+                let fwd = json!({
+                    "type": "chat",
+                    "roomId": room_id,
+                    "fromPeerId": peer_id,
+                    "fromSeat": seat,
+                    "text": text,
+                    "ts": now_ms(),
+                });
+                room.broadcast_raw(&fwd.to_string(), Some(peer_id));
+                fwd
+            };
+            engine.emit("chat", forwarded);
+        }
+        _ => {}
+    }
+}
+
+// ======================= 工具函数与网络辅助 =======================
+
+fn build_invite_status_payload(inv: &OutgoingInvite) -> Value {
+    json!({
+        "inviteId": inv.invite_id,
+        "peerId": inv.peer_id,
+        "status": inv.status,
+        "reason": inv.reason,
+        "invite": inv,
+    })
+}
+
+fn viewer_room_snapshot(room: &RoomSnapshot, viewer_peer_id: &str) -> RoomSnapshot {
+    let mut out = room.clone();
+    if out.host_peer_id == viewer_peer_id {
+        out.my_role = "host".to_owned();
+        out.my_seat = 0;
+    } else {
+        out.my_role = "guest".to_owned();
+        if let Some(m) = out.members.iter().find(|m| m.peer_id == viewer_peer_id) {
+            out.my_seat = m.seat;
+        }
+        out.room_token.clear();
+        out.invites.clear();
+    }
+    out
+}
+
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    for (x, y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn normalize_room_for_peer(
+    mut rs: RoomSnapshot,
+    my_id: &str,
+    fallback_seat: u8,
+    fallback_token: &str,
+    fallback_host_ip: &str,
+    fallback_host_port: u16,
+) -> RoomSnapshot {
+    if rs.host_peer_id == my_id {
+        rs.my_role = "host".to_owned();
+        rs.my_seat = 0;
+    } else {
+        rs.my_role = "guest".to_owned();
+        rs.my_seat = rs
+            .members
+            .iter()
+            .find(|m| m.peer_id == my_id)
+            .map(|m| m.seat)
+            .unwrap_or(fallback_seat);
+        rs.invites.clear();
+    }
+    if rs.room_token.is_empty() && !fallback_token.is_empty() {
+        rs.room_token = fallback_token.to_owned();
+    }
+    if rs.host_ip.is_empty() && !fallback_host_ip.is_empty() {
+        rs.host_ip = fallback_host_ip.to_owned();
+    }
+    if rs.host_port == 0 && fallback_host_port > 0 {
+        rs.host_port = fallback_host_port;
+    }
+    rs
+}
+
+fn extract_rate_limit_target_key(payload: &Value) -> Option<String> {
+    let obj = payload.as_object()?;
+    for field in ["seat", "who", "idx", "id"] {
+        if let Some(val) = obj.get(field) {
+            let s = match val {
+                Value::String(s) if !s.is_empty() => s.clone(),
+                Value::Number(n) => n.to_string(),
+                Value::Bool(b) => b.to_string(),
+                _ => continue,
+            };
+            return Some(format!("{field}:{s}"));
+        }
+    }
+    None
+}
+
+fn parse_ip_flexible(raw: &str) -> Option<IpAddr> {
+    let trimmed = raw.trim();
+    let unwrapped = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    unwrapped.parse::<IpAddr>().ok()
+}
+
+fn ips_match(expected: &str, actual: IpAddr) -> bool {
+    let Some(expected_ip) = parse_ip_flexible(expected) else {
+        return false;
+    };
+    let expected_canon = expected_ip.to_canonical();
+    let actual_canon = actual.to_canonical();
+    if expected_canon == actual_canon {
+        return true;
+    }
+    // 兼容 IPv4/IPv6 loopback（127.0.0.1 vs ::1）。
+    expected_canon.is_loopback() && actual_canon.is_loopback()
+}
+
+fn build_self_peer(st: &EngineState) -> Value {
+    json!({
+        "peerId": st.profile.peer_id,
+        "nickname": st.profile.nickname,
+        "deviceName": st.device_name,
+        "status": st.status,
+        "gameKey": st.game_key,
+        "muted": st.profile.muted,
+        "theme": st.theme,
+    })
+}
+
+fn build_snapshot(st: &EngineState) -> Value {
+    let now = now_ms();
+    let peers: Vec<PeerInfo> = st
+        .peers
+        .values()
+        .filter(|p| p.manual.unwrap_or(false) || now.saturating_sub(p.last_seen_ms) <= PEER_STALE_MS)
+        .cloned()
+        .collect();
+    let local_ips: Vec<String> = st.local_ips.iter().map(|i| i.to_string()).collect();
+    json!({
+        "profile": build_self_peer(st),
+        "muted": st.profile.muted,
+        "signalPort": st.signal_port,
+        "localIps": local_ips,
+        "backgroundEnabled": st.profile.background_enabled,
+        "firewallHintDismissed": st.profile.firewall_hint_dismissed,
+        "running": st.running,
+        "pluginId": st.plugin_id,
+        "peers": peers,
+        "room": st.room.as_ref().map(|r| &r.snapshot),
+        "invite": st.current_invite,
+        "pendingJoin": st.pending_join,
+    })
+}
+
+fn build_self_packet(st: &EngineState, kind: &str) -> DiscoveryPacket {
+    DiscoveryPacket {
+        magic: DISCOVERY_MAGIC.to_owned(),
+        ver: DISCOVERY_VER,
+        kind: kind.to_owned(),
+        peer_id: st.profile.peer_id.clone(),
+        nickname: st.profile.nickname.clone(),
+        device_name: st.device_name.clone(),
+        signal_port: st.signal_port,
+        status: st.status.clone(),
+        game_key: st.game_key.clone(),
+        room_id: st
+            .room
+            .as_ref()
+            .map(|r| r.snapshot.room_id.clone())
+            .unwrap_or_default(),
+    }
+}
+
+fn parse_udp_packet(bytes: &[u8], self_peer_id: &str) -> Option<DiscoveryPacket> {
+    if bytes.is_empty() || bytes.len() > MAX_UDP_PACKET_BYTES {
+        return None;
+    }
+    let pkt: DiscoveryPacket = serde_json::from_slice(bytes).ok()?;
+    if pkt.magic != DISCOVERY_MAGIC || pkt.ver != DISCOVERY_VER {
+        return None;
+    }
+    if pkt.peer_id.is_empty() || pkt.peer_id == self_peer_id {
+        return None;
+    }
+    if !matches!(pkt.kind.as_str(), "announce" | "bye") {
+        return None;
+    }
+    Some(pkt)
+}
+
+/// 仅放行私网、回环及链路本地 IP（自动兼容 IPv4-mapped IPv6），拒绝公网地址连入。
+pub(crate) fn is_lan_ip(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => v4.is_private() || v4.is_loopback() || v4.is_link_local(),
+        IpAddr::V6(v6) => {
+            if v6.is_loopback() {
+                return true;
+            }
+            let seg0 = v6.segments()[0];
+            // 唯一本地地址 fc00::/7 或链路本地地址 fe80::/10。
+            (seg0 & 0xfe00) == 0xfc00 || (seg0 & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+fn format_http_url(host: &str, port: u16, path: &str) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("http://[{host}]:{port}{path}")
+    } else {
+        format!("http://{host}:{port}{path}")
+    }
+}
+
+fn format_ws_url(host: &str, port: u16, path: &str) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("ws://[{host}]:{port}{path}")
+    } else {
+        format!("ws://{host}:{port}{path}")
+    }
+}
+
+fn bind_discovery_socket(port: u16) -> Option<UdpSocket> {
+    let std_sock = StdUdpSocket::bind(SocketAddr::from(([0, 0, 0, 0], port))).ok()?;
+    set_udp_reuse_addr(&std_sock);
+    let _ = std_sock.set_broadcast(true);
+    std_sock.set_nonblocking(true).ok()?;
+    UdpSocket::from_std(std_sock).ok()
+}
+
+#[cfg(windows)]
+fn set_udp_reuse_addr(sock: &StdUdpSocket) {
+    use std::os::windows::io::AsRawSocket;
+    #[link(name = "ws2_32")]
+    extern "system" {
+        fn setsockopt(
+            s: usize,
+            level: i32,
+            optname: i32,
+            optval: *const u8,
+            optlen: i32,
+        ) -> i32;
+    }
+    const SOL_SOCKET: i32 = 0xffff;
+    const SO_REUSEADDR: i32 = 0x0004;
+    let enabled: i32 = 1;
+    unsafe {
+        let _ = setsockopt(
+            sock.as_raw_socket() as usize,
+            SOL_SOCKET,
+            SO_REUSEADDR,
+            (&enabled as *const i32).cast::<u8>(),
+            std::mem::size_of::<i32>() as i32,
+        );
+    }
+}
+
+#[cfg(unix)]
+fn set_udp_reuse_addr(sock: &StdUdpSocket) {
+    use std::os::unix::io::AsRawFd;
+    extern "C" {
+        fn setsockopt(
+            sockfd: i32,
+            level: i32,
+            optname: i32,
+            optval: *const u8,
+            optlen: u32,
+        ) -> i32;
+    }
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd"
+    ))]
+    const SOL_SOCKET: i32 = 0xffff;
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd"
+    )))]
+    const SOL_SOCKET: i32 = 1;
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd"
+    ))]
+    const SO_REUSEADDR: i32 = 0x0004;
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd"
+    )))]
+    const SO_REUSEADDR: i32 = 2;
+    let enabled: i32 = 1;
+    unsafe {
+        let _ = setsockopt(
+            sock.as_raw_fd(),
+            SOL_SOCKET,
+            SO_REUSEADDR,
+            (&enabled as *const i32).cast::<u8>(),
+            std::mem::size_of::<i32>() as u32,
+        );
+    }
+}
+
+async fn send_udp_broadcast_raw(sock: &UdpSocket, local_ips: &[Ipv4Addr], packet: &DiscoveryPacket) {
+    let Ok(bytes) = serde_json::to_vec(packet) else {
+        return;
+    };
+    if bytes.len() > MAX_UDP_PACKET_BYTES {
+        return;
+    }
+    let mut targets: HashSet<SocketAddr> = HashSet::new();
+    targets.insert(SocketAddr::from((Ipv4Addr::BROADCAST, DISCOVERY_PORT)));
+    for ip in local_ips {
+        let [a, b, c, _] = ip.octets();
+        targets.insert(SocketAddr::from((Ipv4Addr::new(a, b, c, 255), DISCOVERY_PORT)));
+    }
+    for target in targets {
+        let _ = sock.send_to(&bytes, target).await;
+    }
+}
+
+async fn discover_local_ipv4_addrs() -> Vec<Ipv4Addr> {
+    tokio::task::spawn_blocking(|| {
+        let mut set: HashSet<Ipv4Addr> = HashSet::new();
+        // 无流量 UDP connect 读取默认出口 IPv4。
+        if let Ok(sock) = StdUdpSocket::bind("0.0.0.0:0") {
+            if sock.connect("223.5.5.5:80").is_ok() {
+                if let Ok(SocketAddr::V4(addr)) = sock.local_addr() {
+                    let ip = *addr.ip();
+                    if is_routable_lan_ipv4(ip) {
+                        set.insert(ip);
+                    }
+                }
+            }
+        }
+        // 启动/手动刷新时解析一次多网卡 IPv4（不在后台常驻轮询子进程）。
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            if let Ok(out) = std::process::Command::new("ipconfig")
+                .creation_flags(0x08000000)
+                .output()
+            {
+                let text = String::from_utf8_lossy(&out.stdout);
+                for line in text.lines() {
+                    if !line.contains("IPv4") {
+                        continue;
+                    }
+                    if let Some(ip_part) = line.rsplit(':').next() {
+                        if let Ok(ip) = ip_part.trim().parse::<Ipv4Addr>() {
+                            if is_routable_lan_ipv4(ip) {
+                                set.insert(ip);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut list: Vec<Ipv4Addr> = set.into_iter().collect();
+        list.sort();
+        list
+    })
+    .await
+    .unwrap_or_default()
+}
+
+fn is_routable_lan_ipv4(ip: Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    if octets[0] == 127 || (octets[0] == 169 && octets[1] == 254) || octets[0] == 0 {
+        return false;
+    }
+    ip.is_private()
+}
+
+fn load_or_create_profile(path: &PathBuf) -> PersistedProfile {
+    if let Ok(bytes) = fs::read(path) {
+        if let Ok(mut profile) = serde_json::from_slice::<PersistedProfile>(&bytes) {
+            if profile.peer_id.trim().is_empty() {
+                profile.peer_id = Uuid::new_v4().to_string();
+            }
+            if profile.nickname.trim().is_empty() {
+                profile.nickname = default_nickname();
+            }
+            return profile;
+        }
+    }
+    let profile = PersistedProfile {
+        peer_id: Uuid::new_v4().to_string(),
+        nickname: default_nickname(),
+        muted: false,
+        firewall_hint_dismissed: false,
+        background_enabled: true,
+    };
+    save_profile(path, &profile);
+    profile
+}
+
+fn save_profile(path: &PathBuf, profile: &PersistedProfile) {
+    if let Ok(bytes) = serde_json::to_vec_pretty(profile) {
+        let _ = fs::write(path, bytes);
+    }
+}
+
+fn detect_device_name() -> String {
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .map(|s| sanitize_short(&s, 48))
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "桌面设备".to_owned())
+}
+
+fn default_nickname() -> String {
+    let host = detect_device_name();
+    if host != "桌面设备" {
+        return sanitize_nickname(&host);
+    }
+    let suffix = &Uuid::new_v4().simple().to_string()[..4];
+    format!("摸鱼队友-{suffix}")
+}
+
+fn generate_room_code() -> String {
+    let bytes = *Uuid::new_v4().as_bytes();
+    let num = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    format!("{:06}", 100_000 + (num % 900_000))
+}
+
+fn normalize_status(raw: &str) -> &str {
+    match raw {
+        "idle" | "in_game" | "dnd" | "stealth" => raw,
+        _ => "idle",
+    }
+}
+
+fn sanitize_nickname(raw: &str) -> String {
+    sanitize_short(raw, 24)
+}
+
+fn sanitize_short(raw: &str, max_chars: usize) -> String {
+    raw.trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(max_chars)
+        .collect()
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+// ======================= 单元测试 =======================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("opsdeck-lan-test-{tag}-{}", Uuid::new_v4()));
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
+    async fn spawn_test_server(engine: &LanArcade) -> (u16, JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        {
+            let mut st = engine.0.state.lock().await;
+            st.running = true;
+            st.signal_port = port;
+            st.local_ips = vec![Ipv4Addr::new(127, 0, 0, 1)];
+        }
+        let router = engine.build_router();
+        let handle = tokio::spawn(async move {
+            let service = router.into_make_service_with_connect_info::<SocketAddr>();
+            let _ = axum::serve(listener, service).await;
+        });
+        (port, handle)
+    }
+
+    #[test]
+    fn test_parse_udp_packet_filters() {
+        let self_id = "self-peer";
+        let valid = serde_json::to_vec(&json!({
+            "magic": DISCOVERY_MAGIC,
+            "ver": 1,
+            "kind": "announce",
+            "peerId": "other-peer",
+            "nickname": "小王",
+            "deviceName": "PC-01",
+            "signalPort": 43991,
+            "status": "idle"
+        }))
+        .unwrap();
+        assert!(parse_udp_packet(&valid, self_id).is_some());
+
+        let bad_magic = serde_json::to_vec(&json!({
+            "magic": "WRONG",
+            "ver": 1,
+            "kind": "announce",
+            "peerId": "other-peer"
+        }))
+        .unwrap();
+        assert!(parse_udp_packet(&bad_magic, self_id).is_none());
+
+        let bad_ver = serde_json::to_vec(&json!({
+            "magic": DISCOVERY_MAGIC,
+            "ver": 2,
+            "kind": "announce",
+            "peerId": "other-peer"
+        }))
+        .unwrap();
+        assert!(parse_udp_packet(&bad_ver, self_id).is_none());
+
+        let from_self = serde_json::to_vec(&json!({
+            "magic": DISCOVERY_MAGIC,
+            "ver": 1,
+            "kind": "announce",
+            "peerId": self_id
+        }))
+        .unwrap();
+        assert!(parse_udp_packet(&from_self, self_id).is_none());
+
+        let oversized = vec![b' '; MAX_UDP_PACKET_BYTES + 1];
+        assert!(parse_udp_packet(&oversized, self_id).is_none());
+    }
+
+    #[test]
+    fn test_is_lan_ip() {
+        assert!(is_lan_ip("192.168.1.10".parse().unwrap()));
+        assert!(is_lan_ip("10.0.0.5".parse().unwrap()));
+        assert!(is_lan_ip("172.16.8.9".parse().unwrap()));
+        assert!(is_lan_ip("127.0.0.1".parse().unwrap()));
+        assert!(is_lan_ip("169.254.12.34".parse().unwrap()));
+        assert!(is_lan_ip("::ffff:192.168.3.4".parse().unwrap()));
+        assert!(is_lan_ip("::1".parse().unwrap()));
+
+        assert!(!is_lan_ip("8.8.8.8".parse().unwrap()));
+        assert!(!is_lan_ip("114.114.114.114".parse().unwrap()));
+        assert!(!is_lan_ip("172.32.0.1".parse().unwrap()));
+        assert!(!is_lan_ip("::ffff:8.8.8.8".parse().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn test_invite_rejected_when_dnd_stealth_in_game() {
+        let dir = temp_dir("status");
+        let target = LanArcade::new_for_test(dir.clone(), "受邀者");
+        let (port, server) = spawn_test_server(&target).await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("http://127.0.0.1:{port}/lan/invite");
+
+        for (status, expected) in [("dnd", "dnd"), ("stealth", "stealth"), ("in_game", "busy")] {
+            target
+                .handle_host_call("lan.setProfile", &json!({ "status": status }), false)
+                .await
+                .unwrap();
+            let resp: Value = client
+                .post(&url)
+                .json(&json!({
+                    "inviteId": format!("inv-{status}"),
+                    "roomId": "room-1",
+                    "hostPeerId": "host-1",
+                    "hostPort": 43991
+                }))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(resp["delivery"], expected);
+            let inv = target
+                .handle_host_call("lan.getInvite", &json!({}), true)
+                .await
+                .unwrap();
+            assert!(inv["invite"].is_null());
+        }
+
+        // 邀请弹窗越权拦截。
+        assert!(target
+            .handle_host_call("lan.createRoom", &json!({ "gameKey": "gomoku" }), true)
+            .await
+            .is_err());
+
+        server.abort();
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn test_atomic_seat_locking_prevents_overfill() {
+        let dir = temp_dir("seats");
+        let host = LanArcade::new_for_test(dir.clone(), "房主");
+        let (port, server) = spawn_test_server(&host).await;
+        let created = host
+            .handle_host_call(
+                "lan.createRoom",
+                &json!({ "gameKey": "gomoku", "gameTitle": "五子棋", "maxPlayers": 2 }),
+                false,
+            )
+            .await
+            .unwrap();
+        let room_id = created["room"]["roomId"].as_str().unwrap().to_owned();
+        let now = now_ms();
+        {
+            let mut st = host.0.state.lock().await;
+            let room = st.room.as_mut().unwrap();
+            for idx in 1..=3 {
+                room.snapshot.invites.push(OutgoingInvite {
+                    invite_id: format!("inv-{idx}"),
+                    peer_id: format!("guest-{idx}"),
+                    peer_name: format!("访客{idx}"),
+                    device_name: "PC".to_owned(),
+                    peer_ip: Some("127.0.0.1".to_owned()),
+                    status: "pending".to_owned(),
+                    reason: None,
+                    created_at: now,
+                    expires_at: now + INVITE_TIMEOUT_MS,
+                });
+            }
+        }
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let reply_url = format!("http://127.0.0.1:{port}/lan/invite-reply");
+
+        let req = |idx: u8| {
+            let c = client.clone();
+            let u = reply_url.clone();
+            let r = room_id.clone();
+            async move {
+                c.post(u)
+                    .json(&json!({
+                        "inviteId": format!("inv-{idx}"),
+                        "roomId": r,
+                        "peerId": format!("guest-{idx}"),
+                        "nickname": format!("访客{idx}"),
+                        "deviceName": "PC",
+                        "decision": "accept"
+                    }))
+                    .send()
+                    .await
+                    .unwrap()
+                    .json::<Value>()
+                    .await
+                    .unwrap()
+            }
+        };
+
+        let (r1, r2, r3) = tokio::join!(req(1), req(2), req(3));
+        let results = [r1, r2, r3];
+        let accepted: Vec<&Value> = results
+            .iter()
+            .filter(|v| v["accepted"].as_bool() == Some(true))
+            .collect();
+        let full: Vec<&Value> = results
+            .iter()
+            .filter(|v| v["accepted"].as_bool() == Some(false) && v["reason"] == "room_full")
+            .collect();
+        assert_eq!(accepted.len(), 1);
+        assert_eq!(accepted[0]["seat"], 1);
+        assert_eq!(full.len(), 2);
+        assert!(full.iter().all(|v| v.get("room").is_none()));
+
+        server.abort();
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn test_invite_reply_rejects_unauthorized_expired_cancelled_and_wrong_ip() {
+        let dir = temp_dir("invite-auth");
+        let host = LanArcade::new_for_test(dir.clone(), "房主");
+        let mut events = host.subscribe();
+        let (port, server) = spawn_test_server(&host).await;
+        let created = host
+            .handle_host_call(
+                "lan.createRoom",
+                &json!({ "gameKey": "gomoku", "gameTitle": "五子棋", "maxPlayers": 4 }),
+                false,
+            )
+            .await
+            .unwrap();
+        let room_id = created["room"]["roomId"].as_str().unwrap().to_owned();
+        let now = now_ms();
+        {
+            let mut st = host.0.state.lock().await;
+            let room = st.room.as_mut().unwrap();
+            room.snapshot.invites.push(OutgoingInvite {
+                invite_id: "inv-ok".to_owned(),
+                peer_id: "guest-ok".to_owned(),
+                peer_name: "合法访客".to_owned(),
+                device_name: "PC".to_owned(),
+                peer_ip: Some("::1".to_owned()), // 验证 IPv6 loopback 与 127.0.0.1 兼容。
+                status: "pending".to_owned(),
+                reason: None,
+                created_at: now,
+                expires_at: now + INVITE_TIMEOUT_MS,
+            });
+            room.snapshot.invites.push(OutgoingInvite {
+                invite_id: "inv-wrong-ip".to_owned(),
+                peer_id: "guest-ip".to_owned(),
+                peer_name: "错IP访客".to_owned(),
+                device_name: "PC".to_owned(),
+                peer_ip: Some("192.168.99.88".to_owned()),
+                status: "pending".to_owned(),
+                reason: None,
+                created_at: now,
+                expires_at: now + INVITE_TIMEOUT_MS,
+            });
+            room.snapshot.invites.push(OutgoingInvite {
+                invite_id: "inv-cancelled".to_owned(),
+                peer_id: "guest-cancel".to_owned(),
+                peer_name: "已取消访客".to_owned(),
+                device_name: "PC".to_owned(),
+                peer_ip: Some("127.0.0.1".to_owned()),
+                status: "cancelled".to_owned(),
+                reason: Some("cancelled".to_owned()),
+                created_at: now,
+                expires_at: now + INVITE_TIMEOUT_MS,
+            });
+            room.snapshot.invites.push(OutgoingInvite {
+                invite_id: "inv-expired".to_owned(),
+                peer_id: "guest-exp".to_owned(),
+                peer_name: "已过期访客".to_owned(),
+                device_name: "PC".to_owned(),
+                peer_ip: Some("127.0.0.1".to_owned()),
+                status: "pending".to_owned(),
+                reason: None,
+                created_at: now.saturating_sub(INVITE_TIMEOUT_MS + 1000),
+                expires_at: now.saturating_sub(1),
+            });
+        }
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let reply_url = format!("http://127.0.0.1:{port}/lan/invite-reply");
+        let send_reply = |invite_id: &str, peer_id: &str| {
+            let c = client.clone();
+            let u = reply_url.clone();
+            let r = room_id.clone();
+            let inv = invite_id.to_owned();
+            let pid = peer_id.to_owned();
+            async move {
+                let resp = c
+                    .post(u)
+                    .json(&json!({
+                        "inviteId": inv,
+                        "roomId": r,
+                        "peerId": pid,
+                        "nickname": "访客",
+                        "deviceName": "PC",
+                        "decision": "accept"
+                    }))
+                    .send()
+                    .await
+                    .unwrap();
+                let status = resp.status();
+                let body = resp.json::<Value>().await.unwrap();
+                (status, body)
+            }
+        };
+
+        // 1) 从未创建的邀请
+        let (st1, b1) = send_reply("inv-missing", "guest-x").await;
+        assert_eq!(st1, StatusCode::FORBIDDEN);
+        assert_eq!(b1["ok"], false);
+        assert_eq!(b1["accepted"], false);
+        assert_eq!(b1["reason"], "unauthorized");
+        assert!(b1.get("room").is_none());
+
+        // 2) peerId 不匹配
+        let (st2, b2) = send_reply("inv-ok", "guest-impostor").await;
+        assert_eq!(st2, StatusCode::FORBIDDEN);
+        assert_eq!(b2["accepted"], false);
+        assert_eq!(b2["reason"], "unauthorized");
+        assert!(b2.get("room").is_none());
+
+        // 3) 来源 IP 不匹配
+        let (st3, b3) = send_reply("inv-wrong-ip", "guest-ip").await;
+        assert_eq!(st3, StatusCode::FORBIDDEN);
+        assert_eq!(b3["accepted"], false);
+        assert_eq!(b3["reason"], "unauthorized");
+        assert!(b3.get("room").is_none());
+
+        // 4) 已取消
+        let (st4, b4) = send_reply("inv-cancelled", "guest-cancel").await;
+        assert_eq!(st4, StatusCode::OK);
+        assert_eq!(b4["accepted"], false);
+        assert_eq!(b4["reason"], "cancelled");
+        assert!(b4.get("room").is_none());
+
+        // 5) 已过期 -> 状态置为 timeout 并推送 invite_status
+        let (st5, b5) = send_reply("inv-expired", "guest-exp").await;
+        assert_eq!(st5, StatusCode::OK);
+        assert_eq!(b5["accepted"], false);
+        assert_eq!(b5["reason"], "expired");
+        assert!(b5.get("room").is_none());
+        let mut saw_timeout_event = false;
+        while let Ok(ev) = events.try_recv() {
+            if ev["event"] == "invite_status"
+                && ev["data"]["inviteId"] == "inv-expired"
+                && ev["data"]["peerId"] == "guest-exp"
+                && ev["data"]["status"] == "timeout"
+            {
+                saw_timeout_event = true;
+            }
+        }
+        assert!(saw_timeout_event, "expired invite should emit timeout invite_status");
+
+        // 以上失败均未占座
+        let snap_before = host.snapshot().await;
+        assert_eq!(snap_before["room"]["members"].as_array().unwrap().len(), 1);
+
+        // 6) 合法邀请（含 ::1 与 127.0.0.1 loopback 兼容）首次接受成功，颁发独立 wsToken 且不泄漏房间令牌
+        let (st6, b6) = send_reply("inv-ok", "guest-ok").await;
+        assert_eq!(st6, StatusCode::OK);
+        assert_eq!(b6["accepted"], true);
+        assert_eq!(b6["seat"], 1);
+        assert_eq!(b6["room"]["myRole"], "guest");
+        assert_eq!(b6["room"]["mySeat"], 1);
+        assert_eq!(b6["room"]["roomToken"], "");
+        assert!(b6["wsToken"].as_str().map(|s| !s.is_empty()).unwrap_or(false));
+
+        // 7) 重复接受同一邀请被拒且不返回 roomToken/wsToken
+        let (st7, b7) = send_reply("inv-ok", "guest-ok").await;
+        assert_eq!(st7, StatusCode::BAD_REQUEST);
+        assert_eq!(b7["accepted"], false);
+        assert_eq!(b7["reason"], "invalid_invite");
+        assert!(b7.get("room").is_none());
+        assert!(b7.get("wsToken").is_none());
+
+        server.abort();
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn test_ws_auth_blocks_host_impersonation_wrong_token_and_ip() {
+        let dir_h = temp_dir("ws-auth-h");
+        let dir_g = temp_dir("ws-auth-g");
+        let host = LanArcade::new_for_test(dir_h.clone(), "房主");
+        let guest = LanArcade::new_for_test(dir_g.clone(), "访客");
+        let (host_port, host_server) = spawn_test_server(&host).await;
+        let (_guest_port, guest_server) = spawn_test_server(&guest).await;
+
+        let created = host
+            .handle_host_call(
+                "lan.createRoom",
+                &json!({ "gameKey": "gomoku", "gameTitle": "五子棋", "maxPlayers": 4 }),
+                false,
+            )
+            .await
+            .unwrap();
+        let room_id = created["room"]["roomId"].as_str().unwrap().to_owned();
+        let host_peer_id = created["room"]["hostPeerId"].as_str().unwrap().to_owned();
+        let host_room_token = created["room"]["roomToken"].as_str().unwrap().to_owned();
+
+        // 模拟向访客发出邀请并验证 /lan/invite 载荷绝不含 roomToken
+        let probed = host
+            .handle_host_call(
+                "lan.probePeer",
+                &json!({ "host": "127.0.0.1", "port": _guest_port }),
+                false,
+            )
+            .await
+            .unwrap();
+        let guest_peer_id = probed["peer"]["peerId"].as_str().unwrap().to_owned();
+        let inv_res = host
+            .handle_host_call("lan.invitePeer", &json!({ "peerId": guest_peer_id }), false)
+            .await
+            .unwrap();
+        let invite_id = inv_res["invite"]["inviteId"].as_str().unwrap().to_owned();
+        let guest_inv = guest
+            .handle_host_call("lan.getInvite", &json!({}), true)
+            .await
+            .unwrap();
+        assert!(guest_inv["invite"].get("roomToken").is_none());
+
+        // 访客接受邀请取得专属 wsToken
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let reply_body: Value = client
+            .post(format!("http://127.0.0.1:{host_port}/lan/invite-reply"))
+            .json(&json!({
+                "inviteId": invite_id,
+                "roomId": room_id,
+                "peerId": guest_peer_id,
+                "nickname": "访客",
+                "deviceName": "PC",
+                "decision": "accept"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(reply_body["accepted"], true);
+        assert_eq!(reply_body["room"]["roomToken"], "");
+        let guest_ws_token = reply_body["wsToken"].as_str().unwrap().to_owned();
+        assert_ne!(guest_ws_token, host_room_token);
+
+        let try_ws = |peer_id: &str, token: &str| {
+            let url = format!(
+                "ws://127.0.0.1:{host_port}/lan/room-ws?roomId={room_id}&token={token}&peerId={peer_id}"
+            );
+            async move { tokio_tungstenite::connect_async(&url).await }
+        };
+
+        // 1) 禁止冒用房主身份（即使持有 host_room_token 或 guest_ws_token）
+        let err_host_1 = try_ws(&host_peer_id, &host_room_token).await.unwrap_err();
+        match err_host_1 {
+            tokio_tungstenite::tungstenite::Error::Http(resp) => {
+                assert_eq!(resp.status().as_u16(), 403);
+            }
+            other => panic!("expected 403 for host impersonation, got {other:?}"),
+        }
+        let err_host_2 = try_ws(&host_peer_id, &guest_ws_token).await.unwrap_err();
+        match err_host_2 {
+            tokio_tungstenite::tungstenite::Error::Http(resp) => {
+                assert_eq!(resp.status().as_u16(), 403);
+            }
+            other => panic!("expected 403 for host impersonation with guest token, got {other:?}"),
+        }
+
+        // 2) 禁止使用共享房主令牌冒充访客
+        let err_shared = try_ws(&guest_peer_id, &host_room_token).await.unwrap_err();
+        match err_shared {
+            tokio_tungstenite::tungstenite::Error::Http(resp) => {
+                assert_eq!(resp.status().as_u16(), 403);
+            }
+            other => panic!("expected 403 for shared room_token on ws, got {other:?}"),
+        }
+
+        // 3) 绑定 IP 不匹配时拒绝
+        {
+            let mut st = host.0.state.lock().await;
+            let room = st.room.as_mut().unwrap();
+            room.member_auth.get_mut(&guest_peer_id).unwrap().bound_ip =
+                "192.168.88.77".to_owned();
+        }
+        let err_ip = try_ws(&guest_peer_id, &guest_ws_token).await.unwrap_err();
+        match err_ip {
+            tokio_tungstenite::tungstenite::Error::Http(resp) => {
+                assert_eq!(resp.status().as_u16(), 403);
+            }
+            other => panic!("expected 403 for wrong bound ip, got {other:?}"),
+        }
+
+        // 4) 恢复匹配 IP 后合法访客连接成功
+        {
+            let mut st = host.0.state.lock().await;
+            let room = st.room.as_mut().unwrap();
+            room.member_auth.get_mut(&guest_peer_id).unwrap().bound_ip = "127.0.0.1".to_owned();
+        }
+        let (ws_ok, _) = try_ws(&guest_peer_id, &guest_ws_token).await.unwrap();
+        drop(ws_ok);
+
+        // 5) 成员被移除/凭证撤销后拒绝重连
+        {
+            let mut st = host.0.state.lock().await;
+            let room = st.room.as_mut().unwrap();
+            room.member_auth.remove(&guest_peer_id);
+        }
+        let err_revoked = try_ws(&guest_peer_id, &guest_ws_token).await.unwrap_err();
+        match err_revoked {
+            tokio_tungstenite::tungstenite::Error::Http(resp) => {
+                assert_eq!(resp.status().as_u16(), 403);
+            }
+            other => panic!("expected 403 for revoked member, got {other:?}"),
+        }
+
+        host_server.abort();
+        guest_server.abort();
+        let _ = fs::remove_dir_all(dir_h);
+        let _ = fs::remove_dir_all(dir_g);
+    }
+
+    #[tokio::test]
+    async fn test_reconnect_recovers_missed_start_restart_actions_and_aborts_on_gap() {
+        let dir_h = temp_dir("resync-h");
+        let host = LanArcade::new_for_test(dir_h.clone(), "房主");
+        let (host_port, host_server) = spawn_test_server(&host).await;
+        let created = host
+            .handle_host_call(
+                "lan.createRoom",
+                &json!({ "gameKey": "gomoku", "gameTitle": "五子棋", "maxPlayers": 2 }),
+                false,
+            )
+            .await
+            .unwrap();
+        let room_id = created["room"]["roomId"].as_str().unwrap().to_owned();
+        let guest_id = "guest-resync".to_owned();
+        let guest_tok = "guest-tok-resync".to_owned();
+        {
+            let mut st = host.0.state.lock().await;
+            let room = st.room.as_mut().unwrap();
+            room.snapshot.members.push(RoomMember {
+                peer_id: guest_id.clone(),
+                nickname: "访客".to_owned(),
+                device_name: "PC".to_owned(),
+                seat: 1,
+                role: "guest".to_owned(),
+                connected: false,
+                is_ai: None,
+                ready: Some(true),
+            });
+            room.member_auth.insert(
+                guest_id.clone(),
+                MemberAuth {
+                    token: guest_tok.clone(),
+                    bound_ip: "127.0.0.1".to_owned(),
+                },
+            );
+        }
+
+        // 先开第 1 局并走 2 步（模拟访客在 lobby 断线期间房主开局并落子）。
+        {
+            let mut st = host.0.state.lock().await;
+            let room = st.room.as_mut().unwrap();
+            room.snapshot.members[1].connected = true;
+        }
+        host.handle_host_call(
+            "lan.startGame",
+            &json!({ "initData": { "seed": 111 } }),
+            false,
+        )
+        .await
+        .unwrap();
+        host.handle_host_call(
+            "lan.sendAction",
+            &json!({ "actionType": "move", "payload": { "x": 1, "y": 1 } }),
+            false,
+        )
+        .await
+        .unwrap();
+        host.handle_host_call(
+            "lan.sendAction",
+            &json!({ "actionType": "move", "payload": { "x": 2, "y": 2 } }),
+            false,
+        )
+        .await
+        .unwrap();
+
+        let connect_and_read = |round_id: u64, last_seq: u64, expected: usize| {
+            let room_id = room_id.clone();
+            let guest_tok = guest_tok.clone();
+            let guest_id = guest_id.clone();
+            async move {
+                let url = format!(
+                    "ws://127.0.0.1:{host_port}/lan/room-ws?roomId={room_id}&token={guest_tok}&peerId={guest_id}&roundId={round_id}&lastSeq={last_seq}"
+                );
+                let (stream, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+                let (_, mut reader) = stream.split();
+                let mut msgs = Vec::new();
+                for _ in 0..expected {
+                    let item = tokio::time::timeout(Duration::from_secs(2), reader.next())
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .unwrap();
+                    if let WsClientMessage::Text(txt) = item {
+                        msgs.push(serde_json::from_str::<Value>(txt.as_str()).unwrap());
+                    }
+                }
+                msgs
+            }
+        };
+
+        // 1) 从 round=0 重连 -> 收到 recovered game_start(round=1, seed=111) + seq=1,2 + room_state
+        let msgs1 = connect_and_read(0, 0, 4).await;
+        assert_eq!(msgs1[0]["type"], "game_start");
+        assert_eq!(msgs1[0]["roundId"], 1);
+        assert_eq!(msgs1[0]["recovered"], true);
+        assert_eq!(msgs1[0]["initData"]["seed"], 111);
+        assert_eq!(msgs1[0]["room"]["myRole"], "guest");
+        assert_eq!(msgs1[0]["room"]["mySeat"], 1);
+        assert_eq!(msgs1[1]["type"], "game_action");
+        assert_eq!(msgs1[1]["seq"], 1);
+        assert_eq!(msgs1[2]["type"], "game_action");
+        assert_eq!(msgs1[2]["seq"], 2);
+        assert_eq!(msgs1[3]["type"], "room_state");
+        assert_eq!(msgs1[3]["room"]["roundId"], 1);
+
+        // 2) 房主重开第 2 局并走 1 步；访客持旧 round=1, lastSeq=2 重连 -> 收到 round=2 新局恢复
+        host.handle_host_call(
+            "lan.startGame",
+            &json!({ "initData": { "seed": 222 } }),
+            false,
+        )
+        .await
+        .unwrap();
+        host.handle_host_call(
+            "lan.sendAction",
+            &json!({ "actionType": "move", "payload": { "x": 7, "y": 7 } }),
+            false,
+        )
+        .await
+        .unwrap();
+        let msgs2 = connect_and_read(1, 2, 3).await;
+        assert_eq!(msgs2[0]["type"], "game_start");
+        assert_eq!(msgs2[0]["roundId"], 2);
+        assert_eq!(msgs2[0]["initData"]["seed"], 222);
+        assert_eq!(msgs2[1]["type"], "game_action");
+        assert_eq!(msgs2[1]["seq"], 1);
+        assert_eq!(msgs2[1]["payload"]["x"], 7);
+        assert_eq!(msgs2[2]["type"], "room_state");
+        assert_eq!(msgs2[2]["room"]["roundId"], 2);
+
+        // 3) 同局补发：第 2 局再走 1 步，访客以 round=2, lastSeq=1 重连 -> 不重发 game_start，只补 seq=2 + room_state
+        host.handle_host_call(
+            "lan.sendAction",
+            &json!({ "actionType": "move", "payload": { "x": 8, "y": 8 } }),
+            false,
+        )
+        .await
+        .unwrap();
+        let msgs3 = connect_and_read(2, 1, 2).await;
+        assert_eq!(msgs3[0]["type"], "game_action");
+        assert_eq!(msgs3[0]["seq"], 2);
+        assert_eq!(msgs3[0]["payload"]["x"], 8);
+        assert_eq!(msgs3[1]["type"], "room_state");
+        assert_eq!(msgs3[1]["room"]["roundId"], 2);
+
+        // 4) 动作缓冲溢出（无法恢复）-> 明确中止对局回大厅，下发 game_end(resync_failed) + room_state(lobby)
+        {
+            let mut st = host.0.state.lock().await;
+            let room = st.room.as_mut().unwrap();
+            room.action_log.clear();
+            room.action_log_truncated = true;
+        }
+        let msgs4 = connect_and_read(2, 0, 2).await;
+        assert_eq!(msgs4[0]["type"], "game_end");
+        assert_eq!(msgs4[0]["reason"], "resync_failed");
+        assert_eq!(msgs4[1]["type"], "room_state");
+        assert_eq!(msgs4[1]["room"]["phase"], "lobby");
+
+        // 5) 离线期间房主结束对局：访客持 round=2 重连 -> 收到 ended_while_offline + room_state(lobby)
+        let msgs5 = connect_and_read(2, 0, 2).await;
+        assert_eq!(msgs5[0]["type"], "game_end");
+        assert_eq!(msgs5[0]["reason"], "ended_while_offline");
+        assert_eq!(msgs5[1]["type"], "room_state");
+        assert_eq!(msgs5[1]["room"]["phase"], "lobby");
+
+        host_server.abort();
+        let _ = fs::remove_dir_all(dir_h);
+    }
+
+    #[tokio::test]
+    async fn test_guest_receives_correct_role_and_seat_on_game_start() {
+        let dir = temp_dir("guest-role");
+        let guest = LanArcade::new_for_test(dir.clone(), "访客B");
+        let mut events = guest.subscribe();
+        let guest_id = guest.0.state.lock().await.profile.peer_id.clone();
+
+        let room_snapshot = RoomSnapshot {
+            room_id: "room-role-1".to_owned(),
+            room_code: "123456".to_owned(),
+            room_token: "secret-tok".to_owned(),
+            game_key: "gomoku".to_owned(),
+            game_title: "五子棋".to_owned(),
+            max_players: 2,
+            host_peer_id: "host-a".to_owned(),
+            host_ip: "127.0.0.1".to_owned(),
+            host_port: 43991,
+            my_role: "guest".to_owned(),
+            my_seat: 1,
+            phase: "lobby".to_owned(),
+            round_id: 0,
+            fill_with_ai: false,
+            members: vec![
+                RoomMember {
+                    peer_id: "host-a".to_owned(),
+                    nickname: "房主A".to_owned(),
+                    device_name: "PC-A".to_owned(),
+                    seat: 0,
+                    role: "host".to_owned(),
+                    connected: true,
+                    is_ai: None,
+                    ready: Some(true),
+                },
+                RoomMember {
+                    peer_id: guest_id.clone(),
+                    nickname: "访客B".to_owned(),
+                    device_name: "PC-B".to_owned(),
+                    seat: 1,
+                    role: "guest".to_owned(),
+                    connected: true,
+                    is_ai: None,
+                    ready: Some(true),
+                },
+            ],
+            invites: Vec::new(),
+        };
+        {
+            let mut st = guest.0.state.lock().await;
+            st.room = Some(RoomState::new_guest(room_snapshot.clone()));
+        }
+
+        // 模拟收到房主未按目标定制的原始 game_start（里面带着 myRole="host", mySeat=0）。
+        let mut host_raw_room = room_snapshot;
+        host_raw_room.my_role = "host".to_owned();
+        host_raw_room.my_seat = 0;
+        host_raw_room.phase = "playing".to_owned();
+        let closed = guest
+            .handle_guest_ws_message(
+                "room-role-1",
+                json!({
+                    "type": "game_start",
+                    "roomId": "room-role-1",
+                    "gameKey": "gomoku",
+                    "initData": { "seed": 42 },
+                    "room": host_raw_room,
+                    "ts": now_ms(),
+                }),
+            )
+            .await;
+        assert!(!closed);
+
+        let snap = guest.snapshot().await;
+        assert_eq!(snap["room"]["myRole"], "guest");
+        assert_eq!(snap["room"]["mySeat"], 1);
+        assert_eq!(snap["room"]["phase"], "playing");
+        assert_eq!(snap["room"]["roomToken"], "secret-tok");
+
+        let mut saw_game_start = false;
+        let mut saw_room_state = false;
+        while let Ok(ev) = events.try_recv() {
+            if ev["event"] == "game_start" {
+                assert_eq!(ev["data"]["room"]["myRole"], "guest");
+                assert_eq!(ev["data"]["room"]["mySeat"], 1);
+                assert_eq!(ev["data"]["initData"]["seed"], 42);
+                saw_game_start = true;
+            } else if ev["event"] == "room_state" {
+                assert_eq!(ev["data"]["room"]["myRole"], "guest");
+                assert_eq!(ev["data"]["room"]["mySeat"], 1);
+                saw_room_state = true;
+            }
+        }
+        assert!(saw_game_start && saw_room_state);
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn test_ai_fill_and_sparse_seats() {
+        let dir = temp_dir("ai-fill");
+        let host = LanArcade::new_for_test(dir.clone(), "房主");
+        host.handle_host_call(
+            "lan.createRoom",
+            &json!({ "gameKey": "bomberman", "gameTitle": "泡泡堂", "maxPlayers": 4 }),
+            false,
+        )
+        .await
+        .unwrap();
+
+        // 在稀疏座位 seat=2 插入一名已连接真人访客，留空 seat=1 与 seat=3。
+        {
+            let mut st = host.0.state.lock().await;
+            let room = st.room.as_mut().unwrap();
+            room.snapshot.members.push(RoomMember {
+                peer_id: "real-seat-2".to_owned(),
+                nickname: "真人C".to_owned(),
+                device_name: "PC-C".to_owned(),
+                seat: 2,
+                role: "guest".to_owned(),
+                connected: true,
+                is_ai: None,
+                ready: Some(true),
+            });
+        }
+
+        host.handle_host_call("lan.fillWithAi", &json!({ "fill": true }), false)
+            .await
+            .unwrap();
+        let started = host
+            .handle_host_call(
+                "lan.startGame",
+                &json!({ "initData": { "round": 1 } }),
+                false,
+            )
+            .await
+            .unwrap();
+        let members = started["room"]["members"].as_array().unwrap();
+        assert_eq!(members.len(), 4);
+        assert_eq!(members[0]["seat"], 0);
+        assert_eq!(members[1]["seat"], 1);
+        assert_eq!(members[1]["peerId"], "ai-seat-1");
+        assert_eq!(members[1]["nickname"], "AI 电脑 2");
+        assert_eq!(members[1]["isAi"], true);
+        assert_eq!(members[2]["seat"], 2);
+        assert_eq!(members[2]["peerId"], "real-seat-2");
+        assert_eq!(members[3]["seat"], 3);
+        assert_eq!(members[3]["peerId"], "ai-seat-3");
+        assert_eq!(members[3]["nickname"], "AI 电脑 4");
+        assert_eq!(members[3]["isAi"], true);
+
+        // phase == "playing" 时允许房主直接重开本局，保留真人并复用 AI 座位不重复生成。
+        let restarted = host
+            .handle_host_call(
+                "lan.startGame",
+                &json!({ "initData": { "round": 2 } }),
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(restarted["room"]["phase"], "playing");
+        assert_eq!(restarted["room"]["members"].as_array().unwrap().len(), 4);
+
+        // 结束回到 lobby 后应自动清理所有临时 AI 成员。
+        let ended = host
+            .handle_host_call("lan.endGame", &json!({ "reason": "host_ended" }), false)
+            .await
+            .unwrap();
+        assert_eq!(ended["room"]["phase"], "lobby");
+        let after_members = ended["room"]["members"].as_array().unwrap();
+        assert_eq!(after_members.len(), 2);
+        assert!(after_members
+            .iter()
+            .all(|m| m.get("isAi").and_then(Value::as_bool) != Some(true)));
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_http_and_ws_rate_limiters() {
+        let mut http_rl = HttpRateLimiter::new();
+        let ip: IpAddr = "192.168.1.50".parse().unwrap();
+        for _ in 0..HTTP_RATE_LIMIT_MAX_PER_SEC {
+            assert!(http_rl.allow(ip));
+        }
+        assert!(!http_rl.allow(ip));
+        // 其他 IP 不受影响。
+        assert!(http_rl.allow("192.168.1.51".parse().unwrap()));
+
+        let mut ws_rl = RateLimiter::new();
+        let k1 = extract_rate_limit_target_key(&json!({ "seat": 1 }));
+        let k2 = extract_rate_limit_target_key(&json!({ "seat": 2 }));
+        assert!(ws_rl.allow("host-1", "pvp_state", k1.clone()));
+        assert!(!ws_rl.allow("host-1", "pvp_state", k1));
+        assert!(ws_rl.allow("host-1", "pvp_state", k2));
+        assert_eq!(
+            extract_rate_limit_target_key(&json!({ "who": "p2" })),
+            Some("who:p2".to_owned())
+        );
+        assert_eq!(
+            extract_rate_limit_target_key(&json!({ "idx": 3 })),
+            Some("idx:3".to_owned())
+        );
+        assert_eq!(
+            extract_rate_limit_target_key(&json!({ "id": "stroke-9" })),
+            Some("id:stroke-9".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn test_loopback_http_and_ws_roundtrip() {
+        let dir_h = temp_dir("host");
+        let dir_g = temp_dir("guest");
+        let host = LanArcade::new_for_test(dir_h.clone(), "房主A");
+        let guest = LanArcade::new_for_test(dir_g.clone(), "访客B");
+        let (host_port, host_server) = spawn_test_server(&host).await;
+        let (guest_port, guest_server) = spawn_test_server(&guest).await;
+
+        let mut host_events = host.subscribe();
+        let mut guest_events = guest.subscribe();
+
+        // 房主探测访客 (/lan/info)。
+        let probed = host
+            .handle_host_call(
+                "lan.probePeer",
+                &json!({ "host": "127.0.0.1", "port": guest_port }),
+                false,
+            )
+            .await
+            .unwrap();
+        let guest_peer_id = probed["peer"]["peerId"].as_str().unwrap().to_owned();
+
+        // 房主建房并邀请访客 (/lan/invite)。
+        host.handle_host_call(
+            "lan.createRoom",
+            &json!({ "gameKey": "chess", "gameTitle": "象棋", "maxPlayers": 2 }),
+            false,
+        )
+        .await
+        .unwrap();
+        let inv_res = host
+            .handle_host_call("lan.invitePeer", &json!({ "peerId": guest_peer_id }), false)
+            .await
+            .unwrap();
+        assert_eq!(inv_res["invite"]["status"], "pending");
+        let invite_id = inv_res["invite"]["inviteId"].as_str().unwrap().to_owned();
+
+        // 验证受邀端收到 invite_incoming 事件且静音开关可热同步到 current_invite。
+        let mut saw_invite_incoming = false;
+        while let Ok(ev) = guest_events.try_recv() {
+            if ev["event"] == "invite_incoming" {
+                saw_invite_incoming = true;
+            }
+        }
+        assert!(saw_invite_incoming, "guest should receive invite_incoming");
+        guest
+            .handle_host_call("lan.setProfile", &json!({ "muted": true }), false)
+            .await
+            .unwrap();
+        let inv_after_mute = guest
+            .handle_host_call("lan.getInvite", &json!({}), true)
+            .await
+            .unwrap();
+        assert_eq!(inv_after_mute["invite"]["muted"], true);
+        guest
+            .handle_host_call("lan.setProfile", &json!({ "muted": false }), false)
+            .await
+            .unwrap();
+
+        // 访客接受邀请 (/lan/invite-reply) 并消费 pendingJoin（自动连接 /lan/room-ws）。
+        let reply = guest
+            .handle_host_call(
+                "lan.replyInvite",
+                &json!({ "inviteId": invite_id, "decision": "accept" }),
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply["accepted"], true);
+
+        // 验证房主收到扁平字段 invite_status，受邀端收到 pending_join。
+        let mut saw_pending_join = false;
+        while let Ok(ev) = guest_events.try_recv() {
+            if ev["event"] == "pending_join" {
+                assert_eq!(ev["data"]["pendingJoin"]["seat"], 1);
+                saw_pending_join = true;
+            }
+        }
+        assert!(saw_pending_join, "guest should receive pending_join event");
+        let mut saw_accepted_status = false;
+        while let Ok(ev) = host_events.try_recv() {
+            if ev["event"] == "invite_status"
+                && ev["data"]["inviteId"] == invite_id
+                && ev["data"]["peerId"] == guest_peer_id
+                && ev["data"]["status"] == "accepted"
+            {
+                saw_accepted_status = true;
+            }
+        }
+        assert!(saw_accepted_status, "host should receive flat invite_status");
+
+        let consumed = guest
+            .handle_host_call("lan.consumePendingJoin", &json!({}), false)
+            .await
+            .unwrap();
+        assert!(consumed["pendingJoin"].is_object());
+
+        // 等待房主确认访客 WS 已连上。
+        let mut guest_connected = false;
+        for _ in 0..30 {
+            let snap = host.snapshot().await;
+            let connected = snap["room"]["members"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter(|m| m["connected"].as_bool() == Some(true))
+                        .count()
+                })
+                .unwrap_or(0);
+            if connected >= 2 {
+                guest_connected = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(guest_connected, "guest websocket should connect to host");
+
+        // 房主开始对局并互发 game_action。
+        host.handle_host_call("lan.startGame", &json!({}), false)
+            .await
+            .unwrap();
+        host.handle_host_call(
+            "lan.sendAction",
+            &json!({ "actionType": "move", "payload": { "x": 3, "y": 4 } }),
+            false,
+        )
+        .await
+        .unwrap();
+        guest
+            .handle_host_call(
+                "lan.sendAction",
+                &json!({ "actionType": "move", "payload": { "x": 5, "y": 6 } }),
+                false,
+            )
+            .await
+            .unwrap();
+
+        let mut guest_got_move = false;
+        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+            while let Ok(ev) = guest_events.recv().await {
+                if ev["event"] == "game_action" && ev["data"]["payload"]["x"] == 3 {
+                    guest_got_move = true;
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(guest_got_move, "guest should receive host game_action");
+
+        let mut host_got_move = false;
+        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+            while let Ok(ev) = host_events.recv().await {
+                if ev["event"] == "game_action" && ev["data"]["payload"]["x"] == 5 {
+                    host_got_move = true;
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(host_got_move, "host should receive guest game_action");
+
+        let snap = guest.snapshot().await;
+        assert_eq!(snap["muted"], false);
+        assert_eq!(snap["backgroundEnabled"], true);
+
+        let _ = host.handle_host_call("lan.leaveRoom", &json!({}), false).await;
+        assert!(host_port > 0);
+        host_server.abort();
+        guest_server.abort();
+        let _ = fs::remove_dir_all(dir_h);
+        let _ = fs::remove_dir_all(dir_g);
+    }
+}

@@ -52,6 +52,7 @@ struct RuntimeState {
     channel: String,
     generation: u64,
     cards: BTreeMap<String, Value>,
+    synced_lan: BTreeMap<String, (bool, bool)>,
     active_op: Option<ActiveOperation>,
 }
 #[derive(Clone)]
@@ -63,6 +64,9 @@ pub struct DynamicPlugins {
     operation: Arc<Mutex<()>>,
     // 运行时数据 IO 锁：保护存储、凭据、代理与网络白名单读写（锁序固定为 operation -> io_lock -> state）。
     io_lock: Arc<Mutex<()>>,
+    // 原生局域网后台上下文同步锁：串行化 set_plugin_context 调用，严禁在持有 state 或 io_lock 时获取；
+    // 只在释放 state/io_lock 后获取，锁内仅短时读取 state 后立即释放再异步通知 LanArcade。
+    lan_sync_lock: Arc<Mutex<()>>,
     // 目录刷新锁：串行化 catalog 拉取，避免并发刷新覆盖或触发连接切换报错。
     refresh_lock: Arc<Mutex<()>>,
     client: reqwest::Client,
@@ -94,10 +98,12 @@ pub fn init(app: &tauri::AppHandle, data: PathBuf) {
             channel,
             generation: 0,
             cards: BTreeMap::new(),
+            synced_lan: BTreeMap::new(),
             active_op: None,
         })),
         operation: Arc::new(Mutex::new(())),
         io_lock: Arc::new(Mutex::new(())),
+        lan_sync_lock: Arc::new(Mutex::new(())),
         refresh_lock: Arc::new(Mutex::new(())),
         client: crate::distribution::client(),
         http_client: new_plugin_http_client()
@@ -120,19 +126,43 @@ pub fn init(app: &tauri::AppHandle, data: PathBuf) {
         let mut interval = tokio::time::interval(Duration::from_secs(10));
         loop {
             interval.tick().await;
-            let ids = {
+            let (webview_ids, lan_ids) = {
                 let s = runtime.state.lock().await;
-                s.registry
-                    .installed
-                    .iter()
-                    .filter(|(_, p)| {
-                        p.enabled && p.background && p.release.manifest.background.is_some()
-                    })
-                    .map(|(id, _)| id.clone())
-                    .collect::<Vec<_>>()
+                let mut webview_ids = Vec::new();
+                let mut lan_ids = std::collections::BTreeSet::<String>::new();
+                for (id, synced) in &s.synced_lan {
+                    let desired = s.registry.installed.get(id).and_then(|p| {
+                        if p.release.manifest.lan_native_background {
+                            Some((p.enabled, p.enabled && p.background))
+                        } else {
+                            None
+                        }
+                    });
+                    if desired != Some(*synced) {
+                        lan_ids.insert(id.clone());
+                    }
+                }
+                for (id, p) in &s.registry.installed {
+                    if p.release.manifest.lan_native_background {
+                        if p.enabled {
+                            let desired = (p.enabled, p.enabled && p.background);
+                            if s.synced_lan.get(id).copied() != Some(desired) {
+                                lan_ids.insert(id.clone());
+                            }
+                        }
+                    } else if p.enabled && p.background && p.release.manifest.background.is_some() {
+                        webview_ids.push(id.clone());
+                    }
+                }
+                (webview_ids, lan_ids)
             };
+            // 原生局域网后台在 lan_sync_lock 内重读最新 registry 后再决定启用或关闭，
+            // 避免旧快照覆盖用户刚关闭的开关，也避免状态未变化时每 10s 重复调用。
+            for id in lan_ids {
+                runtime.sync_lan_plugin_state_inner(&id, true).await;
+            }
             // 后台常驻保活不占用市场 operation 锁，避免每隔 10 秒让插件市场界面误报 busy。
-            for id in ids {
+            for id in webview_ids {
                 let _ = runtime.open(&id, "__background").await;
             }
         }
@@ -297,7 +327,7 @@ where
     let background = next
         .get(&id)
         .map(|p| p.background)
-        .unwrap_or(release.manifest.background.is_some());
+        .unwrap_or(release.manifest.background.is_some() || release.manifest.lan_native_background);
     let epoch = next.get(&id).map(|p| p.epoch.saturating_add(1)).unwrap_or(1);
     let worker_epoch = next
         .get(&id)
@@ -567,16 +597,37 @@ impl DynamicPlugins {
         for (id, r) in releases {
             let inst = s.registry.installed.get(&id);
             let enabled = inst.is_some_and(|p| p.enabled);
-            let running = enabled
+            let lan_running = enabled
+                && inst.is_some_and(|p| p.background && p.release.manifest.lan_native_background);
+            let running = (enabled
                 && self
                     .app
                     .webview_windows()
                     .keys()
-                    .any(|l| l.starts_with(&plugin_window_prefix(&id)));
+                    .any(|l| l.starts_with(&plugin_window_prefix(&id))))
+                || lan_running;
             let install_dir = inst.map(|_| self.root.join(&id).to_string_lossy().into_owned());
-            items.push(json!({"id":id,"manifest":r.manifest,"installedManifest":inst.map(|p| &p.release.manifest),"installedVersion":inst.map(|p| &p.release.manifest.version),"installDir":install_dir,"installed":inst.is_some(),"inCatalog":catalog_ids.contains(&id),"enabled":enabled,"background":inst.is_some_and(|p|p.background),"backgroundRecommended":r.manifest.background.is_some(),"running":running,"compatible":r.manifest.compatible(env!("CARGO_PKG_VERSION")),"revoked":r.revoked,"updateAvailable":inst.is_some_and(|p| package::version(&r.manifest.version).ok()>package::version(&p.release.manifest.version).ok()),"error":""}));
+            items.push(json!({"id":id,"manifest":r.manifest,"installedManifest":inst.map(|p| &p.release.manifest),"installedVersion":inst.map(|p| &p.release.manifest.version),"installDir":install_dir,"installed":inst.is_some(),"inCatalog":catalog_ids.contains(&id),"enabled":enabled,"background":inst.is_some_and(|p|p.background),"backgroundRecommended":r.manifest.background.is_some() || r.manifest.lan_native_background,"running":running,"compatible":r.manifest.compatible(env!("CARGO_PKG_VERSION")),"revoked":r.revoked,"updateAvailable":inst.is_some_and(|p| package::version(&r.manifest.version).ok()>package::version(&p.release.manifest.version).ok()),"error":""}));
         }
-        json!({"plugins":items,"channel":s.channel,"marketError":s.error,"busy":s.active_op.is_some(),"cards":s.cards.values().cloned().collect::<Vec<_>>(),"apiVersion":2,"nodeAvailable":true,"operation":s.active_op})
+        let mut cards: Vec<Value> = s.cards.values().cloned().collect();
+        let channel = s.channel.clone();
+        let market_error = s.error.clone();
+        let busy = s.active_op.is_some();
+        let operation = s.active_op.clone();
+        drop(s);
+        if let Some(lan) = self.app.try_state::<crate::lan_arcade::LanArcade>() {
+            if let Some(card) = lan.tray_summary().await {
+                let card_id = card.get("id").and_then(Value::as_str).unwrap_or("");
+                let exists = !card_id.is_empty()
+                    && cards
+                        .iter()
+                        .any(|c| c.get("id").and_then(Value::as_str) == Some(card_id));
+                if !exists {
+                    cards.push(card);
+                }
+            }
+        }
+        json!({"plugins":items,"channel":channel,"marketError":market_error,"busy":busy,"cards":cards,"apiVersion":2,"nodeAvailable":true,"operation":operation})
     }
     fn emit_progress(&self, op: &Option<ActiveOperation>) {
         if let Some(win) = self.app.get_webview_window("plugin-market") {
@@ -795,6 +846,56 @@ impl DynamicPlugins {
             let _ = win.eval("window.dispatchEvent(new Event('yunduo:plugins-changed'))");
         }
     }
+    pub fn notify_tray_changed(&self) {
+        self.changed();
+    }
+    pub fn close_window(&self, id: &str, window_id: &str) {
+        let label = plugin_window_label(id, window_id);
+        if let Some(win) = self.app.get_webview_window(&label) {
+            let _ = win.close();
+        }
+    }
+    async fn sync_lan_plugin_state(&self, id: &str) {
+        self.sync_lan_plugin_state_inner(id, false).await;
+    }
+    async fn sync_lan_plugin_state_inner(&self, id: &str, only_if_changed: bool) {
+        // 严禁在持有 state 或 io_lock 时调用本方法；此处仅短时读取 state 后立即释放。
+        let _lan_sync = self.lan_sync_lock.lock().await;
+        let desired = {
+            let s = self.state.lock().await;
+            let was_synced = s.synced_lan.contains_key(id);
+            match s.registry.installed.get(id) {
+                Some(p) if p.release.manifest.lan_native_background => {
+                    let state = (p.enabled, p.enabled && p.background);
+                    if !only_if_changed || s.synced_lan.get(id).copied() != Some(state) {
+                        Some(state)
+                    } else {
+                        None
+                    }
+                }
+                _ if was_synced => Some((false, false)),
+                _ => None,
+            }
+        };
+        let Some((enabled, bg_enabled)) = desired else {
+            return;
+        };
+        if let Some(lan) = self.app.try_state::<crate::lan_arcade::LanArcade>() {
+            lan.set_plugin_context(id.to_owned(), enabled, bg_enabled)
+                .await;
+            let mut s = self.state.lock().await;
+            let still_lan_native = s
+                .registry
+                .installed
+                .get(id)
+                .is_some_and(|p| p.release.manifest.lan_native_background);
+            if still_lan_native || enabled || bg_enabled {
+                s.synced_lan.insert(id.to_owned(), (enabled, bg_enabled));
+            } else {
+                s.synced_lan.remove(id);
+            }
+        }
+    }
     fn close(&self, id: &str) {
         let prefix = plugin_window_prefix(id);
         for (label, win) in self.app.webview_windows() {
@@ -890,7 +991,13 @@ impl DynamicPlugins {
             .try_lock()
             .map_err(|_| "另一个插件操作正在执行")?;
         let outcome = match act {
-            "install" => self.install(id).await,
+            "install" => {
+                let res = self.install(id).await;
+                if res.is_ok() {
+                    self.sync_lan_plugin_state(id).await;
+                }
+                res
+            }
             "enable" | "disable" | "uninstall" | "background" => {
                 // 卸载清理数据需按 operation -> io_lock 顺序与插件存储 IO 互斥。
                 let _io = if act == "uninstall" {
@@ -898,10 +1005,11 @@ impl DynamicPlugins {
                 } else {
                     None
                 };
-                let result: Result<(), String> = (|| async {
+                let result: Result<bool, String> = async {
                     let mut s = self.state.lock().await;
                     let mut next = s.registry.installed.clone();
                     let p = next.get_mut(id).ok_or("插件尚未安装")?;
+                    let is_lan_native = p.release.manifest.lan_native_background;
                     if act == "background" {
                         p.worker_epoch = p.worker_epoch.saturating_add(1);
                     } else {
@@ -912,7 +1020,7 @@ impl DynamicPlugins {
                         self.checked_files(&p.release)?;
                         p.enabled = true;
                     } else if act == "background" {
-                        if p.release.manifest.background.is_none() {
+                        if p.release.manifest.background.is_none() && !is_lan_native {
                             return Err("插件未声明后台入口".into());
                         }
                         p.background = value["background"] == true;
@@ -929,12 +1037,18 @@ impl DynamicPlugins {
                         },
                     )?;
                     s.registry.installed = next;
+                    let should_sync_lan = is_lan_native || s.synced_lan.contains_key(id);
+                    if should_sync_lan && act == "uninstall" {
+                        s.synced_lan.entry(id.to_owned()).or_insert((false, false));
+                    }
                     if act == "background" {
-                        if let Some(win) = self
-                            .app
-                            .get_webview_window(&plugin_window_label(id, "__background"))
-                        {
-                            let _ = win.close();
+                        if !is_lan_native {
+                            if let Some(win) = self
+                                .app
+                                .get_webview_window(&plugin_window_label(id, "__background"))
+                            {
+                                let _ = win.close();
+                            }
                         }
                     } else {
                         s.cards.remove(id);
@@ -964,10 +1078,19 @@ impl DynamicPlugins {
                             }
                         }
                     }
-                    Ok(())
-                })()
+                    Ok(should_sync_lan)
+                }
                 .await;
-                result
+                drop(_io);
+                match result {
+                    Ok(should_sync_lan) => {
+                        if should_sync_lan {
+                            self.sync_lan_plugin_state(id).await;
+                        }
+                        Ok(())
+                    }
+                    Err(err) => Err(err),
+                }
             }
             _ => Err("静态插件不支持此操作".into()),
         };
@@ -1249,7 +1372,11 @@ impl DynamicPlugins {
                 return Err("插件降级、同版本替换或数据版本变化被阻止".into());
             }
         }
-        self.commit_installed(&mut s, trusted, &raw, &signed)
+        let installed_id = trusted.manifest.id.clone();
+        self.commit_installed(&mut s, trusted, &raw, &signed)?;
+        drop(s);
+        self.sync_lan_plugin_state(&installed_id).await;
+        Ok(())
     }
     fn commit_installed(
         &self,
@@ -1275,7 +1402,10 @@ impl DynamicPlugins {
         let _ = prune_plugin_versions(&self.root, &id, &version);
         Ok(())
     }
-    fn open<'a>(
+    pub async fn open(&self, id: &str, window_id: &str) -> Result<(), String> {
+        self.open_inner(id, window_id).await
+    }
+    fn open_inner<'a>(
         &'a self,
         id: &'a str,
         window_id: &'a str,
@@ -1313,6 +1443,7 @@ impl DynamicPlugins {
                     width: 200.0,
                     height: 100.0,
                     floating: false,
+                    popup: false,
                 }
             } else {
                 manifest
@@ -1335,7 +1466,9 @@ impl DynamicPlugins {
                 let _ = win.eval(&crate::gateway::appearance_sync_script());
                 let _ = win.unminimize();
                 let _ = win.show();
-                let _ = win.set_focus();
+                if !window.popup {
+                    let _ = win.set_focus();
+                }
                 return Ok(());
             }
             let files = self.checked_files(&release)?;
@@ -1363,7 +1496,10 @@ impl DynamicPlugins {
             tauri::async_runtime::spawn(async move {
                 let _ = axum::serve(
                     listener,
-                    Router::new().fallback(window_request).with_state(server),
+                    Router::new()
+                        .route("/lan-ws", axum::routing::get(lan_ws_handler))
+                        .fallback(window_request)
+                        .with_state(server),
                 )
                 .with_graceful_shutdown(async {
                     let _ = stop_rx.await;
@@ -1384,9 +1520,11 @@ impl DynamicPlugins {
                     .title(&window.title)
                     .inner_size(window.width, window.height)
                     .decorations(false)
-                    .center()
                     .initialization_script(&script)
                     .on_navigation(move |u| u.origin().ascii_serialization() == allowed);
+            if !window.popup {
+                builder = builder.center();
+            }
             if background {
                 // 仅后台常驻轮询页禁用节流，普通插件窗口与悬浮窗保持默认节流以降低 GPU/CPU 占用。
                 builder = builder
@@ -1404,6 +1542,37 @@ impl DynamicPlugins {
                     .skip_taskbar(true)
                     .visible(false)
                     .resizable(false);
+            } else if window.popup {
+                builder = builder
+                    .transparent(true)
+                    .shadow(false)
+                    .always_on_top(true)
+                    .skip_taskbar(true)
+                    .resizable(false)
+                    .focused(false)
+                    .visible(true);
+                if let Some(monitor) = self
+                    .app
+                    .get_webview_window("main")
+                    .and_then(|main| main.current_monitor().ok().flatten())
+                    .or_else(|| self.app.primary_monitor().ok().flatten())
+                {
+                    let scale = monitor.scale_factor();
+                    let scale = if scale.is_finite() && scale > 0.0 {
+                        scale
+                    } else {
+                        1.0
+                    };
+                    let work = monitor.work_area();
+                    let margin = 16.0 * scale;
+                    let work_x = work.position.x as f64;
+                    let work_y = work.position.y as f64;
+                    let work_w = work.size.width as f64;
+                    let work_h = work.size.height as f64;
+                    let phys_x = (work_x + work_w - window.width * scale - margin).max(work_x);
+                    let phys_y = (work_y + work_h - window.height * scale - margin).max(work_y);
+                    builder = builder.position(phys_x / scale, phys_y / scale);
+                }
             } else {
                 builder = builder.min_inner_size(760.0, 520.0);
             }
@@ -1432,12 +1601,43 @@ impl DynamicPlugins {
             }
             let mut stop = Some(stop_tx);
             let stop = Arc::new(std::sync::Mutex::new(stop.take()));
+            let is_lan_native = manifest.lan_native_background;
+            let plugin_id = id.to_owned();
+            let win_id = window_id.to_owned();
+            let runtime_for_event = self.clone();
             win.on_window_event(move |event| {
                 if matches!(event, tauri::WindowEvent::Destroyed) {
                     if let Ok(mut stop) = stop.lock() {
                         if let Some(tx) = stop.take() {
                             let _ = tx.send(());
                         }
+                    }
+                    if is_lan_native {
+                        let runtime_notify = runtime_for_event.clone();
+                        let pid = plugin_id.clone();
+                        let wid = win_id.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if wid == "main" {
+                                let prefix = plugin_window_prefix(&pid);
+                                let bg_label = plugin_window_label(&pid, "__background");
+                                let invite_label = plugin_window_label(&pid, "invite");
+                                let main_label = plugin_window_label(&pid, "main");
+                                for (lbl, other_win) in runtime_notify.app.webview_windows() {
+                                    if lbl.starts_with(&prefix)
+                                        && lbl != bg_label
+                                        && lbl != invite_label
+                                        && lbl != main_label
+                                    {
+                                        let _ = other_win.close();
+                                    }
+                                }
+                            }
+                            if let Some(lan) =
+                                runtime_notify.app.try_state::<crate::lan_arcade::LanArcade>()
+                            {
+                                lan.on_plugin_window_destroyed(&pid, &wid);
+                            }
+                        });
                     }
                 }
             });
@@ -1460,6 +1660,135 @@ fn failure(message: &str) -> Response {
         axum::Json(json!({"error":message})),
     )
         .into_response()
+}
+async fn verify_server_epoch(server: &WindowServer) -> Result<(), String> {
+    let s = server.runtime.state.lock().await;
+    let p = s
+        .registry
+        .installed
+        .get(&server.manifest.id)
+        .filter(|p| p.enabled)
+        .ok_or("插件已停用")?;
+    if server.window == "__background" && !p.background {
+        return Err("插件后台已停用".into());
+    }
+    if p.release.manifest.version != server.manifest.version
+        || (if server.window == "__background" {
+            p.worker_epoch
+        } else {
+            p.epoch
+        }) != server.epoch
+    {
+        return Err("插件已更新，请重新打开".into());
+    }
+    Ok(())
+}
+async fn lan_ws_handler(
+    State(server): State<Arc<WindowServer>>,
+    headers: axum::http::HeaderMap,
+    uri: axum::http::Uri,
+    ws: axum::extract::ws::WebSocketUpgrade,
+) -> Response {
+    if headers.get(header::HOST).and_then(|h| h.to_str().ok())
+        != server.origin.strip_prefix("http://")
+    {
+        return failure("插件主机校验失败");
+    }
+    if let Some(origin) = headers.get(header::ORIGIN) {
+        if origin.to_str().ok() != Some(server.origin.as_str()) {
+            return failure("插件来源校验失败");
+        }
+    }
+    let token_ok = uri.query().is_some_and(|q| {
+        let mut tokens = url::form_urlencoded::parse(q.as_bytes()).filter(|(k, _)| k == "token");
+        tokens
+            .next()
+            .is_some_and(|(_, v)| v == server.token.as_str())
+            && tokens.next().is_none()
+    });
+    if !token_ok {
+        return failure("插件能力令牌无效");
+    }
+    if !server.manifest.permissions.iter().any(|p| p == "lan") {
+        return failure("插件未声明此能力权限");
+    }
+    if let Err(err) = verify_server_epoch(&server).await {
+        return failure(&err);
+    }
+    let Some(rx) = server
+        .runtime
+        .app
+        .try_state::<crate::lan_arcade::LanArcade>()
+        .map(|lan| lan.subscribe())
+    else {
+        return failure("局域网联机服务尚未初始化");
+    };
+    ws.on_upgrade(move |socket| lan_ws_session(server, rx, socket))
+}
+async fn lan_ws_session(
+    server: Arc<WindowServer>,
+    mut rx: tokio::sync::broadcast::Receiver<Value>,
+    socket: axum::extract::ws::WebSocket,
+) {
+    use axum::extract::ws::Message;
+    use futures_util::SinkExt;
+    let (mut sender, mut receiver) = socket.split();
+    loop {
+        tokio::select! {
+            event = rx.recv() => {
+                if verify_server_epoch(&server).await.is_err() {
+                    let _ = sender.send(Message::Close(None)).await;
+                    break;
+                }
+                match event {
+                    Ok(value) => {
+                        let Ok(text) = serde_json::to_string(&value) else {
+                            continue;
+                        };
+                        if sender.send(Message::Text(text.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let snap = match server.runtime.app.try_state::<crate::lan_arcade::LanArcade>() {
+                            Some(lan) => lan.snapshot().await,
+                            None => break,
+                        };
+                        if let Ok(text) = serde_json::to_string(&json!({ "event": "state", "data": snap })) {
+                            if sender.send(Message::Text(text.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            incoming = receiver.next() => {
+                match incoming {
+                    Some(Ok(Message::Ping(data))) => {
+                        if sender.send(Message::Pong(data)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Text(text)))
+                        if text.trim() == "ping"
+                            || serde_json::from_str::<Value>(text.as_str())
+                                .is_ok_and(|v| v.get("type").and_then(Value::as_str) == Some("ping")) =>
+                    {
+                        if sender
+                            .send(Message::Text(r#"{"event":"pong","data":{}}"#.into()))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                    _ => {}
+                }
+            }
+        }
+    }
 }
 async fn window_request(
     State(server): State<Arc<WindowServer>>,
@@ -1514,8 +1843,18 @@ async fn window_request(
     } else {
         return (StatusCode::METHOD_NOT_ALLOWED, "请求方式不支持").into_response();
     };
+    let csp = if server.manifest.permissions.iter().any(|p| p == "lan") {
+        let ws_origin = server.origin.replacen("http://", "ws://", 1);
+        format!(
+            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' {ws_origin}; font-src 'self'; frame-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'"
+        )
+    } else {
+        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; frame-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'".into()
+    };
+    if let Ok(val) = axum::http::HeaderValue::from_str(&csp) {
+        response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, val);
+    }
     for (key,val) in [
-        (header::CONTENT_SECURITY_POLICY,"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; frame-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'"),
         (header::X_CONTENT_TYPE_OPTIONS,"nosniff"),(header::REFERRER_POLICY,"no-referrer"),(header::CACHE_CONTROL,"no-store"),(header::X_FRAME_OPTIONS,"DENY")
     ] { response.headers_mut().insert(key,axum::http::HeaderValue::from_static(val)); }
     response
@@ -1524,29 +1863,17 @@ async fn host_call(server: &WindowServer, body: &Value) -> Result<Value, String>
     let runtime = &server.runtime;
     let id = &server.manifest.id;
     // 旧窗口在升级或停用之后即失去能力，即使 WebView 关闭事件尚未处理。
-    {
-        let s = runtime.state.lock().await;
-        let p = s
-            .registry
-            .installed
-            .get(id)
-            .filter(|p| p.enabled)
-            .ok_or("插件已停用")?;
-        if server.window == "__background" && !p.background {
-            return Err("插件后台已停用".into());
-        }
-        if p.release.manifest.version != server.manifest.version
-            || (if server.window == "__background" {
-                p.worker_epoch
-            } else {
-                p.epoch
-            }) != server.epoch
-        {
-            return Err("插件已更新，请重新打开".into());
-        }
-    }
+    verify_server_epoch(server).await?;
     let method = body["method"].as_str().unwrap_or("");
     let value = &body["value"];
+    if server.window == "invite"
+        && !matches!(
+            method,
+            "lan.getInvite" | "lan.replyInvite" | "lan.getState" | "window.control" | "theme.set"
+        )
+    {
+        return Err("邀请弹窗无权调用此宿主能力".into());
+    }
     let permission = method.split('.').next().unwrap_or("");
     if method != "theme.set" {
         crate::gateway::require_plugin_entitlement(&runtime.app).await?;
@@ -1634,7 +1961,7 @@ async fn host_call(server: &WindowServer, body: &Value) -> Result<Value, String>
             }
             let win = runtime.app.get_webview_window(&label).ok_or("窗口已关闭")?;
             let op = op.to_owned();
-            if !["drag", "minimize", "maximize", "close"].contains(&op.as_str()) {
+            if !["drag", "minimize", "maximize", "close", "minimize-to-tray"].contains(&op.as_str()) {
                 return Err("窗口操作不受支持".into());
             }
             runtime
@@ -1653,7 +1980,7 @@ async fn host_call(server: &WindowServer, body: &Value) -> Result<Value, String>
                             let _ = win.maximize();
                         }
                     }
-                    "close" => {
+                    "close" | "minimize-to-tray" => {
                         let _ = win.close();
                     }
                     _ => {}
@@ -1887,6 +2214,45 @@ async fn host_call(server: &WindowServer, body: &Value) -> Result<Value, String>
                 json!({"status":status,"body":String::from_utf8(raw).map_err(|_|"网络响应编码无效")?}),
             )
         }
+        m if m.starts_with("lan.") => {
+            let lan = runtime
+                .app
+                .try_state::<crate::lan_arcade::LanArcade>()
+                .ok_or("局域网联机服务尚未初始化")?;
+            let result = lan
+                .handle_host_call(m, value, server.window == "invite")
+                .await?;
+            if m == "lan.setBackgroundEnabled" {
+                let enabled = value["enabled"].as_bool().unwrap_or(true);
+                let mut changed = false;
+                {
+                    let mut s = runtime.state.lock().await;
+                    let mut next = s.registry.installed.clone();
+                    if let Some(p) = next.get_mut(id) {
+                        if p.background != enabled {
+                            p.background = enabled;
+                            p.worker_epoch = p.worker_epoch.saturating_add(1);
+                            if json_write(
+                                &runtime.root.join("registry.json"),
+                                &Registry {
+                                    installed: next.clone(),
+                                },
+                            )
+                            .is_ok()
+                            {
+                                s.registry.installed = next;
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+                runtime.sync_lan_plugin_state(id).await;
+                if changed {
+                    runtime.changed();
+                }
+            }
+            Ok(result)
+        }
         _ => Err("宿主能力不存在".into()),
     }
 }
@@ -1949,6 +2315,7 @@ mod tests {
                         width: 800.0,
                         height: 600.0,
                         floating: false,
+                        popup: false,
                     }],
                     settings: None,
                 },
@@ -1957,6 +2324,7 @@ mod tests {
                 background: None,
                 session_paths: Vec::new(),
                 configurable_http: false,
+                lan_native_background: false,
             },
             url: format!("plugins/{id}/versions/{version}/package.opsp"),
             sha256: "deadbeef".into(),

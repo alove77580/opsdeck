@@ -18,7 +18,9 @@ window.Games.createWeiqi = function (ctx) {
   let aiTimer = null;
   const undoStack = [];
 
-  const myColor = ctx.mode === "online" ? (ctx.role === "host" ? 1 : 2) : 1;
+  const myRole = ctx.myRole || ctx.role;
+  const isHost = myRole === "host" || (!myRole && ctx.seat === 0);
+  const myColor = ctx.mode === "online" ? (isHost ? 1 : 2) : 1;
 
   const wrap = document.createElement("div");
   wrap.className = "board-layout";
@@ -257,7 +259,7 @@ window.Games.createWeiqi = function (ctx) {
   }
 
   function applyAction(act, fromRemote = false) {
-    if (finished) return;
+    if (finished || !act) return;
 
     if (act.type === "pass") {
       undoStack.push({ board: cloneBoard(board), turn, lastMove, prevBoardHash, captures: { ...captures }, consecutivePasses });
@@ -275,6 +277,7 @@ window.Games.createWeiqi = function (ctx) {
         updateInfo();
       }
     } else if (act.type === "place") {
+      if (!Number.isInteger(act.r) || !Number.isInteger(act.c) || act.r < 0 || act.r >= SIZE || act.c < 0 || act.c >= SIZE) return;
       const res = tryPlace(board, act.r, act.c, turn, prevBoardHash);
       if (!res.ok) {
         if (!fromRemote && res.reason) ctx.log(`weiqi.invalid: ${res.reason}`, "warn");
@@ -290,6 +293,8 @@ window.Games.createWeiqi = function (ctx) {
       turn = turn === 1 ? 2 : 1;
       draw();
       updateInfo();
+    } else {
+      return;
     }
 
     if (!fromRemote && ctx.mode === "online") {
@@ -328,6 +333,10 @@ window.Games.createWeiqi = function (ctx) {
 
   return {
     undo() {
+      if (ctx.mode === "online") {
+        ctx.log("联机对战模式下暂不支持本地悔棋。", "warn");
+        return;
+      }
       if (aiThinking || undoStack.length === 0) return;
       const steps = ctx.mode === "ai" && undoStack.length >= 2 && turn === 1 ? 2 : 1;
       for (let i = 0; i < steps; i++) {
@@ -346,11 +355,15 @@ window.Games.createWeiqi = function (ctx) {
       updateInfo();
       ctx.log("weiqi.undo() executed.", "warn");
     },
-    onRemoteAction(payload) {
+    onRemoteAction(payload, actionType) {
+      if (actionType && actionType !== "move") return;
       if (payload) applyAction(payload, true);
     },
     destroy() {
-      if (aiTimer) clearTimeout(aiTimer);
+      if (aiTimer) {
+        clearTimeout(aiTimer);
+        aiTimer = null;
+      }
     },
   };
 };

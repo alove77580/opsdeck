@@ -4,6 +4,7 @@ export interface LegacyGameInstance {
   destroy?: () => void;
   undo?: () => void;
   onThemeChange?: (theme: string) => void;
+  onRemoteAction?: (payload: unknown, actionType?: string) => void;
 }
 
 export type LegacyGamesRegistry = Record<string, ((...args: unknown[]) => unknown) | undefined>;

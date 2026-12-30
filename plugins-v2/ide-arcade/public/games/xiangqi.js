@@ -92,7 +92,9 @@ window.Games.createXiangqi = function (ctx) {
     updateInfo();
   }
 
-  const mySide = ctx.mode === "online" ? (ctx.role === "host" ? "R" : "B") : "R";
+  const myRole = ctx.myRole || ctx.role;
+  const isHost = myRole === "host" || (!myRole && ctx.seat === 0);
+  const mySide = ctx.mode === "online" ? (isHost ? "R" : "B") : "R";
 
   const wrap = document.createElement("div");
   wrap.className = "board-layout";
@@ -659,6 +661,10 @@ window.Games.createXiangqi = function (ctx) {
 
   return {
     undo() {
+      if (ctx.mode === "online") {
+        ctx.log("联机对战模式下暂不支持本地悔棋。", "warn");
+        return;
+      }
       if (aiThinking || undoStack.length === 0) return;
       const steps = ctx.mode === "ai" && undoStack.length >= 2 && turn === "R" ? 2 : 1;
       for (let i = 0; i < steps; i++) {
@@ -676,13 +682,27 @@ window.Games.createXiangqi = function (ctx) {
       updateInfo();
       ctx.log("xiangqi.undo() executed.", "warn");
     },
-    onRemoteAction(payload) {
-      if (payload && typeof payload.fr === "number") {
+    onRemoteAction(payload, actionType) {
+      if (actionType && actionType !== "move") return;
+      if (
+        !winner &&
+        payload &&
+        Number.isInteger(payload.fr) &&
+        Number.isInteger(payload.fc) &&
+        Number.isInteger(payload.tr) &&
+        Number.isInteger(payload.tc) &&
+        inBounds(payload.fr, payload.fc) &&
+        inBounds(payload.tr, payload.tc) &&
+        board[payload.fr][payload.fc]?.side === turn
+      ) {
         executeMove(payload.fr, payload.fc, payload.tr, payload.tc, true);
       }
     },
     destroy() {
-      if (aiTimer) clearTimeout(aiTimer);
+      if (aiTimer) {
+        clearTimeout(aiTimer);
+        aiTimer = null;
+      }
     },
   };
 };

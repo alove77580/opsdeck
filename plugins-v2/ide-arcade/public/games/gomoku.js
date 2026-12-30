@@ -18,7 +18,9 @@ window.Games.createGomoku = function (ctx) {
   let aiTimer = null;
   let reported = false;
 
-  const myColor = ctx.mode === "online" ? (ctx.role === "host" ? 1 : 2) : 1;
+  const myRole = ctx.myRole || ctx.role;
+  const isHost = myRole === "host" || (!myRole && ctx.seat === 0);
+  const myColor = ctx.mode === "online" ? (isHost ? 1 : 2) : 1;
 
   const wrap = document.createElement("div");
   wrap.className = "board-layout";
@@ -292,6 +294,10 @@ window.Games.createGomoku = function (ctx) {
 
   return {
     undo() {
+      if (ctx.mode === "online") {
+        ctx.log("联机对战模式下暂不支持本地悔棋。", "warn");
+        return;
+      }
       if (aiThinking || history.length === 0) return;
       const steps = ctx.mode === "ai" && history.length >= 2 && turn === 1 ? 2 : 1;
       for (let i = 0; i < steps; i++) {
@@ -308,7 +314,7 @@ window.Games.createGomoku = function (ctx) {
       ctx.log("gomoku.undo() executed.", "warn");
     },
     onRemoteAction(payload, actionType) {
-      if (actionType === "auth_move" && payload && typeof payload.r === "number" && typeof payload.c === "number") {
+      if (actionType === "auth_move" && payload && Number.isInteger(payload.r) && Number.isInteger(payload.c) && payload.r >= 0 && payload.r < SIZE && payload.c >= 0 && payload.c < SIZE && (payload.color === 1 || payload.color === 2)) {
         board[payload.r][payload.c] = payload.color;
         history.push({ r: payload.r, c: payload.c, color: payload.color });
         turn = payload.nextTurn;
@@ -322,7 +328,7 @@ window.Games.createGomoku = function (ctx) {
         updateInfo();
         return;
       }
-      if (payload && typeof payload.r === "number" && typeof payload.c === "number") {
+      if ((!actionType || actionType === "move") && payload && Number.isInteger(payload.r) && Number.isInteger(payload.c) && payload.r >= 0 && payload.r < SIZE && payload.c >= 0 && payload.c < SIZE) {
         applyMove(payload.r, payload.c, true);
       }
     },
@@ -330,7 +336,10 @@ window.Games.createGomoku = function (ctx) {
       draw();
     },
     destroy() {
-      if (aiTimer) clearTimeout(aiTimer);
+      if (aiTimer) {
+        clearTimeout(aiTimer);
+        aiTimer = null;
+      }
     },
   };
 };

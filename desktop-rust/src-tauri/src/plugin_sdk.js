@@ -19,6 +19,26 @@
     notifications: Object.freeze({ show: (title, body) => call('notifications.show', { title, body }) }),
     background: Object.freeze({ status: () => call('background.status', {}) }),
     localSystem: Object.freeze(Object.fromEntries(['paths', 'stat', 'read', 'list', 'mkdir', 'write', 'remove', 'rename', 'exec'].map(method => [method, value => call('localSystem.' + method, value || {})]))),
-    http: Object.freeze({ get: (url, headers = {}) => call('http.request', { url, headers }), configure: origin => call('http.configure', { origin }), configureProxy: proxy => call('http.configureProxy', proxy || {}) })
+    http: Object.freeze({ get: (url, headers = {}) => call('http.request', { url, headers }), configure: origin => call('http.configure', { origin }), configureProxy: proxy => call('http.configureProxy', proxy || {}) }),
+    lan: Object.freeze({
+      getState: () => call('lan.getState', {}),
+      setProfile: value => call('lan.setProfile', value || {}),
+      refreshPeers: () => call('lan.refreshPeers', {}),
+      probePeer: value => call('lan.probePeer', value || {}),
+      createRoom: value => call('lan.createRoom', value || {}),
+      leaveRoom: () => call('lan.leaveRoom', {}),
+      invitePeer: value => call('lan.invitePeer', value || {}),
+      cancelInvite: value => call('lan.cancelInvite', value || {}),
+      replyInvite: value => call('lan.replyInvite', value || {}),
+      consumePendingJoin: () => call('lan.consumePendingJoin', {}),
+      fillWithAi: value => call('lan.fillWithAi', value || {}),
+      startGame: value => call('lan.startGame', value || {}),
+      sendAction: value => call('lan.sendAction', value || {}),
+      endGame: value => call('lan.endGame', value || {}),
+      setBackgroundEnabled: value => call('lan.setBackgroundEnabled', value || {}),
+      dismissFirewallHint: () => call('lan.dismissFirewallHint', {}),
+      getInvite: () => call('lan.getInvite', {}),
+      eventsUrl: () => `${location.origin.replace(/^http/, 'ws')}/lan-ws?token=${encodeURIComponent(token)}`
+    })
   }) });
 })();

@@ -4,7 +4,9 @@ window.Games = window.Games || {};
 window.Games.createFireIce = function (ctx) {
   const W = 820, H = 490;
   const isOnline = ctx.mode === "online";
-  const myChar = isOnline ? (ctx.role === "host" ? "fire" : "ice") : "both";
+  const myRole = ctx.myRole || ctx.role;
+  const isHost = myRole === "host" || (!myRole && ctx.seat === 0);
+  const myChar = isOnline ? (isHost ? "fire" : "ice") : "both";
 
   const LEVELS = [
     {
@@ -82,7 +84,7 @@ window.Games.createFireIce = function (ctx) {
   let lvIdx = 0, lv = LEVELS[0], gems = [], gateY = 0, won = false, deadMsg = "";
   let fire = null, ice = null, animT = 0;
   const keys = {};
-  let rafId = null, lastTs = 0, syncTimer = null;
+  let rafId = null, lastTs = 0, syncTimer = null, levelTimer = null;
 
   const wrap = document.createElement("div");
   wrap.className = "pk-wrap";
@@ -104,8 +106,17 @@ window.Games.createFireIce = function (ctx) {
   const canvas = document.getElementById("fi-canvas");
   const g = canvas.getContext("2d");
 
+  function clearLevelTimer() {
+    if (levelTimer) {
+      clearTimeout(levelTimer);
+      levelTimer = null;
+    }
+  }
+
   function loadLevel(i) {
-    lvIdx = i % LEVELS.length;
+    clearLevelTimer();
+    const safeIdx = Number.isInteger(i) ? ((i % LEVELS.length) + LEVELS.length) % LEVELS.length : 0;
+    lvIdx = safeIdx;
     lv = LEVELS[lvIdx];
     fire = { x: lv.fireStart[0], y: lv.fireStart[1], vx: 0, vy: 0, w: 24, h: 36, onGround: false, coyote: 0, facing: 1, runT: 0 };
     ice  = { x: lv.iceStart[0],  y: lv.iceStart[1],  vx: 0, vy: 0, w: 24, h: 36, onGround: false, coyote: 0, facing: -1, runT: 0 };
@@ -171,11 +182,19 @@ window.Games.createFireIce = function (ctx) {
       const hBox = { x: hz.x + 6, y: hz.y + 3, w: Math.max(16, hz.w - 12), h: hz.h };
       if (overlap(fire, hBox) && (hz.kind === "water" || hz.kind === "acid")) {
         deadMsg = "🔥 火娃掉进了水/毒池！1.2秒后重试...";
-        setTimeout(() => loadLevel(lvIdx), 1200);
+        clearLevelTimer();
+        levelTimer = setTimeout(() => {
+          loadLevel(lvIdx);
+          if (isOnline && isHost) ctx.sendAction({ lv: lvIdx }, "fi_lv");
+        }, 1200);
       }
       if (overlap(ice, hBox) && (hz.kind === "lava" || hz.kind === "acid")) {
         deadMsg = "🧊 冰娃掉进了岩浆/毒池！1.2秒后重试...";
-        setTimeout(() => loadLevel(lvIdx), 1200);
+        clearLevelTimer();
+        levelTimer = setTimeout(() => {
+          loadLevel(lvIdx);
+          if (isOnline && isHost) ctx.sendAction({ lv: lvIdx }, "fi_lv");
+        }, 1200);
       }
     }
 
@@ -184,7 +203,11 @@ window.Games.createFireIce = function (ctx) {
     if (fIn && iIn) {
       won = true;
       ctx.log(`fireice -> 🎉 通关 ${lv.name}！`, "ok");
-      setTimeout(() => loadLevel(lvIdx + 1), 1600);
+      clearLevelTimer();
+      levelTimer = setTimeout(() => {
+        loadLevel(lvIdx + 1);
+        if (isOnline && isHost) ctx.sendAction({ lv: lvIdx }, "fi_lv");
+      }, 1600);
     }
     updateHud();
   }
@@ -357,16 +380,26 @@ window.Games.createFireIce = function (ctx) {
 
   if (isOnline) {
     let busy = false;
+    let lastSentKey = "";
+    let lastSentAt = 0;
     syncTimer = setInterval(async () => {
-      if (busy) return;
+      if (busy || ctx.isStealth()) return;
       const ch = myChar === "fire" ? fire : ice;
+      if (!ch) return;
+      const x = Math.round(ch.x), y = Math.round(ch.y);
+      const key = `${lvIdx}:${x}:${y}`;
+      const now = Date.now();
+      if (key === lastSentKey && now - lastSentAt < 1000) return;
       busy = true;
-      try { await ctx.sendAction({ who: myChar, x: Math.round(ch.x), y: Math.round(ch.y) }, "pvp_state"); }
+      lastSentKey = key;
+      lastSentAt = now;
+      try { await ctx.sendAction({ who: myChar, x, y }, "pvp_state"); }
+      catch { /* ignore relay errors */ }
       finally { busy = false; }
     }, 90);
   }
 
-  loadLevel(0);
+  loadLevel(Number.isInteger(ctx.initData?.lv) ? ctx.initData.lv : 0);
   rafId = requestAnimationFrame(loop);
 
   return {
@@ -374,11 +407,18 @@ window.Games.createFireIce = function (ctx) {
     onRemoteAction(payload, type) {
       if (!payload) return;
       if (type === "pvp_state") {
+        if (payload.who !== "fire" && payload.who !== "ice") return;
         const ch = payload.who === "fire" ? fire : ice;
-        if (payload.who !== myChar && ch) { ch.x = payload.x; ch.y = payload.y; }
-      } else if (type === "fi_lv") loadLevel(payload.lv);
+        if (payload.who !== myChar && ch) {
+          if (Number.isFinite(payload.x)) ch.x = Math.max(0, Math.min(W - ch.w, payload.x));
+          if (Number.isFinite(payload.y)) ch.y = Math.max(0, Math.min(H - ch.h, payload.y));
+        }
+      } else if (type === "fi_lv" && Number.isInteger(payload.lv)) {
+        loadLevel(payload.lv);
+      }
     },
     destroy() {
+      clearLevelTimer();
       if (rafId) cancelAnimationFrame(rafId);
       if (syncTimer) clearInterval(syncTimer);
       window.removeEventListener("keydown", onKeyDown);

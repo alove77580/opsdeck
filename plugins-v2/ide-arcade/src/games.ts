@@ -202,3 +202,34 @@ export const GAMES_MANIFEST: readonly GameManifestItem[] = [
 export const GAMES_BY_KEY: Record<string, GameManifestItem> = Object.fromEntries(
   GAMES_MANIFEST.map((g) => [g.key, g])
 );
+
+export type OnlineGroupKey = "solo" | "duo" | "multi";
+
+export function isOnlineSupported(gameKey: string): boolean {
+  const meta = GAMES_BY_KEY[gameKey];
+  if (!meta) return false;
+  return !meta.soloOnly && meta.maxPlayers >= 2;
+}
+
+export function getOnlineGroupKey(gameKey: string): OnlineGroupKey {
+  const meta = GAMES_BY_KEY[gameKey];
+  if (!meta || meta.soloOnly || meta.maxPlayers < 2) return "solo";
+  if (meta.maxPlayers === 2) return "duo";
+  return "multi";
+}
+
+export function getPlayerRangeLabel(gameKey: string): string {
+  const meta = GAMES_BY_KEY[gameKey];
+  if (!meta || meta.soloOnly || meta.maxPlayers <= 1) return "单人";
+  if (meta.maxPlayers === 2) return "2 人";
+  return `2–${meta.maxPlayers} 人`;
+}
+
+export function getOnlineGroupLabel(gameKey: string): string {
+  const meta = GAMES_BY_KEY[gameKey];
+  if (!meta || meta.soloOnly || meta.maxPlayers < 2) return "纯单机";
+  if (meta.maxPlayers === 2) return "双人对战";
+  if (meta.maxPlayers === 3) return "3 人局";
+  if (meta.maxPlayers === 4) return "4 人局";
+  return `最多 ${meta.maxPlayers} 人`;
+}

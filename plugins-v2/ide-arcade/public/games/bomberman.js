@@ -6,7 +6,15 @@ window.Games.createBomberman = function (ctx) {
   const W = COLS * TILE, H = ROWS * TILE;
   const isOnline = ctx.mode === "online";
   const isLocal = ctx.mode === "local";
-  const mySeat = isOnline ? (ctx.seat ?? (ctx.role === "host" ? 0 : 1)) : 0;
+  const myRole = ctx.myRole || ctx.role;
+  const isHost = myRole === "host" || (!myRole && ctx.seat === 0);
+  const mySeat = isOnline
+    ? (Number.isInteger(ctx.seat) && ctx.seat >= 0 && ctx.seat < 4 ? ctx.seat : (isHost ? 0 : 1))
+    : 0;
+
+  function findPlayerBySeat(seat) {
+    return players.find((p) => p && p.idx === seat) || null;
+  }
 
   const SKINS = [
     { body: "#38bdf8", dark: "#0284c7", hat: "#1d4ed8", name: "蓝宝" },
@@ -60,18 +68,52 @@ window.Games.createBomberman = function (ctx) {
     }
 
     const spawns = [[1.5, 1.5], [11.5, 9.5], [11.5, 1.5], [1.5, 9.5]];
-    const count = isLocal ? 2 : isOnline ? Math.max(2, (ctx.players?.length || 2)) : 4;
     players = [];
-    for (let i = 0; i < count; i++) {
-      const sk = SKINS[i % SKINS.length];
-      const pName = isOnline ? (ctx.players?.[i]?.name || sk.name) : (i === 0 ? "你(P1)" : isLocal ? "P2" : `AI_${sk.name}`);
-      players.push({
-        idx: i, name: pName, skin: sk,
-        x: spawns[i][0], y: spawns[i][1],
-        speed: 3.9, maxBombs: 1, range: 2, alive: true, walkT: 0, dir: 2,
-        isAi: !isOnline && !(i === 0 || (isLocal && i === 1)),
-        aiDir: [0, 0], aiTimer: 0,
-      });
+    if (isOnline) {
+      const seenSeats = new Set();
+      const seatEntries = [];
+      if (Array.isArray(ctx.players) && ctx.players.length > 0) {
+        ctx.players.forEach((meta, arrIdx) => {
+          if (!meta || typeof meta !== "object") return;
+          const seat = Number.isInteger(meta.seat) ? meta.seat : arrIdx;
+          if (seat < 0 || seat >= 4 || seenSeats.has(seat)) return;
+          seenSeats.add(seat);
+          seatEntries.push({ seat, meta });
+        });
+      }
+      if (seatEntries.length === 0) {
+        const fallbackSeats = new Set([0, 1]);
+        if (mySeat >= 0 && mySeat < 4) fallbackSeats.add(mySeat);
+        for (const seat of fallbackSeats) {
+          seatEntries.push({ seat, meta: null });
+        }
+      }
+      seatEntries.sort((a, b) => a.seat - b.seat);
+      for (const { seat, meta } of seatEntries) {
+        const sk = SKINS[seat % SKINS.length];
+        const pName = meta?.nickname || meta?.name || sk.name;
+        const isOnlineAi = isHost && Boolean(meta?.isAi || meta?.connected === false);
+        players.push({
+          idx: seat, name: pName, skin: sk,
+          x: spawns[seat][0], y: spawns[seat][1],
+          speed: 3.9, maxBombs: 1, range: 2, alive: true, walkT: 0, dir: 2,
+          isAi: isOnlineAi,
+          aiDir: [0, 0], aiTimer: 0,
+        });
+      }
+    } else {
+      const count = isLocal ? 2 : 4;
+      for (let i = 0; i < count; i++) {
+        const sk = SKINS[i % SKINS.length];
+        const pName = i === 0 ? "你(P1)" : isLocal ? "P2" : `AI_${sk.name}`;
+        players.push({
+          idx: i, name: pName, skin: sk,
+          x: spawns[i][0], y: spawns[i][1],
+          speed: 3.9, maxBombs: 1, range: 2, alive: true, walkT: 0, dir: 2,
+          isAi: !(i === 0 || (isLocal && i === 1)),
+          aiDir: [0, 0], aiTimer: 0,
+        });
+      }
     }
     updateHud();
   }
@@ -114,8 +156,8 @@ window.Games.createBomberman = function (ctx) {
     const pass = new Set();
     players.forEach((pl) => { if (pl.alive && overlapsCell(pl.x, pl.y, c, r)) pass.add(pl.idx); });
     bombs.push({ r, c, owner: p.idx, range: p.range, timer: 2.35, passThrough: pass });
-    if (isOnline && broadcast && p.idx === mySeat) {
-      ctx.sendAction({ seat: mySeat, r, c, range: p.range }, "bm_bomb");
+    if (isOnline && broadcast && (p.idx === mySeat || (isHost && p.isAi))) {
+      ctx.sendAction({ seat: p.idx, r, c, range: p.range }, "bm_bomb");
     }
   }
 
@@ -223,14 +265,14 @@ window.Games.createBomberman = function (ctx) {
       p.aiTimer = inDanger ? 0.16 : 0.42 + Math.random() * 0.45;
       const nearCrate = dirs.some(([dc, dr]) => grid[r + dr]?.[c + dc] === 2);
       const nearEnemy = players.some((o) => o !== p && o.alive && Math.hypot(o.x - p.x, o.y - p.y) < 2.2);
-      if (!inDanger && (nearCrate || nearEnemy) && safeDirs.length > 0 && Math.random() < 0.42) placeBomb(p, false);
+      if (!inDanger && (nearCrate || nearEnemy) && safeDirs.length > 0 && Math.random() < 0.42) placeBomb(p, isOnline && isHost);
     }
     movePlayer(p, p.aiDir[0], p.aiDir[1], dt);
   }
 
   function update(dt) {
     if (gameOver || ctx.isStealth()) return;
-    const me = players[mySeat];
+    const me = findPlayerBySeat(mySeat);
     if (me && me.alive) {
       let dx = 0, dy = 0;
       if (keys.KeyW || (!isLocal && keys.ArrowUp)) dy -= 1;
@@ -239,11 +281,12 @@ window.Games.createBomberman = function (ctx) {
       if (keys.KeyD || (!isLocal && keys.ArrowRight)) dx += 1;
       if (dx || dy) movePlayer(me, dx, dy, dt);
     }
-    if (isLocal && players[1]?.alive) {
+    const localP2 = isLocal ? findPlayerBySeat(1) : null;
+    if (localP2?.alive) {
       let dx = 0, dy = 0;
       if (keys.ArrowUp) dy -= 1; if (keys.ArrowDown) dy += 1;
       if (keys.ArrowLeft) dx -= 1; if (keys.ArrowRight) dx += 1;
-      if (dx || dy) movePlayer(players[1], dx, dy, dt);
+      if (dx || dy) movePlayer(localP2, dx, dy, dt);
     }
 
     for (const p of players) if (p.alive && p.isAi) updateAi(p, dt);
@@ -261,7 +304,7 @@ window.Games.createBomberman = function (ctx) {
     }
 
     const alive = players.filter((p) => p.alive);
-    if (alive.length <= 1) {
+    if (players.length > 1 ? alive.length <= 1 : alive.length === 0) {
       gameOver = true;
       banner = alive.length === 1 ? `🏆 ${alive[0].name} 获胜！` : "💥 同归于尽！";
       ctx.log(`bomberman -> ${banner}`, "ok");
@@ -271,8 +314,20 @@ window.Games.createBomberman = function (ctx) {
 
   function updateHud() {
     const p0 = players[0], p1 = players[1];
-    if (p0) document.getElementById("bm-p0").textContent = `${p0.name}${p0.alive ? "" : "(淘汰)"} 💣${p0.maxBombs} 🔥${p0.range}`;
-    if (p1) document.getElementById("bm-p1").textContent = `${p1.name}${p1.alive ? "" : "(淘汰)"} 💣${p1.maxBombs} 🔥${p1.range}`;
+    const p0El = document.getElementById("bm-p0");
+    const p1El = document.getElementById("bm-p1");
+    if (p0El && p0) {
+      p0El.style.color = p0.skin.body;
+      p0El.textContent = `${p0.name}${p0.alive ? "" : "(淘汰)"} 💣${p0.maxBombs} 🔥${p0.range}`;
+    }
+    if (p1El) {
+      if (p1) {
+        p1El.style.color = p1.skin.body;
+        p1El.textContent = `${p1.name}${p1.alive ? "" : "(淘汰)"} 💣${p1.maxBombs} 🔥${p1.range}`;
+      } else {
+        p1El.textContent = "等待其他玩家";
+      }
+    }
     document.getElementById("bm-status").textContent = gameOver ? banner : `存活 ${players.filter((p) => p.alive).length}/${players.length}`;
     ctx.setStatus(gameOver ? banner : `Q版泡泡堂 · 存活 ${players.filter((p) => p.alive).length} 人`);
   }
@@ -393,8 +448,8 @@ window.Games.createBomberman = function (ctx) {
     if (ctx.isStealth()) return;
     if (["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.code)) e.preventDefault();
     keys[e.code] = true;
-    if (e.code === "Space") placeBomb(players[mySeat], true);
-    if (isLocal && e.code === "Enter") placeBomb(players[1], false);
+    if (e.code === "Space") placeBomb(findPlayerBySeat(mySeat), true);
+    if (isLocal && e.code === "Enter") placeBomb(findPlayerBySeat(1), false);
   }
   function onKeyUp(e) { keys[e.code] = false; }
   window.addEventListener("keydown", onKeyDown);
@@ -407,30 +462,54 @@ window.Games.createBomberman = function (ctx) {
 
   if (isOnline) {
     let busy = false;
+    const lastSent = new Map();
     syncTimer = setInterval(async () => {
-      if (busy || gameOver) return;
-      const me = players[mySeat];
-      if (!me) return;
+      if (busy || gameOver || ctx.isStealth()) return;
+      const toSync = players.filter((p) => p && (p.idx === mySeat || (isHost && p.isAi)));
+      if (toSync.length === 0) return;
+      const now = Date.now();
       busy = true;
-      try { await ctx.sendAction({ seat: mySeat, x: +me.x.toFixed(2), y: +me.y.toFixed(2), alive: me.alive }, "pvp_state"); }
+      try {
+        for (const p of toSync) {
+          const x = +p.x.toFixed(2), y = +p.y.toFixed(2);
+          const key = `${x}:${y}:${p.alive ? 1 : 0}`;
+          const prev = lastSent.get(p.idx);
+          if (prev && prev.key === key && now - prev.at < 1000) continue;
+          lastSent.set(p.idx, { key, at: now });
+          await ctx.sendAction({ seat: p.idx, x, y, alive: p.alive }, "pvp_state");
+        }
+      } catch { /* ignore relay errors */ }
       finally { busy = false; }
     }, 105);
   }
 
-  initArena(ctx.initData?.seed || 20264399);
+  initArena(Number.isFinite(ctx.initData?.seed) ? ctx.initData.seed : 20264399);
   rafId = requestAnimationFrame(loop);
 
   return {
     undo() {},
     onRemoteAction(payload, type) {
       if (!payload) return;
-      if (type === "pvp_state" && players[payload.seat] && payload.seat !== mySeat) {
-        players[payload.seat].x = payload.x;
-        players[payload.seat].y = payload.y;
-        players[payload.seat].alive = payload.alive;
-      } else if (type === "bm_bomb" && players[payload.seat] && payload.seat !== mySeat) {
-        bombs.push({ r: payload.r, c: payload.c, owner: payload.seat, range: payload.range, timer: 2.35, passThrough: new Set([payload.seat]) });
-      } else if (type === "bm_reset") initArena(payload.seed);
+      if (type === "bm_reset") {
+        initArena(Number.isFinite(payload.seed) ? payload.seed : 20264399);
+        return;
+      }
+      if (!Number.isInteger(payload.seat) || payload.seat === mySeat) return;
+      const p = findPlayerBySeat(payload.seat);
+      if (!p) return;
+      if (isHost && p.isAi) return;
+      if (type === "pvp_state") {
+        if (Number.isFinite(payload.x)) p.x = Math.max(0.5, Math.min(COLS - 0.5, payload.x));
+        if (Number.isFinite(payload.y)) p.y = Math.max(0.5, Math.min(ROWS - 0.5, payload.y));
+        if (typeof payload.alive === "boolean") p.alive = payload.alive;
+      } else if (type === "bm_bomb") {
+        const r = Number.isInteger(payload.r) ? payload.r : -1;
+        const c = Number.isInteger(payload.c) ? payload.c : -1;
+        const range = Number.isInteger(payload.range) ? Math.max(1, Math.min(6, payload.range)) : 2;
+        if (r >= 0 && r < ROWS && c >= 0 && c < COLS && !bombs.some((b) => b.r === r && b.c === c)) {
+          bombs.push({ r, c, owner: payload.seat, range, timer: 2.35, passThrough: new Set([payload.seat]) });
+        }
+      }
     },
     destroy() {
       if (rafId) cancelAnimationFrame(rafId);

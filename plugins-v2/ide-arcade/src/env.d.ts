@@ -1,3 +1,32 @@
+declare interface LanPresenceProfilePatch {
+  nickname?: string;
+  status?: 'idle' | 'in_game' | 'dnd' | 'stealth';
+  gameKey?: string | null;
+  muted?: boolean;
+  theme?: string;
+}
+
+declare interface OpsdeckPluginLanApi {
+  getState(): Promise<unknown>;
+  setProfile(value: LanPresenceProfilePatch): Promise<unknown>;
+  refreshPeers(): Promise<unknown>;
+  probePeer(value: { host: string; port?: number }): Promise<unknown>;
+  createRoom(value: { gameKey: string; gameTitle: string; maxPlayers: number }): Promise<unknown>;
+  leaveRoom(): Promise<{ ok: true }>;
+  invitePeer(value: { peerId: string }): Promise<unknown>;
+  cancelInvite(value: { inviteId: string }): Promise<{ ok: true }>;
+  replyInvite(value: { inviteId: string; decision: 'accept' | 'decline' | 'dnd' }): Promise<unknown>;
+  consumePendingJoin(): Promise<unknown>;
+  fillWithAi(value: { fill: boolean }): Promise<unknown>;
+  startGame(value: { initData?: unknown }): Promise<unknown>;
+  sendAction(value: { actionType: string; payload: unknown }): Promise<{ ok: boolean }>;
+  endGame(value?: { reason?: string }): Promise<unknown>;
+  setBackgroundEnabled(value: { enabled: boolean }): Promise<{ ok: true; enabled: boolean }>;
+  dismissFirewallHint(): Promise<{ ok: true }>;
+  getInvite(): Promise<unknown>;
+  eventsUrl(): string;
+}
+
 declare interface OpsdeckPluginV2 {
   apiVersion: 2;
   storage?: {
@@ -12,6 +41,7 @@ declare interface OpsdeckPluginV2 {
   theme?: {
     set(theme: 'dark' | 'light'): Promise<unknown>;
   };
+  lan?: OpsdeckPluginLanApi;
 }
 
 interface Window {

@@ -9,6 +9,7 @@ mod dynamic_plugins;
 mod floating;
 mod floating_geometry;
 mod gateway;
+mod lan_arcade;
 mod client_license;
 mod local_engine;
 mod relay;
@@ -79,6 +80,10 @@ fn main() {
                 gateway::parse_plugin_open_deep_link(url.as_str()).is_some()
                     || gateway::parse_plugin_market_deep_link(url.as_str()).is_some()
             });
+            let lan = lan_arcade::LanArcade::init(app.handle(), data_dir.clone());
+            if app.try_state::<lan_arcade::LanArcade>().is_none() {
+                app.manage(lan);
+            }
             plugins::init(
                 app.handle(),
                 data_dir,
@@ -149,6 +154,12 @@ fn main() {
                 event,
                 tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }
             ) {
+                if let Some(lan) = app_handle.try_state::<lan_arcade::LanArcade>() {
+                    let _ = tauri::async_runtime::block_on(tokio::time::timeout(
+                        std::time::Duration::from_millis(800),
+                        lan.shutdown(),
+                    ));
+                }
                 gateway::shutdown_local_engine(app_handle);
             }
         });
