@@ -46,6 +46,7 @@ let latestSaveData: Record<string, string> = {}
 let saveDirty = false
 let pendingSaveData: Record<string, string> | null = null
 let hydratedOnce = false
+let loadedVersion: string | null = null
 
 const isBusyState = computed(() => {
   const s = status.value?.state
@@ -59,6 +60,14 @@ const canPlayInstalled = computed(() => {
 })
 
 const showIframe = computed(() => canPlayInstalled.value && iframeReady.value)
+
+const iframeSrc = computed(() => {
+  const s = status.value
+  if (!s || !isSafeEntryUrl(s.entryUrl)) return ''
+  if (!s.installedVersion) return s.entryUrl
+  const sep = s.entryUrl.includes('?') ? '&' : '?'
+  return `${s.entryUrl}${sep}v=${encodeURIComponent(s.installedVersion)}`
+})
 
 const showManagerPanel = computed(() => !canPlayInstalled.value || drawerOpen.value)
 
@@ -240,6 +249,7 @@ function teardownIframe(): void {
     }
   }
   iframeReady.value = false
+  loadedVersion = null
 }
 
 function stopPolling(): void {
@@ -274,12 +284,20 @@ async function applyStatus(next: PackStatus | null, syncInput = false): Promise<
     if (!iframeReady.value) {
       await hydrateSaveBeforeMount()
       if (disposed) return
-      if (status.value && isSafeEntryUrl(status.value.entryUrl) && (status.value.state === 'installed' || Boolean(status.value.installedVersion))) {
+      const cur = status.value
+      if (cur && isSafeEntryUrl(cur.entryUrl) && (cur.state === 'installed' || Boolean(cur.installedVersion))) {
+        loadedVersion = cur.installedVersion || null
         iframeReady.value = true
       }
+    } else if (next.state === 'installed' && next.installedVersion && next.installedVersion !== loadedVersion) {
+      flushPendingSave()
+      loadedVersion = next.installedVersion
+      iframeKey.value += 1
+      setNotice(`已更新至 v${next.installedVersion}，已自动刷新游戏`, 'ok')
     }
   } else {
     iframeReady.value = false
+    loadedVersion = null
   }
 
   syncPolling()
@@ -570,7 +588,7 @@ onBeforeUnmount(() => {
         :key="iframeKey"
         ref="iframeRef"
         class="pvz-pack-frame"
-        :src="status!.entryUrl!"
+        :src="iframeSrc"
         allow="autoplay"
         title="植物大战僵尸离线版"
         @load="onIframeLoad"
