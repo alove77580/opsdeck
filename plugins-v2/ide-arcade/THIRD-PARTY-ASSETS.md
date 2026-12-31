@@ -1,6 +1,6 @@
 # 第三方开源素材与署名说明（THIRD-PARTY-ASSETS）
 
-本插件 `ide-arcade` 的 `public/assets/` 目录仅包含经过逐项许可证核验的开源视觉与音效素材（离线就绪，共 161 个素材文件 + `manifest.json`，总计约 **2.48 MB / 2.40 MiB**）。所有 SVG 仅执行无损 XML 清理（移除声明、注释、编辑器元数据与未使用的命名空间），**未改动任何路径坐标**。
+本插件 `ide-arcade` 的 `public/assets/` 目录仅包含经过逐项许可证核验的开源视觉与音效素材，以及本项目原创程序化合成的兜底背景音乐与短音效（离线就绪，共 166 个素材文件 + `manifest.json` + `audio/audio_manifest.json`，总计约 **3.06 MB / 2.91 MiB**）。所有 SVG 仅执行无损 XML 清理（移除声明、注释、编辑器元数据与未使用的命名空间），**未改动任何路径坐标**。
 
 ---
 
@@ -84,6 +84,18 @@
   - `public/assets/sfx/chess_move.mp3`（由 `res/move.wav` 转码，单声道 44.1 kHz 96 kbps MP3）
   - `public/assets/sfx/chess_capture.mp3`（由 `res/capture.wav` 转码，单声道 44.1 kHz 96 kbps MP3）
 
+### 8. 原创程序化合成兜底背景音乐与音效（CC0 1.0 / 本项目原创）
+- **来源**：本项目原创编写的零第三方依赖 Python（`math` / `random` / `struct` / `wave`）物理建模与谐波合成器生成，并由 `ffmpeg`（`libmp3lame`）编码为单声道 44.1 kHz MP3。未采样、未引用、未包含任何第三方受版权保护的录音或旋律。
+- **许可证**：[CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/)（项目原创放弃版权限制，可自由再分发与修改）
+- **使用文件**（`public/assets/audio/`，共 6 个文件，合计 `545,205` 字节 / `532.4 KiB` / `0.52 MiB`）：
+  - `ddz_bgm_normal.mp3`（`144,423` bytes，`24.000s`，44.1 kHz 单声道 48 kbps）：120 BPM F 大调五声 12 小节轻快木琴/拨弦循环（`loop: true`, `gain: 0.9`）
+  - `ddz_bgm_tense.mp3`（`104,324` bytes，`12.973s`，44.1 kHz 单声道 64 kbps）：148 BPM D 小调紧凑悬疑循环（`loop: true`, `gain: 0.92`）
+  - `xq_bgm.mp3`（`140,975` bytes，`23.415s`，44.1 kHz 单声道 48 kbps）：82 BPM D 五声古筝/竹笛古风循环（`loop: true`, `gain: 0.85`）
+  - `mj_bgm.mp3`（`107,120` bytes，`17.778s`，44.1 kHz 单声道 48 kbps）：108 BPM G 五声竹韵木琴轻快循环（`loop: true`, `gain: 0.85`）
+  - `sfx_sprite.mp3`（`47,692` bytes，`3.900s`，44.1 kHz 单声道 96 kbps）：合成音效切片（单位：秒），含 `chessCheck`（`0.00–0.85s`，双响铜锣警示）、`ddz_win`（`1.00–2.45s`，胜利短乐）、`ddz_lose`（`2.60–3.78s`，轻诙谐失败短乐），切片间均保留完全静音间隔（peak `0.00000`）
+  - `audio_manifest.json`（`671` bytes）：`schemaVersion: 1`，`version: "1.0.0-builtin"`
+- **私有音频包边界说明**：开源内置清单故意不包含 `chat_*`、`xq_capture`、`xq_check`、`mj_*`、`ddz_single_*` 等真人/角色语音事件 ID；未安装私有包时自动回退至现有开源音效与内置合成提示音。如需启用自定义语音包，请按 `audio-event-spec.json` 准备本地合法素材，并使用 `scripts/build-audio-pack.mjs` 打包为 `arcade-audio` 资源包（支持自托管或本机 IndexedDB 直接导入）。
+
 ---
 
 ## 目录体积统计
@@ -98,7 +110,8 @@
 | `public/assets/xiangqi/wood/` | 14 | 737.2 KB | CC-BY-4.0 |
 | `public/assets/sfx/` | 2 | 12.6 KB | CC0-1.0 |
 | `public/assets/manifest.json` | 1 | 31.2 KB | — |
-| **合计** | **162** | **2.40 MiB (2.51 MB)** | — |
+| `public/assets/audio/` | 6 | 532.4 KiB (545.2 KB) | CC0-1.0（原创合成） |
+| **合计** | **168** | **2.91 MiB (3.06 MB)** | — |
 
 ---
 

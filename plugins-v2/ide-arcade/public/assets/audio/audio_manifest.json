@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "version": "1.0.0-builtin",
+  "sprites": {
+    "sfx": "sfx_sprite.mp3"
+  },
+  "events": {
+    "ddz_bgm_normal": { "file": "ddz_bgm_normal.mp3", "loop": true, "gain": 0.9 },
+    "ddz_bgm_tense": { "file": "ddz_bgm_tense.mp3", "loop": true, "gain": 0.92 },
+    "xq_bgm": { "file": "xq_bgm.mp3", "loop": true, "gain": 0.85 },
+    "mj_bgm": { "file": "mj_bgm.mp3", "loop": true, "gain": 0.85 },
+    "chessCheck": { "sprite": "sfx", "start": 0.0, "duration": 0.85, "gain": 0.95 },
+    "ddz_win": { "sprite": "sfx", "start": 1.0, "duration": 1.45, "gain": 0.95 },
+    "ddz_lose": { "sprite": "sfx", "start": 2.6, "duration": 1.18, "gain": 0.9 }
+  }
+}

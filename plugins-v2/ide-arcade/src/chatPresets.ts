@@ -2,7 +2,7 @@ export const LOUNGE_GAME_KEY = 'lounge'
 export const LOUNGE_GAME_TITLE = '开发研讨室'
 export const LOUNGE_MAX_PLAYERS = 6
 
-export type TauntCategoryKey = 'urge' | 'smug' | 'blame' | 'vibe'
+export type TauntCategoryKey = 'urge' | 'smug' | 'blame' | 'vibe' | 'ddz' | 'xq'
 
 export interface TauntCategoryMeta {
   key: TauntCategoryKey
@@ -19,7 +19,9 @@ export const TAUNT_CATEGORIES: readonly TauntCategoryMeta[] = [
   { key: 'urge', label: '催促' },
   { key: 'smug', label: '得意' },
   { key: 'blame', label: '甩锅' },
-  { key: 'vibe', label: '氛围' }
+  { key: 'vibe', label: '氛围' },
+  { key: 'ddz', label: '斗地主' },
+  { key: 'xq', label: '象棋' }
 ]
 
 export const TAUNT_PRESETS: readonly TauntPreset[] = [
@@ -41,7 +43,19 @@ export const TAUNT_PRESETS: readonly TauntPreset[] = [
   { quickId: 'vibe_1', category: 'vibe', text: '键盘越响，代码越假' },
   { quickId: 'vibe_2', category: 'vibe', text: '嘘——后面好像有人！' },
   { quickId: 'vibe_3', category: 'vibe', text: '最后一把就干活（第8次）' },
-  { quickId: 'vibe_4', category: 'vibe', text: '赢了这局准点下班' }
+  { quickId: 'vibe_4', category: 'vibe', text: '赢了这局准点下班' },
+
+  { quickId: 'ddz_1', category: 'ddz', text: '快点呀，等得咖啡都凉了' },
+  { quickId: 'ddz_2', category: 'ddz', text: '你这牌出得，简直绝了' },
+  { quickId: 'ddz_3', category: 'ddz', text: '别吵啦，认真算牌！' },
+  { quickId: 'ddz_4', category: 'ddz', text: '队友给力，稳住别浪' },
+  { quickId: 'ddz_5', category: 'ddz', text: '炸得漂亮，再加一把劲' },
+  { quickId: 'ddz_6', category: 'ddz', text: '别走，再来最后一局！' },
+
+  { quickId: 'xq_1', category: 'xq', text: '落子无悔，请吧' },
+  { quickId: 'xq_2', category: 'xq', text: '好棋好棋，佩服' },
+  { quickId: 'xq_3', category: 'xq', text: '小心啦，要将军抽车咯' },
+  { quickId: 'xq_4', category: 'xq', text: '这步走得妙啊！' }
 ]
 
 export const TAUNTS_BY_ID: Record<string, TauntPreset> = Object.fromEntries(
@@ -68,6 +82,16 @@ export const AI_REPLIES_BY_CATEGORY: Record<TauntCategoryKey | 'custom' | 'text'
     '检测到工位后方安全，继续摸鱼',
     '我替你敲了两下空格，显得很忙',
     '这把赢了就算你今天需求做完'
+  ],
+  ddz: [
+    '这把牌路清晰，看我反手一个春天',
+    '别慌，我手里还藏着大杀器呢',
+    '再来一局？先让我把咖啡续上'
+  ],
+  xq: [
+    '好棋！容我长考三秒应对',
+    '兵来将挡，咱们楚河汉界见分晓',
+    '承让承让，这步确实暗藏杀机'
   ],
   custom: [
     '收到你的灵魂发言，但我选择默默反杀',
