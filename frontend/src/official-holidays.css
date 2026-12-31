@@ -12,12 +12,12 @@
     radial-gradient(48% 36% at 95% 4%, color-mix(in srgb, var(--holiday-glow-a) 14%, transparent) 0%, transparent 66%),
     radial-gradient(48% 40% at 6% 96%, color-mix(in srgb, var(--holiday-glow-b) 14%, transparent) 0%, transparent 68%);
 }
-.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-blob.b1 { background: var(--holiday-glow-a); opacity: 0.2; }
-.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-blob.b2 { background: var(--holiday-glow-b); opacity: 0.16; }
-.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-blob.b3 { background: var(--holiday-glow-c); opacity: 0.18; }
-.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"])[data-theme="light"] .yd-blob.b1 { opacity: 0.22; }
-.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"])[data-theme="light"] .yd-blob.b2 { opacity: 0.12; }
-.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"])[data-theme="light"] .yd-blob.b3 { opacity: 0.12; }
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-blob.b1 { background: radial-gradient(circle, var(--holiday-glow-a) 0%, transparent 68%); opacity: 0.28; }
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-blob.b2 { background: radial-gradient(circle, var(--holiday-glow-b) 0%, transparent 68%); opacity: 0.22; }
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-blob.b3 { background: radial-gradient(circle, var(--holiday-glow-c) 0%, transparent 68%); opacity: 0.24; }
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"])[data-theme="light"] .yd-blob.b1 { opacity: 0.28; }
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"])[data-theme="light"] .yd-blob.b2 { opacity: 0.18; }
+.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"])[data-theme="light"] .yd-blob.b3 { opacity: 0.18; }
 
 .yd-shell[data-decor]:not([data-decor="none"]):not([data-decor="christmas"]) .yd-brand-dot {
   position: relative;
@@ -85,13 +85,7 @@
   border-color: color-mix(in srgb, var(--accent) 48%, var(--border));
   box-shadow: 0 18px 44px -18px color-mix(in srgb, var(--accent) 28%, transparent);
 }
-.yd-shell.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-card,
-.yd-shell.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-dl-card,
-.yd-shell.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .adm-card,
-.yd-shell.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-state-card {
-  backdrop-filter: blur(18px) saturate(140%);
-  -webkit-backdrop-filter: blur(18px) saturate(140%);
-}
+/* 卡片不再强制叠加全屏 backdrop-filter，避免节日皮肤成倍增加 GPU 合成成本。 */
 .yd-shell.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .yd-plan-tag,
 .yd-shell.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .pr-badge,
 .yd-shell.yd-shell[data-skin]:not([data-skin="default"]):not([data-skin="christmas"]) .adm-count.is-seasonal {

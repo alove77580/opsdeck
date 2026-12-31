@@ -146,15 +146,14 @@ const motifDots = [
 .yd-seasonal-backdrop.is-dark .yd-sb-dot { background: #fff6e6; }
 .yd-sb-corner {
   position: absolute;
-  width: clamp(220px, 28vw, 420px);
-  height: clamp(220px, 28vw, 420px);
+  width: clamp(260px, 32vw, 480px);
+  height: clamp(260px, 32vw, 480px);
   border-radius: 50%;
-  filter: blur(54px);
-  opacity: 0.16;
+  opacity: 0.22;
 }
-.yd-seasonal-backdrop.is-dark .yd-sb-corner { opacity: 0.22; }
-.yd-sb-corner-tr { top: -120px; right: -100px; background: var(--holiday-glow-a, var(--accent)); }
-.yd-sb-corner-bl { bottom: -120px; left: -100px; background: var(--holiday-glow-b, var(--accent-2)); }
+.yd-seasonal-backdrop.is-dark .yd-sb-corner { opacity: 0.3; }
+.yd-sb-corner-tr { top: -140px; right: -120px; background: radial-gradient(circle, var(--holiday-glow-a, var(--accent)) 0%, transparent 70%); }
+.yd-sb-corner-bl { bottom: -140px; left: -120px; background: radial-gradient(circle, var(--holiday-glow-b, var(--accent-2)) 0%, transparent 70%); }
 .yd-sb-motif {
   position: absolute;
   width: clamp(180px, 22vw, 280px);

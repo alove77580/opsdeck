@@ -456,8 +456,7 @@ onUnmounted(() => {
   position: fixed;
   inset: 0;
   z-index: 3000;
-  background: rgba(6, 9, 15, 0.62);
-  backdrop-filter: blur(8px);
+  background: rgba(6, 9, 15, 0.72);
   display: grid;
   place-items: center;
   padding: 20px;

@@ -43,12 +43,12 @@ interface SpriteAtlas {
   bokehs: HTMLCanvasElement[]
 }
 
+const FRAME_INTERVAL = 1000 / 40
 let rafId: number | null = null
 let lastTs = 0
 let elapsed = 0
 let width = 0
 let height = 0
-let dpr = 1
 let flakes: Flake[] = []
 let atlas: SpriteAtlas | null = null
 let stopPerfWatch: (() => void) | undefined
@@ -354,11 +354,11 @@ function getSprite(a: SpriteAtlas, kind: FlakeKind): HTMLCanvasElement {
 function resize() {
   const canvas = canvasRef.value
   if (!canvas) return
-  dpr = Math.min(2, window.devicePixelRatio || 1)
   width = window.innerWidth
   height = window.innerHeight
-  canvas.width = Math.round(width * dpr)
-  canvas.height = Math.round(height * dpr)
+  // 飘雪使用离屏预渲染精灵，1x 像素密度已足够柔和清晰且可降低 75% 显存与填充量。
+  canvas.width = Math.max(1, Math.round(width))
+  canvas.height = Math.max(1, Math.round(height))
   canvas.style.width = `${width}px`
   canvas.style.height = `${height}px`
 
@@ -399,7 +399,11 @@ function tick(ts: number) {
   const ctx = canvas.getContext('2d')
   if (!ctx) { stop(); return }
 
-  const dt = lastTs ? Math.min(0.05, (ts - lastTs) / 1000) : 0.016
+  if (lastTs && ts - lastTs < FRAME_INTERVAL) {
+    rafId = requestAnimationFrame(tick)
+    return
+  }
+  const dt = lastTs ? Math.min(0.08, (ts - lastTs) / 1000) : 0.025
   lastTs = ts
   elapsed += dt
 
@@ -408,7 +412,7 @@ function tick(ts: number) {
   const globalWind = baseWind + Math.pow(gustWave, 4) * 32
 
   const a = ensureAtlas()
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.setTransform(1, 0, 0, 1, 0, 0)
   ctx.clearRect(0, 0, width, height)
 
   const padX = 96

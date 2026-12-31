@@ -30,14 +30,37 @@ interface Particle {
   kind: 'circle' | 'star' | 'petal' | 'leaf'
 }
 
+const FRAME_INTERVAL = 1000 / 30
+
 let rafId: number | null = null
 let lastTs = 0
 let elapsed = 0
 let width = 0
 let height = 0
-let dpr = 1
 let particles: Particle[] = []
+let glowSprites = new Map<string, HTMLCanvasElement>()
 let stopPerfWatch: (() => void) | undefined
+
+function getGlowSprite(color: string): HTMLCanvasElement {
+  const cached = glowSprites.get(color)
+  if (cached) return cached
+  const size = 64
+  const half = size / 2
+  const c = document.createElement('canvas')
+  c.width = size
+  c.height = size
+  const gctx = c.getContext('2d')!
+  const grad = gctx.createRadialGradient(half, half, 0, half, half, half)
+  grad.addColorStop(0, hexWithAlpha(color, 0.95))
+  grad.addColorStop(0.45, hexWithAlpha(color, 0.38))
+  grad.addColorStop(1, hexWithAlpha(color, 0))
+  gctx.fillStyle = grad
+  gctx.beginPath()
+  gctx.arc(half, half, half, 0, Math.PI * 2)
+  gctx.fill()
+  glowSprites.set(color, c)
+  return c
+}
 
 function currentPreset(): Exclude<FxPreset, 'snow'> {
   switch (props.preset) {
@@ -130,24 +153,37 @@ function resizeCanvas(): void {
   if (!canvas) return
   width = window.innerWidth
   height = window.innerHeight
-  dpr = Math.min(window.devicePixelRatio || 1, 2)
-  canvas.width = Math.round(width * dpr)
-  canvas.height = Math.round(height * dpr)
+  // 柔和氛围粒子使用 1x 像素密度，高分屏显存与填充量直降 75%。
+  canvas.width = Math.max(1, Math.round(width))
+  canvas.height = Math.max(1, Math.round(height))
   canvas.style.width = `${width}px`
   canvas.style.height = `${height}px`
-  const ctx = canvas.getContext('2d')
-  if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
 }
 
 function drawParticle(ctx: CanvasRenderingContext2D, p: Particle, preset: Exclude<FxPreset, 'snow'>): void {
-  ctx.save()
-  ctx.translate(p.x, p.y)
-  ctx.rotate(p.rot)
   const twinkle = preset === 'fireworks' || preset === 'spooky'
     ? 0.55 + 0.45 * Math.sin(elapsed * 2.1 + p.phase)
     : 1
   const lightScale = props.dark ? 1 : (preset === 'gold_bokeh' || preset === 'lantern' ? 0.46 : 0.56)
   ctx.globalAlpha = Math.max(0.04, Math.min(0.82, p.alpha * twinkle * lightScale))
+
+  if (p.kind === 'circle') {
+    if (preset === 'gold_bokeh' || preset === 'lantern' || preset === 'spooky') {
+      const radius = p.size * 1.55
+      const sprite = getGlowSprite(p.color)
+      ctx.drawImage(sprite, p.x - radius, p.y - radius, radius * 2, radius * 2)
+    } else {
+      ctx.fillStyle = p.color
+      ctx.beginPath()
+      ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2)
+      ctx.fill()
+    }
+    return
+  }
+
+  const cos = Math.cos(p.rot)
+  const sin = Math.sin(p.rot)
+  ctx.setTransform(cos, sin, -sin, cos, p.x, p.y)
   ctx.fillStyle = p.color
 
   if (p.kind === 'star') {
@@ -170,26 +206,12 @@ function drawParticle(ctx: CanvasRenderingContext2D, p: Particle, preset: Exclud
     ctx.quadraticCurveTo(0, -r * 0.65, r, 0)
     ctx.quadraticCurveTo(0, r * 0.65, -r, 0)
     ctx.fill()
-  } else if (p.kind === 'petal') {
+  } else {
     ctx.beginPath()
     ctx.ellipse(0, 0, p.size, p.size * 0.55, 0, 0, Math.PI * 2)
     ctx.fill()
-  } else if (preset === 'gold_bokeh' || preset === 'lantern' || preset === 'spooky') {
-    const radius = p.size * 1.55
-    const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, radius)
-    grad.addColorStop(0, hexWithAlpha(p.color, 0.95))
-    grad.addColorStop(0.45, hexWithAlpha(p.color, 0.38))
-    grad.addColorStop(1, hexWithAlpha(p.color, 0))
-    ctx.fillStyle = grad
-    ctx.beginPath()
-    ctx.arc(0, 0, radius, 0, Math.PI * 2)
-    ctx.fill()
-  } else {
-    ctx.beginPath()
-    ctx.arc(0, 0, p.size, 0, Math.PI * 2)
-    ctx.fill()
   }
-  ctx.restore()
+  ctx.setTransform(1, 0, 0, 1, 0, 0)
 }
 
 function tick(ts: number): void {
@@ -203,11 +225,16 @@ function tick(ts: number): void {
     stopLoop()
     return
   }
-  const dt = lastTs ? Math.min(0.05, (ts - lastTs) / 1000) : 0.016
+  if (lastTs && ts - lastTs < FRAME_INTERVAL) {
+    rafId = requestAnimationFrame(tick)
+    return
+  }
+  const dt = lastTs ? Math.min(0.08, (ts - lastTs) / 1000) : 0.033
   lastTs = ts
   elapsed += dt
   const preset = currentPreset()
 
+  ctx.setTransform(1, 0, 0, 1, 0, 0)
   ctx.clearRect(0, 0, width, height)
   for (const p of particles) {
     const sway = Math.sin(elapsed * p.swayFreq + p.phase) * p.swayAmp * dt
@@ -227,6 +254,7 @@ function tick(ts: number): void {
 
     drawParticle(ctx, p, preset)
   }
+  ctx.globalAlpha = 1
   rafId = requestAnimationFrame(tick)
 }
 
@@ -296,7 +324,7 @@ onUnmounted(() => {
 .yd-seasonal-effects {
   position: fixed;
   inset: 0;
-  z-index: 2;
+  z-index: 0;
   pointer-events: none;
   user-select: none;
 }

@@ -73,12 +73,12 @@
     radial-gradient(48% 36% at 96% 4%, rgba(174, 44, 46, 0.085) 0%, transparent 66%),
     radial-gradient(48% 40% at 6% 96%, rgba(38, 94, 66, 0.1) 0%, transparent 68%);
 }
-.yd-shell[data-skin="christmas"] .yd-blob.b1 { background: #f2af5c; opacity: 0.2; }
-.yd-shell[data-skin="christmas"] .yd-blob.b2 { background: #b62b26; opacity: 0.16; }
-.yd-shell[data-skin="christmas"] .yd-blob.b3 { background: #265e42; opacity: 0.22; }
-.yd-shell[data-skin="christmas"][data-theme="light"] .yd-blob.b1 { background: #f5c46b; opacity: 0.28; }
-.yd-shell[data-skin="christmas"][data-theme="light"] .yd-blob.b2 { background: #ba4038; opacity: 0.12; }
-.yd-shell[data-skin="christmas"][data-theme="light"] .yd-blob.b3 { background: #265e42; opacity: 0.12; }
+.yd-shell[data-skin="christmas"] .yd-blob.b1 { background: radial-gradient(circle, #f2af5c 0%, transparent 68%); opacity: 0.28; }
+.yd-shell[data-skin="christmas"] .yd-blob.b2 { background: radial-gradient(circle, #b62b26 0%, transparent 68%); opacity: 0.22; }
+.yd-shell[data-skin="christmas"] .yd-blob.b3 { background: radial-gradient(circle, #265e42 0%, transparent 68%); opacity: 0.28; }
+.yd-shell[data-skin="christmas"][data-theme="light"] .yd-blob.b1 { background: radial-gradient(circle, #f5c46b 0%, transparent 68%); opacity: 0.34; }
+.yd-shell[data-skin="christmas"][data-theme="light"] .yd-blob.b2 { background: radial-gradient(circle, #ba4038 0%, transparent 68%); opacity: 0.18; }
+.yd-shell[data-skin="christmas"][data-theme="light"] .yd-blob.b3 { background: radial-gradient(circle, #265e42 0%, transparent 68%); opacity: 0.18; }
 
 @media (max-width: 720px) {
   .yd-shell[data-skin="christmas"] .yd-blob.b1 { background: radial-gradient(circle, #f2af5c 0%, transparent 68%); }
@@ -235,13 +235,7 @@
   border-color: color-mix(in srgb, var(--accent) 48%, var(--border));
   box-shadow: 0 18px 44px -18px color-mix(in srgb, var(--accent) 32%, transparent);
 }
-.yd-shell.yd-shell[data-skin="christmas"] .yd-card,
-.yd-shell.yd-shell[data-skin="christmas"] .yd-dl-card,
-.yd-shell.yd-shell[data-skin="christmas"] .adm-card,
-.yd-shell.yd-shell[data-skin="christmas"] .yd-state-card {
-  backdrop-filter: blur(18px) saturate(140%);
-  -webkit-backdrop-filter: blur(18px) saturate(140%);
-}
+/* 卡片不再强制叠加 backdrop-filter，降低节日期间 GPU 离屏合成开销。 */
 .yd-shell.yd-shell[data-skin="christmas"] .yd-plan-tag {
   background: color-mix(in srgb, var(--accent) 18%, transparent);
   color: var(--accent);
