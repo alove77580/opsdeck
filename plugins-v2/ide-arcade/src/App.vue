@@ -3892,6 +3892,9 @@ function registerLanEvents(): void {
         refreshCooldownState()
       } else if (!data.recovered) {
         clearBossMetadata()
+      } else if (normalizedRoom.myRole === 'spectator') {
+        // 观战断线重连会从 seq=0 全量重放同局动作，必须重置已应用序号防止棋盘回到开局后丢弃重放步。
+        resetOnlineRoundTracking()
       }
       bossTracker.bindRound(nextRoundId)
       if (data.recovered) {
