@@ -4,6 +4,11 @@
 
 /* ========== 浅色液态玻璃令牌（晨雾冰川） ========== */
 :root {
+  --dialog-scrim: rgb(72 125 168 / .065);
+  --dialog-panel-fill: linear-gradient(155deg, rgb(249 254 255 / .76), rgb(232 246 250 / .56));
+  --dialog-panel-rim: rgb(255 255 255 / .88);
+  --dialog-panel-shadow: 0 28px 68px rgb(31 65 87 / .2), 0 8px 22px rgb(31 65 87 / .14), 0 1px 3px rgb(31 65 87 / .12), inset 0 1.5px 1px rgb(255 255 255 / .92), inset 0 -1px 2px rgb(63 103 126 / .18);
+  --dialog-scrim-filter: none;
   --glass-ink: #0c1526;
   --glass-muted: #516178;
   --glass-rim: rgb(255 255 255 / .86);
@@ -98,6 +103,10 @@
 
 /* ========== 深色液态玻璃令牌（深邃石墨暗色 · 中性高对比） ========== */
 :root[data-rust-theme=dark] {
+  --dialog-scrim: rgb(5 20 34 / .16);
+  --dialog-panel-fill: linear-gradient(155deg, rgb(29 53 68 / .84), rgb(13 32 46 / .72));
+  --dialog-panel-rim: rgb(215 243 255 / .38);
+  --dialog-panel-shadow: 0 28px 68px rgb(0 10 20 / .4), 0 8px 22px rgb(0 10 20 / .28), 0 1px 3px rgb(0 10 20 / .22), inset 0 1.5px 1px rgb(224 248 255 / .32), inset 0 -1px 2px rgb(0 10 20 / .4);
   color-scheme: dark;
   --glass-ink: #f3f4f6;
   --glass-muted: #9ca3af;
@@ -938,7 +947,7 @@ button:active:not(:disabled) { transform: scale(.985); }
   font-weight: 600;
 }
 
-.rust-business .account-dropdown {
+:root .rust-business .glass-dropdown-surface {
   background: var(--desktop-popover);
   border: 1px solid var(--glass-rim);
   backdrop-filter: var(--glass-blur);
@@ -957,7 +966,7 @@ button:active:not(:disabled) { transform: scale(.985); }
 }
 .rust-business .server-picker:hover { border-color: var(--glass-rim); }
 .rust-business .server-picker:focus-within { border-color: var(--glass-accent); box-shadow: 0 0 0 3px var(--glass-accent-ring); }
-.rust-business .server-picker .environment-select { background-color: transparent; color: var(--glass-ink); border: 0; box-shadow: none; padding: 0 30px 0 0; border-radius: 10px; }
+.rust-business .server-picker .environment-select { background-color: transparent; color: var(--glass-ink); border: 0; box-shadow: none; padding: 0 28px; border-radius: 10px; text-align: center; text-align-last: center; }
 .rust-business .server-picker-mode { color: var(--glass-muted); border-left-color: var(--border); }
 .rust-business .server-picker.production { border-color: var(--prod-border); background: var(--prod-bg); }
 
@@ -1072,7 +1081,7 @@ button:active:not(:disabled) { transform: scale(.985); }
   top: var(--desktop-height);
   padding: 24px;
   overflow: hidden;
-  background: rgb(6 11 22 / .42);
+  background: var(--dialog-scrim);
 }
 .rust-business .modal-backdrop .modal { max-height: calc(100dvh - var(--desktop-height) - 48px); min-height: 0; flex-shrink: 1; overscroll-behavior: contain; }
 
@@ -1173,7 +1182,7 @@ button:active:not(:disabled) { transform: scale(.985); }
   display: grid;
   place-items: center;
   padding: 24px;
-  background: rgb(6 11 22 / .44);
+  background: var(--dialog-scrim);
 }
 
 .desktop-confirm-panel {
@@ -1202,7 +1211,7 @@ button:active:not(:disabled) { transform: scale(.985); }
   position: fixed;
   inset: var(--desktop-height) 0 0;
   z-index: 400;
-  background: rgb(6 11 22 / .4);
+  background: var(--dialog-scrim);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1907,12 +1916,12 @@ body:has(.desktop-tray)::-webkit-scrollbar,
 :root[data-rust-glass=reduced] .rust-business .dashboard-metrics article,
 :root[data-rust-glass=reduced] .rust-business .dashboard-panel,
 :root[data-rust-glass=reduced] .rust-business .modal,
-:root[data-rust-glass=reduced] .rust-business .account-dropdown,
+:root[data-rust-glass=reduced] .rust-business .glass-dropdown-surface,
 :root[data-rust-glass=reduced] .desktop-confirm-panel,
 :root[data-rust-glass=reduced] .desktop-select-menu,
 :root[data-rust-glass=reduced] .desktop-settings-full,
 :root[data-rust-glass=reduced] .assistant-chat,
-html.perf-mode .rust-business .account-dropdown,
+html.perf-mode .rust-business .glass-dropdown-surface,
 html.perf-mode .desktop-confirm-panel,
 html.perf-mode .desktop-select-menu,
 html.perf-mode .desktop-settings-full,
@@ -1937,7 +1946,7 @@ html.perf-mode .assistant-chat {
   .desktop-titlebar,
   .rust-business .workspace-bar::before,
   .rust-business .sidebar,
-  .rust-business .account-dropdown,
+  .rust-business .glass-dropdown-surface,
   .desktop-confirm-panel,
   .desktop-select-menu,
   .desktop-settings-full,
@@ -1959,7 +1968,7 @@ html.perf-mode .assistant-chat {
   .desktop-titlebar,
   .rust-business .workspace-bar::before,
   .rust-business .sidebar,
-  .rust-business .account-dropdown,
+  .rust-business .glass-dropdown-surface,
   .desktop-confirm-panel,
   .desktop-select-menu,
   .desktop-settings-full,
@@ -2912,4 +2921,846 @@ html.perf-mode .assistant-chat {
 }
 :root[data-rust-theme=dark] .rust-desktop ::-webkit-scrollbar-thumb:hover {
   background: rgb(255 255 255 / .28);
+}
+
+/* 主窗口透明四角：裁切整个 WebView，包括固定定位的背景、标题栏与浮层。 */
+:root:has(#app > .rust-desktop) {
+  --desktop-window-radius: 32px;
+  background: transparent;
+}
+
+:root:has(#app > .rust-desktop.window-maximized) {
+  --desktop-window-radius: 0px;
+}
+
+body:has(#app > .rust-desktop) {
+  background: transparent;
+}
+
+#app:has(> .rust-desktop) {
+  height: 100dvh;
+  overflow: hidden;
+  border-radius: var(--desktop-window-radius);
+  clip-path: inset(0 round var(--desktop-window-radius));
+}
+
+#app > .rust-desktop {
+  border-radius: var(--desktop-window-radius);
+}
+
+#app > .rust-desktop::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  border: 1px solid rgb(232 250 255 / .66);
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 5px rgb(138 191 209 / .24), inset 0 1px 2px rgb(255 255 255 / .9);
+  pointer-events: none;
+}
+
+#app > .rust-desktop::after {
+  border-radius: inherit;
+}
+
+/* 深浅主题共用高透射底材，WebGL 负责曲面折射，CSS 负责文字与交互状态。 */
+:root {
+  --liquid-radius-panel: 28px;
+  --liquid-radius-large: 32px;
+  --liquid-radius-control: 999px;
+  --liquid-radius-input: 18px;
+  --liquid-duration: 280ms;
+  --liquid-spring-duration: 560ms;
+  --liquid-ease: cubic-bezier(.22, .8, .24, 1);
+  --liquid-spring: cubic-bezier(.22, 1.32, .36, 1);
+  --liquid-refraction: 2.1;
+  --liquid-dispersion: .45;
+  --liquid-reflection: .1;
+  --liquid-transmission-tint: .012;
+  --liquid-blur-px: 1.8;
+  --liquid-edge-small: 7;
+  --liquid-edge-panel: 18;
+  --liquid-edge-window: 22;
+  --liquid-environment-base: .91 .96 .99;
+  --liquid-environment-aqua: .59 .82 .87;
+  --liquid-environment-lilac: .76 .75 .93;
+  --liquid-environment-warm: .98 .88 .66;
+  --glass-fill: linear-gradient(125deg, rgb(255 255 255 / .065), rgb(242 252 255 / .012) 48%, rgb(255 255 255 / .025));
+  --glass-card: var(--glass-fill);
+  --glass-strong: linear-gradient(125deg, rgb(255 255 255 / .27), rgb(236 253 255 / .085));
+  --desktop-popover: linear-gradient(135deg, rgb(240 253 255 / .32), rgb(218 240 245 / .2));
+  --glass-rim: rgb(242 255 255 / .58);
+  --glass-line: rgb(240 255 255 / .18);
+  --glass-highlight: inset 0 1px 0 rgb(255 255 255 / .38), inset 0 -1px 0 rgb(63 108 134 / .08);
+  --glass-shadow: 0 12px 30px rgb(71 107 133 / .085), 0 2px 6px rgb(49 83 107 / .045), var(--glass-highlight);
+  --glass-blur: blur(9px) saturate(135%);
+  --glass-blur-soft: blur(.7px) saturate(110%);
+  --surface: rgb(239 254 255 / .035);
+  --surface-2: rgb(239 254 255 / .025);
+  --surface-3: rgb(15 66 81 / .09);
+  --border: rgb(29 82 99 / .17);
+  --text-1: #203649;
+  --text-2: #364e64;
+  --text-3: #4d6478;
+  --text-4: #60758a;
+  --glass-ink: var(--text-1);
+  --glass-muted: var(--text-3);
+  --desktop-hover: rgb(240 255 255 / .18);
+  --desktop-selection: rgb(231 255 255 / .24);
+  --radius: 7px;
+  --radius-lg: 14px;
+  --liquid-canvas: #e2f0f6;
+  --liquid-glow: rgb(238 252 255 / .7);
+  --liquid-fold-opacity: .22;
+}
+:root[data-rust-theme=dark] {
+  --liquid-environment-base: .13 .23 .3;
+  --liquid-environment-aqua: .075 .19 .25;
+  --liquid-environment-lilac: .25 .23 .36;
+  --liquid-environment-warm: .52 .41 .23;
+  --glass-fill: linear-gradient(125deg, rgb(204 248 255 / .045), rgb(9 35 45 / .015) 48%, rgb(172 225 243 / .025));
+  --glass-card: var(--glass-fill);
+  --glass-strong: linear-gradient(125deg, rgb(196 242 250 / .075), rgb(9 31 43 / .045));
+  --desktop-popover: linear-gradient(135deg, rgb(17 51 65 / .38), rgb(10 31 44 / .28));
+  --glass-rim: rgb(221 252 255 / .32);
+  --glass-line: rgb(215 250 255 / .2);
+  --glass-highlight: inset 0 1px 1px rgb(239 255 255 / .55), inset 1px 0 1px rgb(157 247 255 / .3), inset -1px -1px 1px rgb(0 15 28 / .4);
+  --glass-shadow: 0 12px 32px rgb(0 15 24 / .18), var(--glass-highlight);
+  --surface: rgb(187 236 250 / .025);
+  --surface-2: rgb(187 236 250 / .02);
+  --surface-3: rgb(187 236 250 / .09);
+  --border: rgb(205 242 250 / .16);
+  --glass-ink: var(--text-1);
+  --glass-muted: var(--text-3);
+  --glass-blur: blur(1.2px) saturate(115%);
+  --glass-blur-soft: blur(.7px) saturate(110%);
+  --text-1: #effcff;
+  --text-2: #d4eaf0;
+  --text-3: #b7d3dd;
+  --text-4: #9dbdc9;
+  --desktop-hover: rgb(225 252 255 / .09);
+  --desktop-selection: rgb(225 252 255 / .13);
+  --liquid-canvas: #123a49;
+  --liquid-glow: rgb(93 178 194 / .38);
+  --liquid-fold-opacity: .68;
+}
+.rust-desktop { --desktop-height: 52px; }
+:root .rust-desktop .liquid-landscape {
+  background:
+    radial-gradient(ellipse at 82% 12%, var(--liquid-glow), transparent 58%),
+    radial-gradient(ellipse at 8% 30%, rgb(134 196 210 / .25), transparent 68%),
+    var(--liquid-canvas);
+}
+
+:root .rust-desktop .landscape-orb {
+  opacity: var(--liquid-fold-opacity);
+  border: 1px solid rgb(220 255 255 / .56);
+}
+
+:root .rust-desktop .orb-one {
+  width: 78vw;
+  height: 75vh;
+  left: -14vw;
+  top: -24vh;
+  border-radius: 34% 66% 46% 54% / 38% 42% 58% 62%;
+  transform: rotate(34deg);
+  background: linear-gradient(142deg, rgb(170 247 250 / .52), rgb(4 143 167 / .3) 40%, rgb(0 77 105 / .74) 78%);
+  box-shadow: inset 0 2px 3px rgb(238 255 255 / .88), inset 0 -16px 32px rgb(89 230 239 / .4), 0 18px 40px rgb(0 62 87 / .24);
+}
+
+:root .rust-desktop .orb-two {
+  width: 64vw;
+  height: 90vh;
+  right: -16vw;
+  top: -45vh;
+  border-radius: 34% 66% 50% 50% / 40% 45% 55% 60%;
+  transform: rotate(28deg);
+  background: linear-gradient(132deg, rgb(221 255 255 / .26), rgb(34 182 205 / .12) 55%, rgb(156 247 251 / .52));
+  box-shadow: inset 2px 2px 3px rgb(244 255 255 / .85), inset -14px -18px 30px rgb(147 247 250 / .52), 0 14px 20px rgb(0 76 101 / .18);
+}
+
+:root .rust-desktop .landscape-orb.orb-three {
+  width: 20vw;
+  height: 24vh;
+  left: 60vw;
+  top: 68vh;
+  bottom: auto;
+  opacity: .3;
+  border-radius: 50%;
+  transform: rotate(-32deg);
+  background: linear-gradient(155deg, rgb(255 229 165 / .92), rgb(255 176 42 / .84) 40%, rgb(227 117 7 / .72));
+  box-shadow: inset 0 3px 3px rgb(255 248 218 / .9), inset 0 0 0 8px rgb(255 239 188 / .2), 0 12px 40px rgb(176 99 15 / .16);
+}
+
+:root .rust-desktop .landscape-ridge {
+  opacity: var(--liquid-fold-opacity);
+  inset: auto -15vw -44vh;
+  height: 72vh;
+  border: 1px solid rgb(232 255 255 / .45);
+  transform: rotate(-12deg);
+  background: linear-gradient(155deg, rgb(178 245 250 / .12), rgb(20 155 183 / .26));
+  box-shadow: inset 0 2px 3px rgb(235 255 255 / .66);
+}
+
+
+/* 保持文字、表格与分隔行直接排版，玻璃只用于现有承载面及控件。 */
+:root .rust-desktop {
+  --btn-primary-bg: var(--glass-strong);
+  --btn-primary-hover: var(--desktop-hover);
+  --btn-primary-text: var(--text-1);
+  --btn-primary-border: var(--glass-rim);
+  --btn-soft-primary-bg: var(--glass-fill);
+  --btn-soft-primary-text: var(--text-1);
+}
+:root .rust-desktop .desktop-titlebar {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+.rust-business :is(.workspace-bar, .sidebar) {
+  border: 1px solid var(--glass-line);
+  border-radius: var(--liquid-radius-panel);
+  background: var(--glass-fill);
+  box-shadow: var(--glass-shadow);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+}
+.rust-business .workspace-bar::before { background: transparent; }
+.rust-business .workspace-tabs {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+:root .rust-desktop :is(.panel, .card, [class$="-card"], [class*="-card "], .dashboard-panel, .dashboard-stat, .dashboard-section, .dashboard-kpi, .dashboard-metrics article) {
+  border: 1px solid var(--glass-line);
+  border-radius: var(--liquid-radius-panel);
+  background: var(--glass-fill);
+  box-shadow: var(--glass-shadow);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+}
+:root .rust-desktop button {
+  border: 1px solid var(--glass-line);
+  border-radius: var(--liquid-radius-control);
+  background: var(--glass-fill);
+  box-shadow: var(--glass-highlight);
+  transition: transform var(--liquid-spring-duration) var(--liquid-spring),
+    background var(--liquid-duration) var(--liquid-ease),
+    border-color var(--liquid-duration) var(--liquid-ease),
+    box-shadow var(--liquid-duration) var(--liquid-ease);
+}
+:root .rust-desktop button:hover:not(:disabled) {
+  background: var(--desktop-hover);
+  border-color: var(--glass-rim);
+  transform: translateY(-1px);
+}
+:root .rust-desktop :is(button.active, button[aria-pressed=true], .primary, .desktop-primary) {
+  background: var(--glass-strong);
+  border-color: var(--glass-rim);
+  color: var(--text-1);
+}
+:root .rust-desktop :is(input:not([type=checkbox]):not([type=radio]), select, textarea) {
+  border-radius: var(--liquid-radius-input);
+  border-color: var(--glass-line);
+  background: var(--glass-fill);
+  color: var(--text-1);
+  transition: border-color var(--liquid-duration) var(--liquid-ease), box-shadow var(--liquid-duration) var(--liquid-ease), transform var(--liquid-duration) var(--liquid-ease);
+}
+:root .rust-desktop .title-close:hover { background: var(--err-bg); color: var(--err); }
+:root .rust-desktop :is(.danger, .danger-text, .destructive) { color: var(--err); }
+.rust-business .content {
+  margin-top: 10px;
+  padding: 18px 8px;
+  background: transparent;
+  border-radius: 0;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+/* 主内容中心承托文字，向窗口边缘逐渐透出原生玻璃背景。 */
+:root #app > .rust-desktop .rust-business .main {
+  --workspace-backdrop-center: rgb(179 199 201 / .97);
+  --workspace-backdrop-middle: rgb(174 195 199 / .95);
+  --workspace-backdrop-edge: rgb(161 188 195 / .72);
+  background: radial-gradient(
+    ellipse at 50% 42%,
+    var(--workspace-backdrop-center) 0%,
+    var(--workspace-backdrop-center) 30%,
+    var(--workspace-backdrop-middle) 65%,
+    var(--workspace-backdrop-edge) 100%
+  );
+}
+:root[data-rust-theme=dark] #app > .rust-desktop .rust-business .main {
+  --workspace-backdrop-center: rgb(17 34 49 / .92);
+  --workspace-backdrop-middle: rgb(21 43 59 / .8);
+  --workspace-backdrop-edge: rgb(27 58 75 / .32);
+}
+:root #app > .rust-desktop[data-liquid-renderer=webgl] .rust-business .main {
+  background: transparent;
+}
+.rust-business .dashboard-heading h1 { font-size: 26px; }
+.rust-business .dashboard-metrics { gap: 14px; margin-bottom: 22px; }
+.rust-business .dashboard-metrics article { padding: 20px; }
+.rust-business .dashboard-metrics article::after { content: none; }
+.rust-business .dashboard-columns { gap: 20px; }
+.rust-business .dashboard-panel-heading { padding: 18px 20px 14px; }
+.rust-business .dashboard-empty {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  border-radius: 0;
+  padding: 18px 0;
+}
+.rust-business .dashboard-range { background: transparent; border: 0; box-shadow: none; gap: 4px; }
+.rust-business .execution-summary {
+  margin: 0 20px;
+  padding: 10px 0;
+  border-inline: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.rust-business .resource-links { display: block; padding: 0 20px; }
+.rust-business .resource-links > button {
+  padding: 14px 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.rust-business :is(.resource-icon, .attention-marker) { background: transparent; border-radius: 0; }
+.rust-business table { background: transparent; border-radius: 0; }
+:root .rust-desktop :is(.modal, .glass-dropdown-surface, .desktop-confirm-panel, .desktop-select-menu, .plugin-launcher-popover, .ws-settings-shell) {
+  background: var(--desktop-popover);
+  border-color: var(--glass-rim);
+  border-radius: var(--liquid-radius-panel);
+  box-shadow: var(--glass-shadow);
+  -webkit-backdrop-filter: blur(12px) saturate(120%);
+  backdrop-filter: blur(12px) saturate(120%);
+}
+/* 完整的折射图已由画布生成，避免第二次模糊抹掉边缘像素位移。 */
+:root .rust-desktop[data-liquid-renderer=webgl] :is(.workspace-bar, .sidebar, .panel, .card, [class$="-card"], [class*="-card "], .dashboard-panel, .dashboard-metrics article, button, input, select, textarea) {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+:root .rust-desktop[data-liquid-renderer=webgl] :is(.workspace-bar, .sidebar)::after { content: none; }
+#app > .rust-desktop[data-liquid-renderer=webgl]::before {
+  border-color: rgb(231 250 249 / .48);
+  box-shadow: inset 0 2px 3px rgb(245 255 252 / .45),
+    inset 2px 0 10px rgb(207 235 232 / .2),
+    inset -2px -3px 12px rgb(50 93 106 / .18);
+}
+#app > .rust-desktop[data-liquid-renderer=webgl]::after { opacity: 0; }
+:root[data-rust-glass=reduced] {
+  --glass-fill: var(--glass-solid);
+  --glass-card: var(--glass-solid);
+  --glass-strong: var(--glass-solid);
+  --desktop-popover: var(--glass-solid);
+  --glass-blur: none;
+}
+:root[data-rust-glass=reduced] .rust-desktop :is(.workspace-bar, .sidebar, .panel, .card, [class$="-card"], [class*="-card "], .dashboard-panel, .dashboard-metrics article, .modal, .ws-settings-shell, button) {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+@media (max-width: 850px) {
+  .rust-business .dashboard-metrics { gap: 10px; }
+  .rust-business .dashboard-metrics article { padding: 14px; }
+}
+
+/* Shared control geometry and elastic feedback. */
+:root .rust-desktop button {
+  letter-spacing: .012em;
+  gap: 8px;
+  line-height: 1.25;
+}
+:root .rust-desktop :is(button.primary, button.secondary, .desktop-primary, .desktop-secondary, .dashboard-range button, .workspace-tabs button) {
+  padding-inline: 16px;
+  min-height: 32px;
+  white-space: nowrap;
+}
+:root .rust-desktop button:active:not(:disabled) {
+  transform: translateY(0) scale(.965);
+  transition-duration: 200ms;
+}
+:root .rust-desktop :is(input:not([type=checkbox]):not([type=radio]), textarea, select) {
+  transition: box-shadow var(--liquid-duration) var(--liquid-ease), transform var(--liquid-spring-duration) var(--liquid-spring);
+}
+:root .rust-desktop :is(input, textarea, select):focus-visible {
+  outline: 2px solid rgb(120 192 222 / .36);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 5px rgb(210 241 255 / .32), var(--glass-highlight);
+  transform: translateY(-1px);
+}
+:root .rust-desktop .mercury-tabs {
+  border-radius: var(--liquid-radius-control);
+}
+:root .rust-desktop .mercury-tabs button,
+:root .rust-desktop .mercury-tabs button:is(.active, [aria-pressed=true], [aria-checked=true], :hover) {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  transform: none;
+}
+:root:has(.rust-desktop) :is(.desktop-select-menu, .desktop-confirm-panel) {
+  background: var(--desktop-popover);
+  border: 1px solid var(--glass-rim);
+  border-radius: var(--liquid-radius-panel);
+  box-shadow: var(--glass-shadow);
+  backdrop-filter: blur(12px) saturate(135%);
+  color: var(--glass-ink);
+}
+:root:has(.rust-desktop) .desktop-confirm-panel button {
+  border-radius: var(--liquid-radius-control);
+  background: var(--glass-strong);
+  border: 1px solid var(--glass-rim);
+  box-shadow: var(--glass-highlight);
+  padding: 10px 20px;
+  letter-spacing: .012em;
+  color: var(--glass-ink);
+  transition: transform var(--liquid-spring-duration) var(--liquid-spring);
+}
+:root:has(.rust-desktop) .desktop-confirm-panel button:active { transform: scale(.965); }
+:root:has(.rust-desktop) .desktop-confirm-panel textarea {
+  border-radius: var(--liquid-radius-input);
+  background: var(--glass-fill);
+  color: var(--glass-ink);
+}
+.liquid-pop-enter-active, .liquid-pop-leave-active,
+.liquid-dialog-enter-active, .liquid-dialog-leave-active {
+  transition: opacity var(--liquid-duration) var(--liquid-ease), transform var(--liquid-spring-duration) var(--liquid-spring), filter var(--liquid-duration) var(--liquid-ease);
+  transform-origin: 50% 12%;
+}
+.liquid-pop-enter-from, .liquid-pop-leave-to,
+.liquid-dialog-enter-from, .liquid-dialog-leave-to {
+  opacity: 0;
+  transform: translateY(8px) scale(.97);
+  filter: blur(4px);
+}
+@media (prefers-reduced-motion: reduce) {
+  :root .rust-desktop *, .liquid-pop-enter-active, .liquid-pop-leave-active,
+  .liquid-dialog-enter-active, .liquid-dialog-leave-active {
+    animation: none !important;
+    transition-duration: .01ms !important;
+  }
+}
+:root #app .rust-desktop button { border-radius: var(--liquid-radius-control); }
+:root #app .rust-desktop .resource-links > button { border-radius: var(--liquid-radius-input); }
+
+/* Keep material opacity local to the desktop shell. Seasonal palettes arrive as
+   inherited root tokens and must not replace the transmission of clear glass. */
+.rust-desktop,
+body:has(.rust-desktop) :is(.desktop-select-menu, .desktop-confirm-panel) {
+  --liquid-environment-base: .76 .82 .85;
+  --liquid-environment-aqua: .43 .66 .7;
+  --liquid-environment-lilac: .64 .62 .76;
+  --liquid-environment-warm: .81 .73 .55;
+  --liquid-reflection: .14;
+  --liquid-refraction: 2.65;
+  --liquid-edge-window: 44;
+  --liquid-edge-panel: 32;
+  --glass-fill: linear-gradient(165deg, rgb(255 255 255 / .14), rgb(214 237 244 / .065) 24%, rgb(215 236 244 / .025) 56%, rgb(197 231 241 / .035));
+  --glass-card: var(--glass-fill);
+  --glass-strong: linear-gradient(165deg, rgb(255 255 255 / .34), rgb(196 225 236 / .12) 45%, rgb(65 111 139 / .18));
+  --glass-line: rgb(227 246 252 / .42);
+  --glass-rim: rgb(241 252 255 / .72);
+  --glass-highlight: inset 0 1px 0 rgb(255 255 255 / .48), inset 0 -1px 0 rgb(225 247 255 / .16);
+  --glass-shadow: 0 8px 24px rgb(42 72 93 / .12), 0 2px 5px rgb(42 72 93 / .09), var(--glass-highlight);
+  --desktop-popover: linear-gradient(135deg, rgb(249 254 255 / .16), rgb(224 245 252 / .1));
+  --surface: rgb(245 253 255 / .035);
+  --surface-2: rgb(232 247 255 / .025);
+  --surface-3: rgb(74 132 159 / .065);
+  --btn-primary-bg: var(--glass-strong);
+  --btn-primary-hover: rgb(240 253 255 / .14);
+  --btn-primary-text: var(--text-1);
+  --desktop-hover: rgb(243 253 255 / .09);
+  --desktop-selection: rgb(224 246 255 / .12);
+}
+:root[data-rust-theme=dark] .rust-desktop,
+:root[data-rust-theme=dark] body:has(.rust-desktop) :is(.desktop-select-menu, .desktop-confirm-panel) {
+  --liquid-environment-base: .13 .23 .3;
+  --liquid-environment-aqua: .075 .19 .25;
+  --liquid-environment-lilac: .25 .23 .36;
+  --liquid-environment-warm: .52 .41 .23;
+  --glass-line: rgb(215 250 255 / .2);
+  --glass-rim: rgb(221 252 255 / .32);
+  --glass-highlight: inset 0 1px 0 rgb(239 255 255 / .3), inset 0 -1px 0 rgb(185 229 246 / .1);
+  --glass-fill: linear-gradient(125deg, rgb(205 242 255 / .025), rgb(7 27 42 / .015));
+  --glass-strong: linear-gradient(125deg, rgb(210 246 255 / .065), rgb(12 33 49 / .035));
+  --desktop-popover: linear-gradient(135deg, rgb(15 39 55 / .2), rgb(11 30 45 / .14));
+  --surface: rgb(212 245 255 / .025);
+  --surface-2: rgb(212 245 255 / .015);
+}
+/* ID specificity also covers scoped component fills and seasonal solid fills. */
+:root #app > .rust-desktop :is(.workspace-bar, .sidebar, .panel, .card, [class$="-card"], [class*="-card "], .dashboard-panel, .dashboard-metrics article, .desktop-settings, .ws-settings-shell, .modal, .update-notes-modal, .client-announcement-modal) {
+  background: var(--glass-fill);
+}
+:root #app > .rust-desktop :is(button, input:not([type=checkbox]):not([type=radio]), select, textarea) {
+  background: var(--glass-fill);
+}
+:root #app > .rust-desktop :is(button.active, button.primary, button.desktop-primary, button[aria-pressed=true]) {
+  background: var(--glass-strong);
+  color: var(--text-1);
+}
+:root #app > .rust-desktop .mercury-tabs button,
+:root #app > .rust-desktop .mercury-tabs button:is(.active, [aria-pressed=true], [aria-checked=true]) { background: transparent; }
+:root #app > .rust-desktop .desktop-titlebar { background: transparent; }
+:root:not([data-rust-glass=reduced]) #app > .rust-desktop[data-native=true] { background: transparent; }
+:root:not([data-rust-glass=reduced]) #app > .rust-desktop[data-native=true] .liquid-landscape { opacity: .035; }
+:root:not([data-rust-glass=reduced]) #app > .rust-desktop[data-native=true] .seasonal-backdrop.is-active { opacity: .12; }
+:root #app > .rust-desktop[data-background-palette] .liquid-landscape { background: var(--desktop-background); }
+:root #app > .rust-desktop[data-background-palette]:not([data-liquid-renderer=webgl]) .liquid-landscape { opacity: .97; }
+:root #app > .rust-desktop[data-background-palette] .rust-business .main { background: transparent; }
+:root #app > .rust-desktop[data-background-palette] :is(.landscape-orb, .landscape-ridge) { display: none; }
+:root[data-rust-glass=reduced] .rust-desktop,
+:root[data-rust-glass=reduced] body:has(.rust-desktop) :is(.desktop-select-menu, .desktop-confirm-panel) {
+  --glass-fill: var(--glass-solid);
+  --glass-card: var(--glass-solid);
+  --glass-strong: var(--glass-solid);
+  --desktop-popover: var(--glass-solid);
+}
+
+/* Give floating dialogs their own denser glass and a distinct contact shadow. */
+:root body #app > .rust-desktop :is(.desktop-settings, .ws-settings-shell, .modal, .update-notes-modal, .client-announcement-modal, .pm-modal, .console-dialog, .adm-shell),
+:root body:has(.rust-desktop) .desktop-confirm-panel {
+  background: var(--dialog-panel-fill);
+  border-color: var(--dialog-panel-rim);
+  box-shadow: var(--dialog-panel-shadow);
+  -webkit-backdrop-filter: blur(18px) saturate(115%);
+  backdrop-filter: blur(18px) saturate(115%);
+}
+:root body #app > .rust-desktop :is(.console-backdrop, .adm-backdrop).embedded > :is(.console-dialog, .adm-shell) {
+  box-shadow: none;
+}
+:root[data-rust-glass=reduced] body #app > .rust-desktop :is(.desktop-settings, .ws-settings-shell, .modal, .update-notes-modal, .client-announcement-modal, .pm-modal, .console-dialog, .adm-shell),
+:root[data-rust-glass=reduced] body:has(.rust-desktop) .desktop-confirm-panel {
+  background: var(--glass-solid);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* A one-CSS-pixel polished lip shared by the window and its glass surfaces. */
+:root {
+  --liquid-rim-width: 1;
+  --liquid-rim-strength: .72;
+  --liquid-edge-refraction: 5.2;
+  --liquid-rim-color: rgb(248 254 255 / .88);
+  --liquid-rim-top: rgb(255 255 255 / .96);
+  --liquid-rim-bottom: rgb(221 246 252 / .66);
+}
+:root[data-rust-theme=dark] {
+  --liquid-rim-strength: .52;
+  --liquid-rim-color: rgb(222 246 255 / .58);
+  --liquid-rim-top: rgb(242 253 255 / .76);
+  --liquid-rim-bottom: rgb(173 219 236 / .38);
+}
+:root body #app > .rust-desktop :is(
+  .workspace-bar, .sidebar, .panel, .card, [class$="-card"], [class*="-card "],
+  .dashboard-panel, .dashboard-stat, .dashboard-section, .dashboard-kpi, .dashboard-metrics article,
+  .desktop-settings, .ws-settings-shell, .ws-card, .ps-card, .modal,
+  .update-notes-modal, .client-announcement-modal, .pm-modal, .console-dialog, .adm-shell,
+  .glass-dropdown-surface, .plugin-launcher-popover, .desktop-select-menu, .desktop-confirm-panel,
+  .mercury-pill, button, input:not([type=hidden]):not([type=checkbox]):not([type=radio]), select, textarea
+):not(:focus-visible):not(.mercury-tabs button):not([data-liquid-surface=none]),
+:root body:has(.rust-desktop) :is(.desktop-select-menu, .desktop-confirm-panel):not(:focus-visible) {
+  outline: 1px solid var(--liquid-rim-color);
+  outline-offset: -1px;
+}
+:root body #app > .rust-desktop::before,
+:root body #app > .rust-desktop[data-liquid-renderer=webgl]::before {
+  border: 1px solid var(--liquid-rim-color);
+  border-top-color: var(--liquid-rim-top);
+  border-bottom-color: var(--liquid-rim-bottom);
+  box-shadow: none;
+}
+
+/* The live effects canvas is sampled into the glass framebuffer before refraction.
+   Hide its direct presentation only while that compositor owns the background. */
+:root #app > .rust-desktop[data-liquid-renderer=webgl][data-liquid-effects=canvas] .seasonal-effects-canvas {
+  opacity: 0;
+}
+
+/* Text controls need interior space even when no component supplies padding. */
+:where(.rust-desktop) button:where(:not([role=switch]):not(.ws-toggle):not(.theme-pill-switch):not(.title-icon):not(.icon-button):not([data-liquid-surface=none])) {
+  padding: 7px 14px;
+  min-height: 32px;
+  line-height: 1.4;
+  box-sizing: border-box;
+}
+:root body #app > .rust-desktop :is(.text-button, .site-note-button, .plugin-launcher-link, .card-footer .text-button) {
+  padding: 7px 12px;
+  min-height: 32px;
+  line-height: 1.4;
+  gap: 7px;
+}
+:root body #app > .rust-desktop .dashboard-range button {
+  padding: 7px 14px;
+  min-height: 34px;
+  line-height: 1.4;
+}
+
+/* 项目卡片保留玻璃材质，采用更紧凑的内容面板轮廓。 */
+:root #app > .rust-desktop :is(button.pj-card, button.pj-board-card) {
+  border-radius: 14px;
+  align-items: stretch;
+  justify-content: flex-start;
+}
+:root #app > .rust-desktop button.pj-card { padding: 18px; gap: 12px; }
+:root #app > .rust-desktop button.pj-board-card { padding: 12px; gap: 7px; }
+
+@property --sidebar-orbit-angle {
+  syntax: '<angle>';
+  initial-value: 0deg;
+  inherits: false;
+}
+
+/* 侧栏选中项以两束同色柔光沿圆角边缘流转。 */
+:root body #app > .rust-desktop .sidebar nav button.active {
+  --sidebar-edge-color: color-mix(in srgb, var(--background-chart-start, #7faacb) 65%, var(--glass-accent));
+  --sidebar-edge-secondary: color-mix(in srgb, var(--background-chart-mid, #b9d9cc) 70%, var(--glass-accent));
+  position: relative;
+  isolation: isolate;
+  border-radius: 12px;
+  border-color: color-mix(in srgb, var(--sidebar-edge-color) 25%, transparent);
+  background: color-mix(in srgb, var(--sidebar-edge-secondary) 12%, var(--glass-fill));
+  color: var(--glass-ink);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / .25), 0 2px 8px rgb(46 83 107 / .06);
+  font-weight: 600;
+}
+:root body #app > .rust-desktop .sidebar nav button.active:not(:focus-visible) {
+  outline: none;
+}
+:root body #app > .rust-desktop .sidebar nav button.active::before,
+:root body #app > .rust-desktop .sidebar nav button.active::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  width: auto;
+  height: auto;
+  padding: 1.5px;
+  border: 0;
+  border-radius: inherit;
+  box-sizing: border-box;
+  pointer-events: none;
+  background: conic-gradient(
+    from var(--sidebar-orbit-angle),
+    transparent 0deg 18deg,
+    color-mix(in srgb, var(--sidebar-edge-color) 25%, transparent) 65deg,
+    var(--sidebar-edge-color) 100deg,
+    rgb(248 254 255 / .96) 116deg,
+    transparent 129deg 198deg,
+    color-mix(in srgb, var(--sidebar-edge-secondary) 30%, transparent) 245deg,
+    var(--sidebar-edge-secondary) 280deg,
+    rgb(248 254 255 / .85) 296deg,
+    transparent 309deg 360deg
+  );
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  animation: sidebar-edge-orbit 5.6s linear infinite;
+}
+:root body #app > .rust-desktop .sidebar nav button.active::after {
+  opacity: .48;
+  filter: blur(2px);
+}
+:root body #app > .rust-desktop .sidebar nav button.active svg {
+  color: color-mix(in srgb, var(--sidebar-edge-color) 70%, var(--glass-ink));
+}
+@keyframes sidebar-edge-orbit {
+  to { --sidebar-orbit-angle: 360deg; }
+}
+:root:is(.perf-mode, [data-rust-suspended=true]) body #app > .rust-desktop .sidebar nav button.active::before,
+:root:is(.perf-mode, [data-rust-suspended=true]) body #app > .rust-desktop .sidebar nav button.active::after {
+  animation-play-state: paused;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root body #app > .rust-desktop .sidebar nav button.active::before,
+  :root body #app > .rust-desktop .sidebar nav button.active::after {
+    --sidebar-orbit-angle: 45deg;
+    animation: none;
+  }
+}
+
+/* 选中按钮内部缓慢掠过光泽，暗色主题单独提亮边缘。 */
+:root body #app > .rust-desktop .sidebar nav button.active {
+  --sidebar-sheen-opacity: .55;
+  --sidebar-glow-color: color-mix(in srgb, var(--sidebar-edge-color) 20%, transparent);
+  animation: sidebar-selected-breathe 4.8s ease-in-out infinite;
+}
+:root body #app > .rust-desktop .sidebar nav button.active > :is(svg, span) {
+  position: relative;
+  z-index: 1;
+}
+:root body #app > .rust-desktop .sidebar nav button.active::before {
+  padding: 2px;
+  filter: drop-shadow(0 0 2px var(--sidebar-edge-color));
+}
+:root body #app > .rust-desktop .sidebar nav button.active::after {
+  inset: 1px;
+  z-index: 0;
+  padding: 0;
+  background:
+    linear-gradient(112deg,
+      transparent 30%,
+      color-mix(in srgb, var(--sidebar-edge-secondary) 45%, transparent) 43%,
+      rgb(245 254 255 / .5) 49%,
+      color-mix(in srgb, var(--sidebar-edge-color) 40%, transparent) 55%,
+      transparent 68%);
+  background-size: 260% 100%;
+  background-repeat: no-repeat;
+  opacity: var(--sidebar-sheen-opacity);
+  filter: none;
+  -webkit-mask: none;
+  mask: none;
+  animation: sidebar-surface-sheen 6.8s ease-in-out infinite;
+}
+:root:is([data-rust-theme=dark], [data-theme=dark]) body #app > .rust-desktop .sidebar nav button.active {
+  --sidebar-edge-color: color-mix(in srgb, var(--background-chart-start, #85b8d4) 65%, #e4faff);
+  --sidebar-edge-secondary: color-mix(in srgb, var(--background-chart-mid, #a2ced2) 70%, #eafcff);
+  --sidebar-sheen-opacity: .85;
+  --sidebar-glow-color: color-mix(in srgb, var(--sidebar-edge-color) 34%, transparent);
+  background: color-mix(in srgb, var(--sidebar-edge-secondary) 18%, var(--glass-fill));
+}
+@keyframes sidebar-surface-sheen {
+  0%, 12% { background-position: 160% 0; }
+  75%, 100% { background-position: -60% 0; }
+}
+@keyframes sidebar-selected-breathe {
+  0%, 100% {
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / .25), 0 0 4px var(--sidebar-glow-color);
+  }
+  50% {
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / .42), 0 0 11px var(--sidebar-glow-color);
+  }
+}
+:root:is(.perf-mode, [data-rust-suspended=true]) body #app > .rust-desktop .sidebar nav button.active,
+:root:is(.perf-mode, [data-rust-suspended=true]) body #app > .rust-desktop .sidebar nav button.active::after {
+  animation-play-state: paused;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root body #app > .rust-desktop .sidebar nav button.active,
+  :root body #app > .rust-desktop .sidebar nav button.active::after {
+    animation: none;
+  }
+  :root body #app > .rust-desktop .sidebar nav button.active::after { opacity: .2; }
+}
+
+/* Keep sidebar geometry and content movement on the same easing curve. */
+:root .rust-business .app-shell > .sidebar {
+  transition: width 480ms cubic-bezier(.22,.8,.25,1), padding 480ms cubic-bezier(.22,.8,.25,1);
+}
+:root .rust-business .app-shell > .main {
+  transition: margin-left 480ms cubic-bezier(.22,.8,.25,1);
+}
+@media (min-width:981px) {
+  :root .rust-business .sidebar nav button,
+  :root .rust-business .sidebar .nav-collapse {
+    justify-content: flex-start;
+    overflow: hidden;
+    transition: padding 480ms cubic-bezier(.22,.8,.25,1), gap 480ms ease, background-color 180ms ease, color 180ms ease;
+  }
+  :root .rust-business .sidebar.collapsed nav button,
+  :root .rust-business .sidebar.collapsed .nav-collapse { padding-left: 10px; padding-right: 0; gap: 0; }
+  :root .rust-business .sidebar nav button > span:not(.nav-count),
+  :root .rust-business .sidebar .nav-collapse > span {
+    display: inline-block;
+    max-width: 160px;
+    opacity: 1;
+    white-space: nowrap;
+    overflow: hidden;
+    transition: max-width 480ms cubic-bezier(.22,.8,.25,1), opacity 220ms ease;
+  }
+  :root .rust-business .sidebar.collapsed nav button > span:not(.nav-count),
+  :root .rust-business .sidebar.collapsed .nav-collapse > span { max-width: 0; opacity: 0; }
+  :root .rust-business .sidebar .nav-group-label {
+    height: 32px;
+    overflow: hidden;
+    transition: height 480ms ease, padding 480ms ease, margin 480ms ease, opacity 220ms ease;
+  }
+  :root .rust-business .sidebar.collapsed .nav-group-label { height: 1px; opacity: .45; }
+}
+.page-view-enter-active { transition: opacity 340ms ease, transform 420ms cubic-bezier(.2,.75,.25,1); }
+.page-view-leave-active { transition: opacity 150ms ease, transform 150ms ease; }
+.page-view-enter-from { opacity: 0; transform: translateY(10px); }
+.page-view-leave-to { opacity: 0; transform: translateY(-4px); pointer-events: none; }
+
+/* Notification rows sit within the shared account-menu glass material. */
+:root body #app > .rust-desktop .inbox-panel .inbox-list { padding: 6px 8px; }
+:root body #app > .rust-desktop .inbox-panel .inbox-list li + li { border-top: 1px solid var(--border); }
+:root body #app > .rust-desktop .inbox-panel .inbox-item {
+  border: 0;
+  outline: none;
+  border-radius: 8px;
+  padding: 12px 10px;
+  margin: 2px 0;
+  min-height: 0;
+  height: auto;
+  justify-content: flex-start;
+  align-items: flex-start;
+  white-space: normal;
+  line-height: 1.55;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+:root body #app > .rust-desktop .inbox-panel .inbox-item.unread {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+:root body #app > .rust-desktop .inbox-panel .inbox-item:hover {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+:root body #app > .rust-desktop .inbox-panel .inbox-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+:root body #app > .rust-desktop .inbox-panel .inbox-actions button {
+  border-radius: 8px;
+  padding: 5px 8px;
+  line-height: 1.4;
+}
+:root body #app > .rust-desktop .inbox-panel :is(.inbox-meta, .inbox-copy time, .inbox-heading p, .inbox-footer) { color: var(--text-2); }
+@media (prefers-reduced-motion: reduce) {
+  :root .rust-business .app-shell > :is(.sidebar, .main),
+  :root .rust-business .sidebar *,
+  .page-view-enter-active, .page-view-leave-active { transition: none !important; }
+}
+html.perf-mode .rust-business .app-shell > :is(.sidebar, .main),
+html.perf-mode .rust-business .sidebar *,
+html.perf-mode .page-view-enter-active,
+html.perf-mode .page-view-leave-active { transition: none !important; }
+
+
+/* Keep plugin settings recognizable beside each plugin name. */
+:root body #app > .rust-desktop :is(.plugin-launcher-setting, .pm-settings-entry) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  gap: 5px;
+  width: auto;
+  min-width: 66px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--glass-solid) 82%, transparent);
+  color: var(--text-1);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  box-shadow: inset 0 1px 0 var(--glass-rim);
+}
+:root body #app > .rust-desktop :is(.plugin-launcher-setting, .pm-settings-entry) > :is(svg, span) {
+  position: relative;
+  z-index: 1;
+  flex-shrink: 0;
+  opacity: 1;
+}
+:root body #app > .rust-desktop :is(.plugin-launcher-setting, .pm-settings-entry):hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 14%, var(--glass-solid));
+  border-color: var(--accent);
+  color: var(--text-1);
 }

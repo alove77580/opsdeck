@@ -1319,8 +1319,8 @@ watch(() => props.open, (v) => {
   align-items: center;
   justify-content: center;
   padding: 20px;
-  background: rgba(8, 12, 22, 0.72);
-  backdrop-filter: blur(10px);
+  background: var(--dialog-scrim);
+  backdrop-filter: var(--dialog-scrim-filter);
 }
 .adm-backdrop.embedded {
   position: static;

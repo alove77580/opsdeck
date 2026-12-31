@@ -918,7 +918,7 @@ async fn handle(
     {
         proxy(state.clone(), ws.ok(), request).await
     } else if request.method() == "GET" || request.method() == "HEAD" {
-        asset(&path, request.method() == "HEAD")
+        asset(&state, request).await
     } else {
         error(StatusCode::METHOD_NOT_ALLOWED, "请求方式不支持")
     };
@@ -943,9 +943,18 @@ async fn handle(
         && !path.starts_with("/live2d/")
         && !path.starts_with("/desktop-updates/")
     {
+        let csp = main_csp(&state.origin);
+        #[cfg(debug_assertions)]
+        let csp = match &state.app.config().build.dev_url {
+            Some(dev_url) => {
+                let hmr_origin = dev_url.origin().ascii_serialization().replacen("http", "ws", 1);
+                csp.replace("connect-src 'self'", &format!("connect-src 'self' {hmr_origin}"))
+            }
+            None => csp,
+        };
         response.headers_mut().insert(
             header::CONTENT_SECURITY_POLICY,
-            HeaderValue::from_str(&main_csp(&state.origin)).expect("本机 CSP 地址有效"),
+            HeaderValue::from_str(&csp).expect("本机 CSP 地址有效"),
         );
     }
     response
@@ -1836,7 +1845,30 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
     }
 }
 
-fn asset(path: &str, head: bool) -> Response {
+async fn asset(_state: &Shared, request: Request<Body>) -> Response {
+    // 保留桌面会话和业务接口同源，仅在调试时从 Vite 获取页面与模块。
+    #[cfg(debug_assertions)]
+    if let Some(dev_url) = &_state.app.config().build.dev_url {
+        let suffix = request.uri().path_and_query().map_or("/", |value| value.as_str());
+        let address = format!("{}{suffix}", dev_url.as_str().trim_end_matches('/'));
+        let response = match _state.client
+            .request(request.method().clone(), address)
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await
+        {
+            Ok(response) => response,
+            Err(_) => return error(StatusCode::BAD_GATEWAY, "无法连接 Vite 开发服务，请重新运行 npm run desktop"),
+        };
+        let status = response.status();
+        let mut headers = HeaderMap::new();
+        if let Some(content_type) = response.headers().get(header::CONTENT_TYPE) {
+            headers.insert(header::CONTENT_TYPE, content_type.clone());
+        }
+        return (status, headers, Body::from_stream(response.bytes_stream())).into_response();
+    }
+    let path = request.uri().path();
+    let head = request.method() == "HEAD";
     let name = if path == "/" {
         "index.html"
     } else {

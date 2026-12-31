@@ -9,7 +9,7 @@
     "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview --host 127.0.0.1 --port 1420 --strictPort",
-    "desktop": "npm run build && tauri dev --no-watch",
+    "desktop": "tauri dev --no-watch",
     "desktop:build": "tauri build"
   },
   "dependencies": {

@@ -213,3 +213,74 @@
     transition: none;
   }
 }
+
+:root .rust-desktop .mercury-pill {
+  border-radius: var(--liquid-radius-control, 999px);
+  background: var(--glass-strong);
+  border: 1px solid var(--glass-rim);
+  box-shadow: var(--glass-shadow);
+  backdrop-filter: var(--glass-blur);
+  transform-origin: center;
+  transition: transform 620ms cubic-bezier(.22, 1.2, .3, 1), width 620ms cubic-bezier(.22, 1.2, .3, 1), height 620ms cubic-bezier(.22, 1.2, .3, 1), opacity 220ms ease;
+}
+:root .rust-desktop[data-liquid-renderer=webgl] .mercury-pill { backdrop-filter: none; }
+@media (prefers-reduced-motion: reduce) {
+  :root .rust-desktop .mercury-pill { transition: none; }
+}
+
+/* 同一枚水珠承担选中背景，文字和图标在上层保持清晰。 */
+:root #app > .rust-desktop .mercury-tabs button:is([aria-selected], [aria-pressed], [aria-checked], .active, .selected),
+:root #app > .rust-desktop .mercury-tabs button:is(:hover, :active) {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  transform: none;
+}
+:root #app > .rust-desktop .mercury-tabs .db-tab { background: transparent; }
+:root .rust-desktop :is(.theme-pill-thumb, .account-switch::after, input.ui-switch::after, .ws-toggle-thumb, .pj-switch-track > span, .rm-switch-track > span) {
+  transition: transform 580ms cubic-bezier(.22, 1.4, .32, 1), background 240ms ease, box-shadow 240ms ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root .rust-desktop :is(.theme-pill-thumb, .account-switch::after, input.ui-switch::after, .ws-toggle-thumb, .pj-switch-track > span, .rm-switch-track > span) {
+    transition: none;
+  }
+}
+
+/* Alpha 阈值只合并玻璃轮廓，文字和图标始终留在独立的内容层。 */
+.liquid-fusion-layer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 0;
+  overflow: visible;
+  pointer-events: none;
+  filter: drop-shadow(0 2px 4px rgb(45 91 119 / .07));
+}
+.mercury-tabs > .liquid-fusion-layer { position: absolute; z-index: 0; }
+.liquid-fusion-light { stop-color: #f5fcff; }
+.liquid-fusion-reflection { stop-color: #fcffff; }
+.liquid-fusion-tint { stop-color: color-mix(in srgb, var(--background-chart-mid, #c4e8ed) 38%, #edfaff); }
+.liquid-fusion-shade { stop-color: color-mix(in srgb, var(--background-chart-end, #a4cddc) 48%, #e3f6fb); }
+:root:is([data-rust-theme=dark], [data-theme=dark]) .liquid-fusion-light { stop-color: #b5d4dd; }
+:root:is([data-rust-theme=dark], [data-theme=dark]) .liquid-fusion-reflection { stop-color: #92b7c4; }
+:root:is([data-rust-theme=dark], [data-theme=dark]) .liquid-fusion-tint { stop-color: color-mix(in srgb, var(--background-chart-mid, #537b8a) 35%, #496977); }
+:root:is([data-rust-theme=dark], [data-theme=dark]) .liquid-fusion-shade { stop-color: #253d4c; }
+:root #app > .rust-desktop button.liquid-fusing-button,
+:root:has(.rust-desktop) .desktop-confirm-panel button.liquid-fusing-button {
+  position: relative;
+  isolation: isolate;
+  overflow: visible;
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  transform: none;
+}
+.liquid-fusing-button > .liquid-fusion-layer { z-index: -1; }
+.liquid-button-anchor { position: absolute; width: 0; height: 0; pointer-events: none; }
+@media (prefers-reduced-motion: reduce) {
+  .liquid-fusion-layer { display: none; }
+}

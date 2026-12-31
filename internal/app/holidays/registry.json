@@ -13,10 +13,10 @@
     "holdAfterDays": 6,
     "priority": 100,
     "fxPreset": "lantern",
-    "fxLabel": "灯火金屑",
+    "fxLabel": "灯笼迎春",
     "decorDesc": "为左上角云舵图标点缀祥云金徽，右上角悬挂红灯笼流苏挂饰与绯金细线。",
     "themeDesc": "浅色采用宣纸暖白与朱砂红，深色采用曜石绛墨与赤金主色。",
-    "fxDesc": "缓升暖金灯火光斑与微红花瓣粒子，性能模式或减少动效时自动暂停。",
+    "fxDesc": "红金灯笼随风轻摇、缓缓上浮，点缀少量金色星屑。随背景明暗适配，性能模式或减少动效时暂停。",
     "assets": {
       "badge": "/seasonal/badge-spring-festival.svg",
       "ornament": "/seasonal/ornament-spring-festival.svg"
@@ -53,10 +53,10 @@
     "holdAfterDays": 1,
     "priority": 90,
     "fxPreset": "fireworks",
-    "fxLabel": "星尘礼花",
+    "fxLabel": "星河礼花",
     "decorDesc": "为左上角云舵图标佩戴星芒金徽，右上角悬挂金色流苏星坠挂饰。",
     "themeDesc": "浅色采用冰晶雪白与晴空靛蓝，深色采用午夜星海与香槟星金。",
-    "fxDesc": "柔和星尘闪烁与克制礼花微粒，性能模式或减少动效时自动暂停。",
+    "fxDesc": "礼花在画面上下错落升起、绽放和消散，搭配缓缓飘动的金星。随背景明暗适配，性能模式或减少动效时暂停。",
     "assets": {
       "badge": "/seasonal/badge-new-year.svg",
       "ornament": "/seasonal/ornament-new-year.svg"
@@ -93,10 +93,10 @@
     "holdAfterDays": 1,
     "priority": 80,
     "fxPreset": "bamboo",
-    "fxLabel": "竹影清风",
+    "fxLabel": "粽叶清风",
     "decorDesc": "为左上角云舵图标点缀艾叶徽标，右上角悬挂端午香囊粽结挂饰。",
     "themeDesc": "浅色采用竹宣素白与艾青竹绿，深色采用墨竹幽夜与温润青玉。",
-    "fxDesc": "斜风竹叶微影与露珠星光，性能模式或减少动效时自动暂停。",
+    "fxDesc": "青绿粽叶与系绳小粽子随风斜向翻动、成簇散落。随背景明暗适配，性能模式或减少动效时暂停。",
     "assets": {
       "badge": "/seasonal/badge-dragon-boat.svg",
       "ornament": "/seasonal/ornament-dragon-boat.svg"
@@ -133,10 +133,10 @@
     "holdAfterDays": 1,
     "priority": 95,
     "fxPreset": "osmanthus",
-    "fxLabel": "飘落桂花",
+    "fxLabel": "桂月花雨",
     "decorDesc": "为左上角云舵图标点缀弯月云徽，右上角悬挂玉兔圆月灯笼挂饰。",
     "themeDesc": "浅色采用玉宣淡云与黛蓝桂金，深色采用沉香秋夜与月白暖金。",
-    "fxDesc": "轻盈飘落的淡金桂花瓣与月华微尘，性能模式或减少动效时自动暂停。",
+    "fxDesc": "暖月轻盈浮光，金色四瓣桂花成簇错落飘落。随背景明暗适配，性能模式或减少动效时暂停。",
     "assets": {
       "badge": "/seasonal/badge-mid-autumn.svg",
       "ornament": "/seasonal/ornament-mid-autumn.svg"
@@ -173,10 +173,10 @@
     "holdAfterDays": 6,
     "priority": 92,
     "fxPreset": "gold_bokeh",
-    "fxLabel": "暖金光斑",
+    "fxLabel": "红金华彩",
     "decorDesc": "为左上角云舵图标点缀金星缎带徽，右上角悬挂红金中国结流苏挂饰。",
     "themeDesc": "浅色采用米宣暖白与绯红礼章，深色采用深绛夜幕与礼金主色。",
-    "fxDesc": "克制缓慢浮散的暖金光斑，性能模式或减少动效时自动暂停。",
+    "fxDesc": "红色丝绸飘带与金色五星在画面中错落舒展、随风飘动。随背景明暗适配，性能模式或减少动效时暂停。",
     "assets": {
       "badge": "/seasonal/badge-national-day.svg",
       "ornament": "/seasonal/ornament-national-day.svg"
@@ -213,10 +213,10 @@
     "holdAfterDays": 1,
     "priority": 75,
     "fxPreset": "spooky",
-    "fxLabel": "南瓜萤火",
+    "fxLabel": "南瓜夜游",
     "decorDesc": "为左上角云舵图标佩戴俏皮小南瓜帽，右上角悬挂南瓜提灯剪影挂饰。",
     "themeDesc": "浅色采用燕麦灰白与南瓜琥珀，深色采用午夜紫墨与暖橘灯火。",
-    "fxDesc": "缓缓飘浮的暖橘与幽紫萤火微光，性能模式或减少动效时自动暂停。",
+    "fxDesc": "琥珀南瓜灯缓缓浮动，紫色小蝙蝠轻轻振翅。随背景明暗适配，性能模式或减少动效时暂停。",
     "assets": {
       "badge": "/seasonal/badge-halloween.svg",
       "ornament": "/seasonal/ornament-halloween.svg"
@@ -253,10 +253,10 @@
     "holdAfterDays": 1,
     "priority": 88,
     "fxPreset": "snow",
-    "fxLabel": "六角飘雪",
+    "fxLabel": "雪晶冬青",
     "decorDesc": "为左上角云舵图标戴上圣诞帽，右上角悬挂阻尼轻摆彩球挂饰与金绿/金红细线。",
     "themeDesc": "浅色采用暖冬奶油与松绿主色，深色采用烘焙可可与烛光暖金，搭配四角松枝插画。",
-    "fxDesc": "六角枝晶冰花、焦外虚化雪团与阵风摇曳景深飘雪，性能模式或减少动效时自动暂停。",
+    "fxDesc": "六角雪晶与红果冬青在画面中前后错落、轻盈飘落。随背景明暗适配，性能模式或减少动效时暂停。",
     "assets": {
       "badge": "/seasonal/santa-hat.svg",
       "ornament": "/seasonal/ornament-christmas.svg"

@@ -8,6 +8,8 @@ import SettingsRow from './SettingsRow.vue'
 import SettingsToggle from './SettingsToggle.vue'
 import SettingsSegmented from './SettingsSegmented.vue'
 import SettingsThemePicker from './SettingsThemePicker.vue'
+import SettingsBackgroundPicker from './SettingsBackgroundPicker.vue'
+import { backgroundPalettes } from './backgroundPalettes'
 import HolidayThemePicker from './HolidayThemePicker.vue'
 import {
   SETTINGS_SECTIONS,
@@ -30,6 +32,7 @@ const props = defineProps<{
   preferences: DesktopPreferences
   config: { service_profile: string; setup_completed?: boolean; theme: string; glass: string; mode: string; local_accelerate: boolean; lan: string; wan: string }
   native: boolean
+  resolvedTheme?: string
   origin: string
   officialEndpoint?: string
   connected: boolean
@@ -54,6 +57,13 @@ const emit = defineEmits<{
 }>()
 
 const scrollPaneRef = ref<HTMLElement | null>(null)
+const selectedBackground = computed(() => backgroundPalettes.find(palette => palette.id === props.preferences.backgroundPalette && palette.mode === (props.resolvedTheme || props.config.theme))?.id || '')
+function selectBackground(id: string) {
+  const palette = backgroundPalettes.find(item => item.id === id)
+  if (palette) props.config.theme = palette.mode
+  props.preferences.backgroundPalette = palette?.id || ''
+  emit('save')
+}
 const searchInputRef = ref<HTMLInputElement | null>(null)
 const scrolled = ref(false)
 
@@ -251,7 +261,7 @@ function triggerFlash(id: string) {
   })
 }
 
-const JUMP_ONLY_IDS = new Set(['memoryOverview', 'storageOverview', 'storageFolders', 'officialRelayPool', 'aboutProduct'])
+const JUMP_ONLY_IDS = new Set(['memoryOverview', 'storageOverview', 'storageFolders', 'officialRelayPool', 'aboutProduct', 'backgroundPalette'])
 
 function isJumpOnlySetting(id: string): boolean {
   return JUMP_ONLY_IDS.has(id)
@@ -1463,6 +1473,11 @@ onUnmounted(() => {
                 >
                   <template #body>
                     <SettingsThemePicker v-model="config.theme" :christmas="seasonalState.fullThemeActive" />
+                  </template>
+                </SettingsRow>
+                <SettingsRow item-id="backgroundPalette" title="背景渐变" description="选择后即时生效并保存，配色会同步切换浅色或深色模式。" :flashing="flashingId === 'backgroundPalette'">
+                  <template #body>
+                    <SettingsBackgroundPicker :model-value="selectedBackground" :disabled="pending" @update:model-value="selectBackground" />
                   </template>
                 </SettingsRow>
               </SettingsSectionCard>

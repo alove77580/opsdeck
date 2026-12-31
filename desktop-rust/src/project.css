@@ -1,5 +1,10 @@
 /* 作者：Lethe；创建日期：2026-11-09。项目进度与系统管理页面的补充样式，沿用全局变量与组件风格。 */
 .pj-toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 12px}
+.pj-results-toolbar {
+  padding-bottom: 16px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid var(--border-strong);
+}
 .pj-toolbar input:not([type=checkbox]):not([type=radio]),.pj-toolbar select{height:var(--control-h);min-width:120px}
 .pj-toolbar input[type=checkbox],.pj-toolbar input[type=radio]{width:14px;height:14px;min-width:14px;min-height:14px;padding:0;margin:0;flex:none}
 .pj-toolbar .search{min-width:200px}
@@ -8,9 +13,57 @@
 .pj-view-toggle button{border-radius:0;padding:0 12px;height:var(--control-h);background:var(--surface);color:var(--text-3)}
 .pj-view-toggle button[aria-pressed=true]{background:var(--accent-soft);color:var(--accent);font-weight:500}
 .pj-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px}
-.pj-card{display:flex;flex-direction:column;gap:8px;padding:14px;text-align:left;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);cursor:pointer}
+.pj-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 12px;
+  padding: 18px;
+  text-align: left;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  cursor: pointer;
+}
 .pj-card:hover{border-color:var(--accent)}
-.pj-card h3{margin:0;font-size:14px;display:flex;gap:8px;align-items:center}
+.pj-card h3 {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+.pj-card h3>span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pj-card h3>.badge {
+  flex-shrink: 0;
+}
+.pj-card>small {
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.pj-card .pj-progress {
+  margin: 2px 0 4px;
+}
+.pj-card .pj-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.pj-card .pj-stats b {
+  display: block;
+  margin-top: 4px;
+  font-size: 17px;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
 .pj-card small,.pj-muted{color:var(--text-3);font-size:12px}
 .pj-progress{display:flex;align-items:center;gap:8px;font-variant-numeric:tabular-nums;font-size:12px}
 .pj-progress-bar{flex:1;height:8px;border-radius:999px;background:var(--surface-3);overflow:hidden;min-width:80px}

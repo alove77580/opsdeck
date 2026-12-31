@@ -40,6 +40,7 @@ pub struct Preferences {
     pub unload_after_minutes: u32,
     pub suspend_in_background: bool,
     pub aurora_glow: bool,
+    pub background_palette: String,
     pub desktop_pet: bool,
     pub seasonal_mode: String,
     pub seasonal_theme_id: String,
@@ -79,6 +80,7 @@ impl Default for Preferences {
             unload_after_minutes: 10,
             suspend_in_background: true,
             aurora_glow: true,
+            background_palette: String::new(),
             desktop_pet: true,
             seasonal_mode: "auto".into(),
             seasonal_theme_id: String::new(),
@@ -1020,8 +1022,22 @@ pub fn create_main_window(
     .center()
     .prevent_overflow()
     .decorations(false)
+    .transparent(true)
+    .background_color(tauri::window::Color(0, 0, 0, 0))
     .visible(visible)
     .on_navigation(move |url| url.origin().ascii_serialization() == allowed_origin);
+    #[cfg(target_os = "macos")]
+    {
+        use tauri::window::{Effect, EffectState, EffectsBuilder};
+        // macOS 26 使用系统透镜材质，旧系统回退到窗口后方的原生毛玻璃。
+        builder = builder.effects(
+            EffectsBuilder::new()
+                .effects([Effect::LiquidGlassClear, Effect::UnderWindowBackground])
+                .state(EffectState::Active)
+                .radius(32.0)
+                .build(),
+        );
+    }
     // 按缩放后的可用区域设置初始窗口，避开任务栏并保留桌面边距。
     if let Some(monitor) = app.primary_monitor()? {
         let area = monitor.work_area();

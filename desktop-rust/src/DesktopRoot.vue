@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AnchoredPopover from './AnchoredPopover.vue'
 // 作者：Lethe；创建日期：2026-12-11。
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import Icon from './Icon.vue'
@@ -15,6 +16,8 @@ import DesktopUpdater from './DesktopUpdater.vue'
 import DesktopUpdateNotesModal from './DesktopUpdateNotesModal.vue'
 import DesktopClientAnnouncementModal, { type ClientAnnouncementItem } from './DesktopClientAnnouncementModal.vue'
 import SeasonalBackdrop from './SeasonalBackdrop.vue'
+import LiquidGlassRenderer from './LiquidGlassRenderer.vue'
+import { backgroundPalettes, backgroundPaletteStyle } from './backgroundPalettes'
 import SeasonalOrnament from './SeasonalOrnament.vue'
 import SeasonalSnowOverlay from './SeasonalSnowOverlay.vue'
 import SeasonalEffectsOverlay from './SeasonalEffectsOverlay.vue'
@@ -25,7 +28,7 @@ import { buildUpdateModalData, type DesktopUpdateModalData } from './desktopRele
 import { desktopConfirm } from './desktopDialogs'
 import { defaultDesktopPreferences, desktopAction, desktopRequest as desktop, officialDesktopAuth, openExternalUrl, type OfficialDesktopSession } from './desktopClient'
 import { DESKTOP_UNREAD_SYNC_EVENT, notify, type DesktopUnreadSyncDetail } from './noticeCenter'
-import { installSpotlightCards, themeWaveTransition, triggerEdgeAura } from './uiEffects'
+import { installLiquidControls, installSpotlightCards, themeWaveTransition, triggerEdgeAura } from './uiEffects'
 import { setPerformanceMode } from './performanceMode'
 import { BACKGROUND_ACTIVITY_EVENT } from './backgroundActivity'
 
@@ -36,6 +39,12 @@ const marketMode = urlParams.get('desktopMarket') === '1'
 const trayMode = urlParams.get('desktopTray') === '1'
 const updaterMode = urlParams.get('desktopUpdater') === '1'
 const native = ref(false), ready = ref(false), connected = ref(false), localMode = ref(false), localAccelerate = ref(false), settings = ref(false), pending = ref(false), businessMounted = ref(true)
+const windowMaximized = ref(false)
+function syncWindowState(event: Event) {
+  windowMaximized.value = Boolean((event as CustomEvent<{ maximized?: boolean }>).detail?.maximized)
+}
+onMounted(() => window.addEventListener('yunduo:window-state', syncWindowState))
+onUnmounted(() => window.removeEventListener('yunduo:window-state', syncWindowState))
 const business = ref<any>(), settingsPage = ref('general'), settingsFocusNonce = ref(0), origin = ref(''), failure = ref(''), feedback = ref(''), warning = ref(''), appVersion = ref('')
 const pendingBusinessAction = ref('')
 const mandatoryUpdate = ref<{ current?: string; version?: string; publishedAt?: string; notes?: string; releaseUrl?: string; releases?: any[]; size?: number; ready?: boolean; installMode?: string; message?: string } | null>(null)
@@ -242,7 +251,10 @@ function syncLocalAccelerateFlag(active: boolean) {
   window.dispatchEvent(new CustomEvent('opsdeck:local-accelerate-changed', { detail: { active } }))
 }
 const systemTheme = matchMedia('(prefers-color-scheme: dark)')
-const resolvedTheme = computed(() => config.theme === 'system' ? (systemTheme.matches ? 'dark' : 'light') : config.theme)
+const systemDark = ref(systemTheme.matches)
+const resolvedTheme = computed(() => config.theme === 'system' ? (systemDark.value ? 'dark' : 'light') : config.theme)
+const activeBackgroundPalette = computed(() => backgroundPalettes.find(palette => palette.id === preferences.backgroundPalette && palette.mode === resolvedTheme.value))
+const backgroundStyle = computed(() => backgroundPaletteStyle(activeBackgroundPalette.value))
 const seasonalNow = ref(new Date())
 const justUpdatedSeasonal = ref(false)
 const promptHiddenInSession = ref(false)
@@ -283,6 +295,7 @@ watch(() => preferences.updateChannel, () => {
   mandatoryUpdate.value = null
   updateError.value = ''
 }, { flush: 'sync' })
+let disposeLiquidControls: (() => void) | undefined
 let disposeSpotlight: (() => void) | undefined
 function persistAppearanceLocal() {
   const skin = seasonalState.value.skinId
@@ -291,6 +304,7 @@ function persistAppearanceLocal() {
     localStorage.setItem('opsdeck-rust-appearance', JSON.stringify({
       theme: config.theme,
       glass: config.glass,
+      backgroundPalette: preferences.backgroundPalette,
       skin,
       decor,
       seasonalMode: preferences.seasonalMode,
@@ -306,6 +320,7 @@ function persistAppearanceLocal() {
   } catch { /* 存储受限时仅本次生效。 */ }
 }
 function appearance() {
+  systemDark.value = systemTheme.matches
   const resolved = config.theme === 'system' ? systemTheme.matches ? 'dark' : 'light' : config.theme
   document.documentElement.dataset.rustTheme = resolved
   document.documentElement.dataset.rustGlass = config.glass
@@ -321,6 +336,7 @@ watch(
     config.glass,
     preferences.desktopPet,
     preferences.auroraGlow,
+    preferences.backgroundPalette,
     seasonalState.value.skinId,
     seasonalState.value.decorId,
     seasonalState.value.fxPreset,
@@ -677,8 +693,35 @@ async function ackClientAnnouncement() {
     announcementAckBusy.value = false
   }
 }
+let checkingConnection = false
+let lastConnectionCheckAt = 0
+async function checkConnection() {
+  if (!native.value || disposed || !connected.value || pending.value || checkingConnection || document.hidden || unsafe()) return
+  if (config.service_profile !== 'self_hosted' || config.mode !== 'auto' || Date.now() - lastConnectionCheckAt < 10000) return
+  checkingConnection = true
+  lastConnectionCheckAt = Date.now()
+  const checkedOrigin = origin.value
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 5000)
+  let online = false
+  try {
+    const response = await fetch('/healthz', { cache: 'no-store', credentials: 'same-origin', signal: controller.signal })
+    online = response.ok && (await response.json()).status === 'ok'
+  } catch { /* 网络切换后原通道可能失效，重新按配置探测。 */ }
+  finally {
+    clearTimeout(timeout)
+    checkingConnection = false
+  }
+  if (!online && !disposed && origin.value === checkedOrigin && config.service_profile === 'self_hosted' && config.mode === 'auto' && !unsafe()) {
+    await connect()
+    if (failure.value) pushDesktopNotice(failure.value, true)
+  }
+}
 function handleWindowFocusAnnouncement() {
-  if (!document.hidden) void checkClientAnnouncement(false)
+  if (!document.hidden) {
+    void checkClientAnnouncement(false)
+    void checkConnection()
+  }
 }
 async function checkForMandatoryUpdate() {
   if (!native.value || disposed) return
@@ -856,6 +899,7 @@ function quietNow() { const now = new Date(), current = now.getHours() * 60 + no
 onMounted(async () => {
   if (trayMode || updaterMode || marketMode) return
   disposeSpotlight = installSpotlightCards()
+  disposeLiquidControls = installLiquidControls()
   window.addEventListener('opsdeck:close-request', closeRequested); window.addEventListener('yunduo:desktop', desktopEvent); window.addEventListener('yunduo:plugins-changed', refreshQuickPlugins); window.addEventListener(DESKTOP_UNREAD_SYNC_EVENT, handleUnreadSync); window.addEventListener('yunduo:flight-progress', handleFlightProgress); window.addEventListener('yunduo:theme-sync', handleThemeSync); document.addEventListener('keydown', keydown); document.addEventListener('pointerdown', handleDocumentPointerDown); document.addEventListener('visibilitychange', visibility); systemTheme.addEventListener('change', appearance)
   try {
     const value = await desktop<any>('status')
@@ -900,6 +944,7 @@ onMounted(async () => {
       const saved = JSON.parse(localStorage.getItem('opsdeck-rust-appearance') || '{}')
       if (['system', 'light', 'dark'].includes(saved.theme)) config.theme = saved.theme
       if (['full', 'reduced'].includes(saved.glass)) config.glass = saved.glass
+      if (backgroundPalettes.some(palette => palette.id === saved.backgroundPalette)) preferences.backgroundPalette = saved.backgroundPalette
       if (['auto', 'manual', 'christmas', 'off'].includes(saved.seasonalMode)) {
         preferences.seasonalMode = saved.seasonalMode === 'christmas' ? 'manual' : saved.seasonalMode
         if (saved.seasonalMode === 'christmas' && !saved.seasonalThemeId) preferences.seasonalThemeId = 'christmas'
@@ -940,20 +985,23 @@ onMounted(async () => {
     announcementInitTimer = setTimeout(() => { if (!disposed) void checkClientAnnouncement(true) }, 5000)
     announcementTimer = setInterval(() => { void checkClientAnnouncement(true) }, 15 * 60000)
     window.addEventListener('focus', handleWindowFocusAnnouncement)
+    window.addEventListener('online', checkConnection)
+    if (connected.value) void checkConnection()
   }
 })
-onUnmounted(() => { stopAuthPoll(); disposed = true; disposeSpotlight?.(); clearTimeout(retryTimer); clearTimeout(idleTimer); clearTimeout(announcementInitTimer); clearInterval(noticeTimer); clearInterval(updateTimer); clearInterval(announcementTimer); clearInterval(seasonalClockTimer); window.removeEventListener('focus', handleWindowFocusAnnouncement); window.removeEventListener('opsdeck:close-request', closeRequested); window.removeEventListener('yunduo:desktop', desktopEvent); window.removeEventListener('yunduo:plugins-changed', refreshQuickPlugins); window.removeEventListener(DESKTOP_UNREAD_SYNC_EVENT, handleUnreadSync); window.removeEventListener('yunduo:flight-progress', handleFlightProgress); window.removeEventListener('yunduo:theme-sync', handleThemeSync); document.removeEventListener('keydown', keydown); document.removeEventListener('pointerdown', handleDocumentPointerDown); document.removeEventListener('visibilitychange', visibility); systemTheme.removeEventListener('change', appearance); delete window.opsdeckNotification })
+onUnmounted(() => { stopAuthPoll(); disposed = true; disposeSpotlight?.(); disposeLiquidControls?.(); clearTimeout(retryTimer); clearTimeout(idleTimer); clearTimeout(announcementInitTimer); clearInterval(noticeTimer); clearInterval(updateTimer); clearInterval(announcementTimer); clearInterval(seasonalClockTimer); window.removeEventListener('focus', handleWindowFocusAnnouncement); window.removeEventListener('online', checkConnection); window.removeEventListener('opsdeck:close-request', closeRequested); window.removeEventListener('yunduo:desktop', desktopEvent); window.removeEventListener('yunduo:plugins-changed', refreshQuickPlugins); window.removeEventListener(DESKTOP_UNREAD_SYNC_EVENT, handleUnreadSync); window.removeEventListener('yunduo:flight-progress', handleFlightProgress); window.removeEventListener('yunduo:theme-sync', handleThemeSync); document.removeEventListener('keydown', keydown); document.removeEventListener('pointerdown', handleDocumentPointerDown); document.removeEventListener('visibilitychange', visibility); systemTheme.removeEventListener('change', appearance); delete window.opsdeckNotification })
 </script>
 <template>
   <DesktopPluginMarket v-if="marketMode" />
   <DesktopTray v-else-if="trayMode" />
   <DesktopUpdater v-else-if="updaterMode" />
-  <div v-else class="rust-desktop">
+  <div v-else class="rust-desktop" :data-native="native ? 'true' : undefined" :data-background-palette="activeBackgroundPalette?.id" :style="backgroundStyle" :class="{ 'window-maximized': windowMaximized }">
+    <LiquidGlassRenderer />
     <div class="liquid-landscape" aria-hidden="true"><div class="landscape-orb orb-one"></div><div class="landscape-orb orb-two"></div><div class="landscape-orb orb-three"></div><div class="landscape-ridge"></div></div>
-    <SeasonalBackdrop :active="seasonalState.fullThemeActive" :dark="resolvedTheme === 'dark'" :holiday-id="activeBackdropHolidayId" />
+    <SeasonalBackdrop :active="seasonalState.fullThemeActive" :dark="resolvedTheme === 'dark'" :holiday-id="activeBackdropHolidayId" :motion-active="seasonalState.snowActive" />
     <SeasonalOrnament :visible="seasonalState.decorActive" :holiday-id="activeDecorHolidayId" />
-    <SeasonalSnowOverlay v-if="seasonalState.snowActive && seasonalState.fxPreset === 'snow'" :active="true" :dark="resolvedTheme === 'dark'" />
-    <SeasonalEffectsOverlay v-else-if="seasonalState.snowActive" :active="true" :dark="resolvedTheme === 'dark'" :preset="seasonalState.fxPreset" />
+    <SeasonalSnowOverlay v-if="seasonalState.snowActive && seasonalState.fxPreset === 'snow'" :active="true" :dark="resolvedTheme === 'dark'" :background-palette="activeBackgroundPalette?.id" />
+    <SeasonalEffectsOverlay v-else-if="seasonalState.snowActive" :active="true" :dark="resolvedTheme === 'dark'" :preset="seasonalState.fxPreset" :background-palette="activeBackgroundPalette?.id" />
     <SeasonalPrompt
       :visible="ready && seasonalState.shouldPrompt && !promptHiddenInSession && !settings"
       :greeting="seasonalState.greeting"
@@ -963,7 +1011,7 @@ onUnmounted(() => { stopAuthPoll(); disposed = true; disposeSpotlight?.(); clear
       @apply-decor="e => applySeasonalAction('decor', e)"
       @dismiss="() => applySeasonalAction('dismiss')"
     />
-    <header class="desktop-titlebar"><div class="desktop-title" @pointerdown="event => { if (event.button === 0 && native) void windowAction('drag') }" @dblclick="windowAction('maximize')"><span class="desktop-app-mark"><img v-if="seasonalState.decorActive" class="christmas-logo-hat" :src="activeDecorBadgeSrc" alt="" draggable="false"><Icon name="compass" :size="19" /></span><strong>云舵</strong><button type="button" class="desktop-version-pill" title="查看版本更新内容" @pointerdown.stop @dblclick.stop @click.stop="openUpdateNotes({ mode: 'history' })">v{{ appVersion || '0.2.27' }}</button></div><div class="desktop-title-actions"><button v-if="connected && config.service_profile === 'official' && officialSession.authenticated" class="desktop-secondary" @click="showWorkspaces()">{{ activeWorkspace?.name || '切换工作空间' }} ▾</button><button v-if="mandatoryUpdate" type="button" class="desktop-update-pill" @click="performMandatoryUpdate()"><span class="update-pill-dot"></span><span>{{ mandatoryUpdate.ready && mandatoryUpdate.installMode !== 'manual' ? `已下载 v${mandatoryUpdate.version} · 重启并更新` : `新版本 v${mandatoryUpdate.version} · 立即更新` }}</span></button><SettingsSegmented v-if="native && setupCompleted" class="titlebar-profile-switch" :model-value="config.service_profile" :options="serviceProfileQuickOptions" :disabled="pending" size="sm" aria-label="快速切换服务模式" @change="(v: string) => switchServiceProfile(v === 'self_hosted' ? 'self_hosted' : 'official')" /><div v-if="native" ref="pluginDockRef" class="desktop-plugin-dock" aria-label="快捷插件"><button type="button" class="plugin-dock-launcher" :class="{ active: pluginLauncherOpen }" :aria-expanded="pluginLauncherOpen" title="已安装插件快捷入口" @click="togglePluginLauncher()"><Icon name="grid" :size="14" /><span>插件</span><em v-if="enabledQuickPlugins.length" class="plugin-dock-count">{{ enabledQuickPlugins.length }}</em><Icon name="chevron-down" :size="12" /></button><div v-if="pluginLauncherOpen" class="plugin-launcher-popover" role="menu" aria-label="已安装插件列表"><div class="plugin-launcher-head"><strong>已安装插件</strong><button type="button" class="plugin-launcher-link" @click="openPluginMarket()">管理 / 市场</button></div><div v-if="quickPlugins.length" class="plugin-launcher-list"><div v-for="item in quickPlugins" :key="item.id" class="plugin-launcher-row" :class="{ disabled: !item.enabled }"><button type="button" class="plugin-launcher-main" role="menuitem" :title="item.enabled ? `打开 ${item.name}` : `启用并打开 ${item.name}`" @click="launchQuickPlugin(item)"><span class="plugin-launcher-icon"><Icon :name="item.icon" :size="15" /></span><span class="plugin-launcher-meta"><strong>{{ item.name }}</strong><small>{{ !item.enabled ? '已停用 · 点击启用并打开' : item.running ? (item.background ? '后台常驻中' : '运行中') : `v${item.version || '—'}` }}</small></span><span v-if="item.updateAvailable" class="plugin-launcher-badge">可更新</span></button><button v-if="item.enabled && item.settingsWindow" type="button" class="plugin-launcher-setting" :title="`${item.name}设置`" :aria-label="`${item.name}设置`" @click.stop="launchQuickPlugin(item, item.settingsWindow)"><Icon name="settings" :size="14" /></button></div></div><div v-else class="plugin-launcher-empty"><p>尚未安装任何插件</p><button type="button" class="desktop-primary plugin-launcher-empty-btn" @click="openPluginMarket()">前往插件市场安装</button></div></div></div><span v-if="native" class="desktop-connection" :class="{ online: connected, local: connected && localAccelerate }" :title="connected ? (localAccelerate ? '当前已连接远程工作台并开启本机直连加速（协作与历史留在远程）' : '当前为远程团队工作台模式') : '正在连接服务'"><i></i>{{ connected ? connectionLabel : pending ? '正在检测连接…' : '等待连接' }}</span><button
+    <header class="desktop-titlebar"><div class="desktop-title" @pointerdown="event => { if (event.button === 0 && native) void windowAction('drag') }" @dblclick="windowAction('maximize')"><span class="desktop-app-mark"><img v-if="seasonalState.decorActive" class="christmas-logo-hat" :src="activeDecorBadgeSrc" alt="" draggable="false"><Icon name="compass" :size="19" /></span><strong>云舵</strong><button type="button" class="desktop-version-pill" title="查看版本更新内容" @pointerdown.stop @dblclick.stop @click.stop="openUpdateNotes({ mode: 'history' })">v{{ appVersion || '0.2.27' }}</button></div><div class="desktop-title-actions"><button v-if="connected && config.service_profile === 'official' && officialSession.authenticated" class="desktop-secondary" @click="showWorkspaces()">{{ activeWorkspace?.name || '切换工作空间' }} ▾</button><button v-if="mandatoryUpdate" type="button" class="desktop-update-pill" @click="performMandatoryUpdate()"><span class="update-pill-dot"></span><span>{{ mandatoryUpdate.ready && mandatoryUpdate.installMode !== 'manual' ? `已下载 v${mandatoryUpdate.version} · 重启并更新` : `新版本 v${mandatoryUpdate.version} · 立即更新` }}</span></button><SettingsSegmented v-if="native && setupCompleted" class="titlebar-profile-switch" :model-value="config.service_profile" :options="serviceProfileQuickOptions" :disabled="pending" size="sm" aria-label="快速切换服务模式" @change="(v: string) => switchServiceProfile(v === 'self_hosted' ? 'self_hosted' : 'official')" /><div v-if="native" ref="pluginDockRef" class="desktop-plugin-dock" aria-label="快捷插件"><button type="button" class="plugin-dock-launcher" :class="{ active: pluginLauncherOpen }" :aria-expanded="pluginLauncherOpen" title="已安装插件快捷入口" @click="togglePluginLauncher()"><Icon name="grid" :size="14" /><span>插件</span><em v-if="enabledQuickPlugins.length" class="plugin-dock-count">{{ enabledQuickPlugins.length }}</em><Icon name="chevron-down" :size="12" /></button><AnchoredPopover><div v-if="pluginLauncherOpen" class="plugin-launcher-popover" role="menu" aria-label="已安装插件列表"><div class="plugin-launcher-head"><strong>已安装插件</strong><button type="button" class="plugin-launcher-link" @click="openPluginMarket()">管理 / 市场</button></div><div v-if="quickPlugins.length" class="plugin-launcher-list"><div v-for="item in quickPlugins" :key="item.id" class="plugin-launcher-row" :class="{ disabled: !item.enabled }"><button type="button" class="plugin-launcher-main" role="menuitem" :title="item.enabled ? `打开 ${item.name}` : `启用并打开 ${item.name}`" @click="launchQuickPlugin(item)"><span class="plugin-launcher-icon"><Icon :name="item.icon" :size="15" /></span><span class="plugin-launcher-meta"><strong>{{ item.name }}</strong><small>{{ !item.enabled ? '已停用 · 点击启用并打开' : item.running ? (item.background ? '后台常驻中' : '运行中') : `v${item.version || '—'}` }}</small></span><span v-if="item.updateAvailable" class="plugin-launcher-badge">可更新</span></button><button v-if="item.enabled && item.settingsWindow" type="button" class="plugin-launcher-setting" role="menuitem" :title="`${item.name}设置`" :aria-label="`${item.name}设置`" @click.stop="launchQuickPlugin(item, item.settingsWindow)"><Icon name="settings" :size="16" /><span>设置</span></button></div></div><div v-else class="plugin-launcher-empty"><p>尚未安装任何插件</p><button type="button" class="desktop-primary plugin-launcher-empty-btn" @click="openPluginMarket()">前往插件市场安装</button></div></div></AnchoredPopover></div><span v-if="native" class="desktop-connection" :class="{ online: connected, local: connected && localAccelerate }" :title="connected ? (localAccelerate ? '当前已连接远程工作台并开启本机直连加速（协作与历史留在远程）' : '当前为远程团队工作台模式') : '正在连接服务'"><i></i>{{ connected ? connectionLabel : pending ? '正在检测连接…' : '等待连接' }}</span><button
   type="button"
   class="theme-pill-switch"
   :class="{ 'is-dark': resolvedTheme === 'dark' }"
@@ -1099,7 +1147,7 @@ onUnmounted(() => { stopAuthPoll(); disposed = true; disposeSpotlight?.(); clear
     <AuraNoticeHost offset-top="calc(var(--desktop-height, 42px) + 14px)" />
     <EdgeAuraFlash />
     <StarSupport />
-    <DesktopSettings v-if="settings" :preferences="preferences" :config="config" :native="native" :origin="origin" :official-endpoint="officialEndpoint" :connected="connected" :local-mode="localMode" :local-accelerate="localAccelerate" :pending="pending" :failure="failure" :message="feedback" :warning="warning" :version="appVersion" :initial-page="settingsPage" :focus-nonce="settingsFocusNonce" @close="closeSettings" @save="saveSettings" @connect="connect(true)" @switch-service-profile="switchServiceProfile" @action="action => runAction(action)" @show-update-notes="openUpdateNotes" />
+    <DesktopSettings v-if="settings" :preferences="preferences" :config="config" :resolved-theme="resolvedTheme" :native="native" :origin="origin" :official-endpoint="officialEndpoint" :connected="connected" :local-mode="localMode" :local-accelerate="localAccelerate" :pending="pending" :failure="failure" :message="feedback" :warning="warning" :version="appVersion" :initial-page="settingsPage" :focus-nonce="settingsFocusNonce" @close="closeSettings" @save="saveSettings" @connect="connect(true)" @switch-service-profile="switchServiceProfile" @action="action => runAction(action)" @show-update-notes="openUpdateNotes" />
     <DesktopUpdateNotesModal
       v-if="mandatoryUpdateModalData"
       :data="mandatoryUpdateModalData"

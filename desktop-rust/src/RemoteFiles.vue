@@ -523,7 +523,7 @@ onBeforeUnmount(() => { disposed = true; ++generation; reader?.abort(); writer?.
 .files-menu button.files-error{color:var(--err)}
 
 /* 面板内确认框 */
-.files-confirm-backdrop{position:absolute;inset:0;z-index:4;padding:16px;background:rgb(15 18 24 / .35);display:flex;align-items:center;justify-content:center}
+.files-confirm-backdrop{position:absolute;inset:0;z-index:4;padding:16px;background: var(--dialog-scrim);display:flex;align-items:center;justify-content:center}
 .files-confirm{width:100%;max-width:400px;max-height:100%;overflow:auto;padding:16px 20px;border-radius:var(--radius-lg);background:var(--surface);box-shadow:var(--shadow-modal)}
 .files-confirm h3{margin-bottom:8px}
 .files-confirm p{font-size:12px;line-height:1.6;overflow-wrap:anywhere}

@@ -5,6 +5,7 @@ export const defaultDesktopPreferences = {
   notifications: true, sound: true, soundName: 'system', trayBlink: true, taskbarFlash: true, showUnreadCount: true,
   quietEnabled: false, quietStart: '22:00', quietEnd: '08:00', zoomFactor: 1,
   unloadWhenIdle: true, unloadAfterMinutes: 10, suspendInBackground: true, auroraGlow: true, desktopPet: true,
+  backgroundPalette: '',
   seasonalMode: 'auto', seasonalThemeId: '', seasonalPromptEnabled: true, seasonalDecorations: true, seasonalFullTheme: true, seasonalSnowfall: true,
   seasonalAcceptedSeason: '', seasonalDismissedSeason: '', seasonalLastVersion: '',
   updateChannel: 'stable', autoCheckUpdates: true, autoDownloadUpdates: true, autoCleanUpdates: true, dataDirectory: '', logDirectory: '', updatesDirectory: '',

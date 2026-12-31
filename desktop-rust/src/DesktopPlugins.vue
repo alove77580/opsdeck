@@ -762,13 +762,13 @@ onUnmounted(() => {
             <button
               v-if="item.installedVersion && item.enabled && settingsWindowId(item)"
               type="button"
-              class="pm-icon-mini"
+              class="pm-icon-mini pm-settings-entry"
               title="插件设置"
               :aria-label="`${item.manifest?.name || item.id}设置`"
               :disabled="isItemMutating(item.id)"
               @click="callPlugin('open', { id: item.id, window: settingsWindowId(item) })"
             >
-              <Icon name="settings" :size="13" />
+              <Icon name="settings" :size="15" /><span>设置</span>
             </button>
             <button
               v-if="item.installedVersion && item.enabled"
@@ -1673,9 +1673,9 @@ onUnmounted(() => {
   justify-content: center;
   padding: 20px;
   overflow: hidden;
-  background: rgba(9, 12, 18, 0.56);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background: var(--dialog-scrim);
+  backdrop-filter: var(--dialog-scrim-filter);
+  -webkit-backdrop-filter: var(--dialog-scrim-filter);
 }
 .pm-modal {
   position: relative;

@@ -93,6 +93,14 @@ export const SETTINGS_CATALOG: SettingsCatalogItem[] = [
     options: ['跟随系统', '浅色', '深色']
   },
   {
+    id: 'backgroundPalette',
+    page: 'appearance',
+    section: 'appearance-theme',
+    title: '背景渐变',
+    description: '十三组渐变配色，点击后即时生效并保存。',
+    keywords: ['背景', '渐变', '配色', '晨间放松', '海边静心', '午后香薰', '晨间花开', '夜间静栖', '深海静心', '晚间收敛', '紫夜香薰', '夜樱静栖', '蓝湾清风', '莓紫轻梦', '暖杏霞光', '澄蓝留白'],
+  },
+  {
     id: 'globalShortcut',
     page: 'general',
     section: 'general-window',

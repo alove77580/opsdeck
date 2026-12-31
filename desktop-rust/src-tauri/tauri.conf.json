@@ -4,10 +4,13 @@
   "version": "0.2.49",
   "identifier": "cn.opsdeck.rust.v1",
   "build": {
+    "beforeDevCommand": "npm run build && npm run dev",
+    "devUrl": "http://127.0.0.1:1420",
     "beforeBuildCommand": "npm run build",
     "frontendDist": "../dist"
   },
   "app": {
+    "macOSPrivateApi": true,
     "windows": [],
     "security": {
       "capabilities": [],

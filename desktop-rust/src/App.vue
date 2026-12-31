@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import AnchoredPopover from './AnchoredPopover.vue'
+import { vPageReveal } from './pageReveal'
 import { desktopConfirm } from './desktopDialogs'
 const desktopProps = defineProps<{ officialCloud?: boolean }>()
 const desktopEmit = defineEmits<{ (event: 'reauthorize'): void }>()
@@ -1342,7 +1344,8 @@ defineExpose({ openDesktopPanel })
         <ReleaseInbox :key="user.id" :user="user" :items="myNotifications" :loaded="notificationsReady" :assistant-open="assistantOpen" @changed="myNotifications = $event" @open-task="openTask" @open-ai="openAIRecord" @open-work="id => navigate(`work/${id}`)" @open-project="id => navigate(`projects/${id}`)" @notify="toast" />
         <div ref="accountMenu" class="account-menu">
           <button type="button" class="account-trigger" aria-haspopup="menu" :aria-expanded="accountMenuOpen" :title="(user.name || user.username) + ' · ' + roleName()" @click="accountMenuOpen = !accountMenuOpen"><PlanAvatar :avatar="user.avatar" :name="user.name || user.username" :plan="user.plan" :size="24" /><span class="account-name">{{ user.name || user.username }}</span><Icon name="chevron-down" :size="14" /></button>
-          <div v-if="accountMenuOpen" class="account-dropdown" role="menu">
+          <AnchoredPopover>
+          <div v-if="accountMenuOpen" class="account-dropdown glass-dropdown-surface" role="menu">
             <div class="account-info"><strong>{{ user.name || user.username }}</strong><small>{{ user.username }} · {{ roleName() }}</small></div>
             <button type="button" role="menuitem" @click="accountMenuOpen = false; navigate('profile')"><Icon name="user" :size="15" />个人设置</button>
             <button v-if="user?.cloudMode" type="button" role="menuitem" @click="accountMenuOpen = false; accountConsoleOpen = true"><Icon name="sparkles" :size="15" />个人控制台</button>
@@ -1355,6 +1358,7 @@ defineExpose({ openDesktopPanel })
             <p v-else class="account-version">本机直连 · 免密管理员</p>
             <p class="account-version" :title="versionDetail">云舵 · 作者：Lethe</p>
           </div>
+          </AnchoredPopover>
         </div>
       </div>
     </div>
@@ -1371,7 +1375,7 @@ defineExpose({ openDesktopPanel })
       <!-- 生产环境保持持续可见的细条提示；二次确认弹窗不受影响。 -->
       <div v-if="workspace === 'release' && page !== 'database-releases' && current?.production" class="production-banner" role="note"><Icon name="shield" :size="14" /><strong>生产环境 · {{ current.name }}</strong><span>{{ reducedProductionServer === serverId ? '已减少重复提醒；恢复、删除、清理及权限修改仍需确认。' : '发布、脚本执行与远程修改将额外确认。' }}</span><label class="ui-switch-label production-banner-toggle" title="仅本次页面会话、当前服务器生效。恢复、删除、清理和权限修改仍需确认。"><input type="checkbox" role="switch" class="ui-switch ui-switch-sm ui-switch-warn" :checked="reducedProductionServer === serverId" :disabled="!!busy || !!productionPrompt" @change="reducedProductionServer = ($event.target as HTMLInputElement).checked ? serverId : ''" /><span>减少二次确认</span></label></div>
       <div class="opsdeck-body" :class="{ 'with-terminal': terminalVisible && canTerminal, 'full-terminal': workspace === 'terminal' }">
-      <div v-show="workspace !== 'terminal'" class="primary-pane">
+      <div v-show="workspace !== 'terminal'" v-page-reveal="`${workspace}/${page}/${projectPath}`" class="primary-pane">
       <div v-show="workspace === 'release' || workspace === 'servers'" class="content">
         <div v-if="discoveryError && page !== 'database-releases'" class="warning"><strong>自动更新资源失败</strong><p>{{ discoveryError }}。{{ discovered ? '已保留上次成功结果，仅供查看；重新发现成功后可发布。' : '请检查服务器连接配置后重新发现。' }}</p></div>
         <div v-if="envBannerVisible" class="env-recommend-banner" role="status">

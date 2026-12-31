@@ -2,10 +2,16 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 
-// 预览不连接任何业务服务器；正式桌面由 Rust 提供同源业务网关。
+// 桌面调试通过 Rust 同源网关加载开发资源，热更新直接连接 Vite。
 export default defineConfig({
   plugins: [vue()],
-  server: { host: '127.0.0.1', port: 1420, strictPort: true, watch: { ignored: ['**/.tools/**', '**/.checks/**', '**/src-tauri/**'] } },
+  server: {
+    host: '127.0.0.1',
+    port: 1420,
+    strictPort: true,
+    hmr: { host: '127.0.0.1', clientPort: 1420 },
+    watch: { ignored: ['**/.tools/**', '**/.checks/**', '**/src-tauri/**'] },
+  },
   preview: { host: '127.0.0.1', port: 1420, strictPort: true },
   build: {
     outDir: 'dist',
