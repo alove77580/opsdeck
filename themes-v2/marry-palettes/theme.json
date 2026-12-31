@@ -1,0 +1,24 @@
+{
+  "id": "marry-palettes",
+  "name": "十三组渐变背景",
+  "author": "marry",
+  "version": "1.0.0",
+  "description": "精选 13 组浅色与深色四边柔和渐变背景配色方案及共享边缘渐变几何定义，支持与液态玻璃环境折射和趋势图表色板联动。",
+  "apiVersion": 1,
+  "category": "palette",
+  "engines": {
+    "min": "0.2.49",
+    "maxExclusive": "1.0.0"
+  },
+  "renderEngines": [],
+  "performanceTier": "light",
+  "requiresWindowTransparency": false,
+  "entryCss": "theme.css",
+  "palettesFile": "palettes.json",
+  "preview": "preview.svg",
+  "files": [
+    "theme.css",
+    "palettes.json",
+    "preview.svg"
+  ]
+}

@@ -16,6 +16,7 @@ import {
 
 const props = withDefaults(defineProps<{
   embedded?: boolean
+  gameKey?: string
   channelLabel: string
   hintText?: string
   messages: ChatMessage[]
@@ -46,12 +47,27 @@ const emit = defineEmits<{
   (e: 'open-lounge'): void
 }>()
 
-const activeCat = ref<TauntCategoryKey | 'custom'>('urge')
+function defaultTabForGame(gameKey?: string): TauntCategoryKey {
+  if (gameKey === 'doudizhu') return 'ddz'
+  if (gameKey === 'xiangqi') return 'xq'
+  return 'urge'
+}
+
+const activeCat = ref<TauntCategoryKey | 'custom'>(defaultTabForGame(props.gameKey))
 const draftText = ref('')
 const customDraft = ref('')
 const chatInputRef = ref<HTMLInputElement | null>(null)
 const customInputRef = ref<HTMLInputElement | null>(null)
 const listRef = ref<HTMLDivElement | null>(null)
+
+watch(
+  () => props.gameKey,
+  (nextGameKey, prevGameKey) => {
+    if (nextGameKey !== prevGameKey) {
+      activeCat.value = defaultTabForGame(nextGameKey)
+    }
+  }
+)
 
 const filteredPresets = computed(() => {
   if (activeCat.value === 'custom') return []
@@ -583,7 +599,8 @@ defineExpose({ blurInputs })
 }
 
 .chat-taunt-popover {
-  width: 324px;
+  width: 344px;
+  max-width: calc(100% - 24px);
   max-height: calc(100% - 20px);
 }
 
@@ -811,12 +828,14 @@ defineExpose({ blurInputs })
 }
 
 .chat-cat-tab {
-  padding: 2px 8px;
+  padding: 2px 7px;
   border: 1px solid var(--border);
   border-radius: 999px;
   background: transparent;
   color: var(--text-muted);
   font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
   cursor: pointer;
 }
 

@@ -1,0 +1,126 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" fill="none">
+  <defs>
+    <linearGradient id="bgLight" x1="0" y1="0" x2="320" y2="360" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e8f6fa"/>
+      <stop offset="52%" stop-color="#cde6f0"/>
+      <stop offset="100%" stop-color="#f6e7c2"/>
+    </linearGradient>
+    <linearGradient id="bgDark" x1="320" y1="0" x2="640" y2="360" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0f2433"/>
+      <stop offset="58%" stop-color="#153548"/>
+      <stop offset="100%" stop-color="#2c3e4f"/>
+    </linearGradient>
+    <radialGradient id="orbLight" cx="0.3" cy="0.25" r="0.65">
+      <stop offset="0%" stop-color="#9be8ef" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#48b3c7" stop-opacity="0.06"/>
+    </radialGradient>
+    <radialGradient id="orbDark" cx="0.75" cy="0.2" r="0.6">
+      <stop offset="0%" stop-color="#58b9d0" stop-opacity="0.5"/>
+      <stop offset="100%" stop-color="#102536" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="orbWarm" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0%" stop-color="#ffd98a" stop-opacity="0.68"/>
+      <stop offset="100%" stop-color="#f2a23b" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glassLight" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.58"/>
+      <stop offset="50%" stop-color="#eefbff" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#d8f0f7" stop-opacity="0.34"/>
+    </linearGradient>
+    <linearGradient id="glassDark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#d2f4ff" stop-opacity="0.16"/>
+      <stop offset="55%" stop-color="#183649" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#0d2230" stop-opacity="0.36"/>
+    </linearGradient>
+    <linearGradient id="orbitLight" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#7faacb" stop-opacity="0.2"/>
+      <stop offset="50%" stop-color="#f8feff" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#8ecdc4" stop-opacity="0.6"/>
+    </linearGradient>
+    <linearGradient id="orbitDark" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#85b8d4" stop-opacity="0.25"/>
+      <stop offset="50%" stop-color="#e4faff" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#a2ced2" stop-opacity="0.65"/>
+    </linearGradient>
+    <linearGradient id="barLight" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#8fc8cc"/>
+      <stop offset="100%" stop-color="#4e8ea8"/>
+    </linearGradient>
+    <linearGradient id="barDark" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#a4e3eb"/>
+      <stop offset="100%" stop-color="#4e8da9"/>
+    </linearGradient>
+    <clipPath id="leftHalf"><rect x="0" y="0" width="320" height="360"/></clipPath>
+    <clipPath id="rightHalf"><rect x="320" y="0" width="320" height="360"/></clipPath>
+  </defs>
+
+  <!-- 浅色半幅 -->
+  <g clip-path="url(#leftHalf)">
+    <rect width="320" height="360" fill="url(#bgLight)"/>
+    <ellipse cx="72" cy="88" rx="165" ry="130" fill="url(#orbLight)"/>
+    <circle cx="242" cy="272" r="96" fill="url(#orbWarm)"/>
+    <rect x="20" y="24" width="280" height="312" rx="28" fill="url(#glassLight)" stroke="#ffffff" stroke-opacity="0.88" stroke-width="1.2"/>
+    <rect x="34" y="42" width="68" height="276" rx="18" fill="url(#glassLight)" stroke="#f2fdff" stroke-opacity="0.72"/>
+    <rect x="42" y="72" width="52" height="24" rx="10" fill="#ffffff" fill-opacity="0.38" stroke="url(#orbitLight)" stroke-width="1.6"/>
+    <rect x="46" y="110" width="44" height="10" rx="5" fill="#203649" fill-opacity="0.22"/>
+    <rect x="46" y="132" width="38" height="10" rx="5" fill="#203649" fill-opacity="0.16"/>
+    <rect x="46" y="154" width="42" height="10" rx="5" fill="#203649" fill-opacity="0.16"/>
+    <rect x="114" y="42" width="172" height="34" rx="17" fill="url(#glassLight)" stroke="#ffffff" stroke-opacity="0.82"/>
+    <rect x="128" y="54" width="62" height="10" rx="5" fill="#203649" fill-opacity="0.28"/>
+    <rect x="228" y="50" width="46" height="18" rx="9" fill="#ffffff" fill-opacity="0.62" stroke="#ffffff"/>
+    <rect x="114" y="90" width="80" height="68" rx="20" fill="url(#glassLight)" stroke="#ffffff" stroke-opacity="0.78"/>
+    <rect x="206" y="90" width="80" height="68" rx="20" fill="url(#glassLight)" stroke="#ffffff" stroke-opacity="0.78"/>
+    <rect x="128" y="110" width="38" height="8" rx="4" fill="#364e64" fill-opacity="0.34"/>
+    <rect x="128" y="128" width="50" height="16" rx="8" fill="#203649" fill-opacity="0.58"/>
+    <rect x="220" y="110" width="40" height="8" rx="4" fill="#364e64" fill-opacity="0.34"/>
+    <rect x="220" y="128" width="42" height="16" rx="8" fill="#4e8ea8" fill-opacity="0.62"/>
+    <rect x="114" y="172" width="172" height="146" rx="22" fill="url(#glassLight)" stroke="#ffffff" stroke-opacity="0.8"/>
+    <rect x="134" y="246" width="12" height="50" rx="5" fill="url(#barLight)"/>
+    <rect x="158" y="220" width="12" height="76" rx="5" fill="url(#barLight)"/>
+    <rect x="182" y="204" width="12" height="92" rx="5" fill="url(#barLight)"/>
+    <rect x="206" y="232" width="12" height="64" rx="5" fill="url(#barLight)"/>
+    <rect x="230" y="212" width="12" height="84" rx="5" fill="url(#barLight)"/>
+    <rect x="254" y="238" width="12" height="58" rx="5" fill="url(#barLight)"/>
+    <circle cx="188" cy="224" r="1.6" fill="#fffef1"/>
+    <circle cx="164" cy="242" r="1.4" fill="#fffef1"/>
+    <circle cx="236" cy="228" r="1.6" fill="#fffef1"/>
+    <text x="128" y="196" fill="#203649" fill-opacity="0.82" font-family="system-ui, sans-serif" font-size="11" font-weight="600">晨雾冰川 · 浅色</text>
+  </g>
+
+  <!-- 深色半幅 -->
+  <g clip-path="url(#rightHalf)">
+    <rect x="320" width="320" height="360" fill="url(#bgDark)"/>
+    <ellipse cx="565" cy="96" rx="170" ry="135" fill="url(#orbDark)"/>
+    <circle cx="404" cy="262" r="96" fill="url(#orbWarm)" opacity="0.52"/>
+    <rect x="340" y="24" width="280" height="312" rx="28" fill="url(#glassDark)" stroke="#dff6ff" stroke-opacity="0.46" stroke-width="1.2"/>
+    <rect x="354" y="42" width="68" height="276" rx="18" fill="url(#glassDark)" stroke="#dff6ff" stroke-opacity="0.28"/>
+    <rect x="362" y="72" width="52" height="24" rx="10" fill="#a2ced2" fill-opacity="0.2" stroke="url(#orbitDark)" stroke-width="1.6"/>
+    <rect x="366" y="110" width="44" height="10" rx="5" fill="#e6f7fc" fill-opacity="0.28"/>
+    <rect x="366" y="132" width="38" height="10" rx="5" fill="#e6f7fc" fill-opacity="0.18"/>
+    <rect x="366" y="154" width="42" height="10" rx="5" fill="#e6f7fc" fill-opacity="0.18"/>
+    <rect x="434" y="42" width="172" height="34" rx="17" fill="url(#glassDark)" stroke="#dff6ff" stroke-opacity="0.32"/>
+    <rect x="448" y="54" width="62" height="10" rx="5" fill="#e6f7fc" fill-opacity="0.34"/>
+    <rect x="548" y="50" width="46" height="18" rx="9" fill="#c7f0ff" fill-opacity="0.22" stroke="#dff6ff" stroke-opacity="0.45"/>
+    <rect x="434" y="90" width="80" height="68" rx="20" fill="url(#glassDark)" stroke="#dff6ff" stroke-opacity="0.3"/>
+    <rect x="526" y="90" width="80" height="68" rx="20" fill="url(#glassDark)" stroke="#dff6ff" stroke-opacity="0.3"/>
+    <rect x="448" y="110" width="38" height="8" rx="4" fill="#c4e6f0" fill-opacity="0.44"/>
+    <rect x="448" y="128" width="50" height="16" rx="8" fill="#effcff" fill-opacity="0.72"/>
+    <rect x="540" y="110" width="40" height="8" rx="4" fill="#c4e6f0" fill-opacity="0.44"/>
+    <rect x="540" y="128" width="42" height="16" rx="8" fill="#85d2e3" fill-opacity="0.72"/>
+    <rect x="434" y="172" width="172" height="146" rx="22" fill="url(#glassDark)" stroke="#dff6ff" stroke-opacity="0.32"/>
+    <rect x="454" y="246" width="12" height="50" rx="5" fill="url(#barDark)"/>
+    <rect x="478" y="218" width="12" height="78" rx="5" fill="url(#barDark)"/>
+    <rect x="502" y="200" width="12" height="96" rx="5" fill="url(#barDark)"/>
+    <rect x="526" y="232" width="12" height="64" rx="5" fill="url(#barDark)"/>
+    <rect x="550" y="210" width="12" height="86" rx="5" fill="url(#barDark)"/>
+    <rect x="574" y="236" width="12" height="60" rx="5" fill="url(#barDark)"/>
+    <circle cx="508" cy="222" r="1.6" fill="#fffef1"/>
+    <circle cx="484" cy="240" r="1.5" fill="#fffef1"/>
+    <circle cx="556" cy="226" r="1.6" fill="#fffef1"/>
+    <text x="448" y="196" fill="#effcff" fill-opacity="0.88" font-family="system-ui, sans-serif" font-size="11" font-weight="600">深海穹光 · 深色</text>
+  </g>
+
+  <line x1="320" y1="0" x2="320" y2="360" stroke="#ffffff" stroke-opacity="0.55" stroke-width="1"/>
+  <rect x="236" y="12" width="168" height="24" rx="12" fill="#0f2433" fill-opacity="0.62" stroke="#dff6ff" stroke-opacity="0.45"/>
+  <text x="320" y="28" text-anchor="middle" fill="#effcff" font-family="system-ui, sans-serif" font-size="11" font-weight="600">流光液态玻璃 · marry</text>
+</svg>

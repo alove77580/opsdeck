@@ -1,7 +1,10 @@
 <script setup lang="ts">
+// 作者：Lethe；创建日期：2026-12-31。
+// 按需懒加载的 WebGL 液态玻璃折射引擎（含 @dybot GPU 优化补丁）。
 import { onMounted, onUnmounted, ref } from 'vue'
-import { isBackgroundInactive, onBackgroundActivityChange } from './backgroundActivity'
+import { isBackgroundInactive, onBackgroundActivityChange } from '../../backgroundActivity'
 import { backgroundEdgeStops } from './backgroundPalettes'
+import { onSeasonalFrame, seasonalFrame } from '../../seasonalRendering'
 
 const canvas = ref<HTMLCanvasElement>()
 const surfaceSelector = [
@@ -58,6 +61,8 @@ const fragmentSource = `
 precision highp float;
 uniform sampler2D u_backdrop;
 uniform sampler2D u_effects;
+uniform sampler2D u_scene;
+uniform float u_sceneCached;
 uniform float u_effectsActive;
 uniform vec2 u_size;
 uniform float u_ratio;
@@ -146,6 +151,14 @@ float roundedDistance(vec2 p) {
   return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - u_radius;
 }
 
+float surfaceReflection(vec2 p) {
+  vec2 center = u_bounds.xy + u_bounds.zw * 0.5;
+  vec2 local = (p - u_bounds.xy) / max(u_bounds.zw, vec2(1.0));
+  float phase = sin(u_bounds.x * 0.011 + u_bounds.y * 0.008) * 0.045;
+  float pointerShift = clamp((u_pointer.x - center.x) / u_size.x, -0.5, 0.5) * 0.035;
+  return exp(-pow((local.y + local.x * 0.32 - 0.24 - phase - pointerShift) / 0.17, 2.0));
+}
+
 vec3 backdrop(vec2 pixel) {
   vec2 uv = clamp(pixel / u_size, 0.001, 0.999);
   return texture2D(u_backdrop, vec2(uv.x, 1.0 - uv.y)).rgb;
@@ -156,7 +169,9 @@ void main() {
   if (u_mode < 0.5) {
     // Sample the running background canvas, including its real sprites and trails.
     vec4 effects = texture2D(u_effects, clamp(p / u_size, 0.0, 1.0)) * u_effectsActive;
-    gl_FragColor = vec4(mix(scene(p), effects.rgb, effects.a), 1.0);
+    vec3 environment = u_sceneCached > 0.5
+      ? texture2D(u_scene, vec2(p.x / u_size.x, 1.0 - p.y / u_size.y)).rgb : scene(p);
+    gl_FragColor = vec4(mix(environment, effects.rgb, effects.a), 1.0);
     return;
   }
   if (u_mode < 1.5) {
@@ -172,6 +187,18 @@ void main() {
   float depth = max(-distance, 0.0);
   // The window has only an edge lens. Its interior stays completely clear.
   if (u_mode > 2.5 && depth > u_edge + 2.0) discard;
+  // 平坦内区保留透射、柔化与反光，无需计算边缘法线、色散和焦散。
+  if (u_mode < 2.5 && depth > u_edge + 2.0) {
+    vec3 color = backdrop(p);
+    vec3 softened = (backdrop(p + vec2(u_blur, 0.0)) + backdrop(p - vec2(u_blur, 0.0))
+      + backdrop(p + vec2(0.0, u_blur)) + backdrop(p - vec2(0.0, u_blur))) * 0.25;
+    color = mix(color, softened, 0.45);
+    float reflection = surfaceReflection(p);
+    color = mix(color, mix(vec3(1.0), vec3(0.65, 0.83, 0.94), u_dark), reflection * u_material.z);
+    color = mix(color, mix(vec3(1.0), vec3(0.07, 0.15, 0.19), u_dark), u_material.w);
+    gl_FragColor = vec4(color, u_opacity * mix(1.0, 0.085 + reflection * 0.06, u_native));
+    return;
+  }
   vec2 normal = normalize(vec2(
     roundedDistance(p + vec2(0.5, 0.0)) - roundedDistance(p - vec2(0.5, 0.0)),
     roundedDistance(p + vec2(0.0, 0.5)) - roundedDistance(p - vec2(0.0, 0.5))
@@ -205,10 +232,7 @@ void main() {
   vec3 softened = (backdrop(samplePoint + vec2(u_blur, 0.0)) + backdrop(samplePoint - vec2(u_blur, 0.0))
     + backdrop(samplePoint + vec2(0.0, u_blur)) + backdrop(samplePoint - vec2(0.0, u_blur))) * 0.25;
   color = mix(color, softened, (1.0 - bevel) * 0.45);
-  vec2 local = (p - u_bounds.xy) / max(u_bounds.zw, vec2(1.0));
-  float phase = sin(u_bounds.x * 0.011 + u_bounds.y * 0.008) * 0.045;
-  float pointerShift = clamp((u_pointer.x - center.x) / u_size.x, -0.5, 0.5) * 0.035;
-  float reflection = exp(-pow((local.y + local.x * 0.32 - 0.24 - phase - pointerShift) / 0.17, 2.0));
+  float reflection = surfaceReflection(p);
   color = mix(color, mix(vec3(1.0), vec3(0.65, 0.83, 0.94), u_dark), reflection * u_material.z * (1.0 - bevel * 0.75));
   // Directional Fresnel reflection at the rim.
   vec3 tint = mix(vec3(1.0), vec3(0.07, 0.15, 0.19), u_dark);
@@ -258,7 +282,9 @@ onMounted(() => {
   let texture: WebGLTexture | null = null
   let emptyTexture: WebGLTexture | null = null
   let effectsTexture: WebGLTexture | null = null
+  let sceneTexture: WebGLTexture | null = null
   let framebuffer: WebGLFramebuffer | null = null
+  let sceneFramebuffer: WebGLFramebuffer | null = null
   let uniforms: Record<string, WebGLUniformLocation | null> = {}
   let surfaces: Surface[] = []
   let frame = 0
@@ -272,6 +298,14 @@ onMounted(() => {
   let destroyed = false
   let timer = 0
   let animatedUntil = 0
+  let lastRenderedAt = 0
+  let uploadedCanvas: HTMLCanvasElement | undefined
+  let uploadedVersion = -1
+  let effectsWidth = 0
+  let effectsHeight = 0
+  let sceneDirty = true
+  let sceneUpdatedAt = 0
+  let lastEnvironment = ''
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
   const lowPower = (navigator.hardwareConcurrency || 4) <= 4
   let materialStyle: CSSStyleDeclaration
@@ -285,9 +319,14 @@ onMounted(() => {
     gl!.deleteTexture(texture)
     gl!.deleteTexture(emptyTexture)
     gl!.deleteTexture(effectsTexture)
+    gl!.deleteTexture(sceneTexture)
     gl!.deleteFramebuffer(framebuffer)
+    gl!.deleteFramebuffer(sceneFramebuffer)
     gl!.deleteProgram(program)
     program = null
+    buffer = null
+    texture = emptyTexture = effectsTexture = sceneTexture = null
+    framebuffer = sceneFramebuffer = null
   }
 
   function initialize() {
@@ -323,7 +362,7 @@ onMounted(() => {
     const position = gl!.getAttribLocation(program, 'a_position')
     gl!.enableVertexAttribArray(position)
     gl!.vertexAttribPointer(position, 2, gl!.FLOAT, false, 0, 0)
-    uniforms = Object.fromEntries(['size', 'draw', 'ratio', 'dark', 'mode', 'bounds', 'radius', 'edge', 'rim', 'edgeRefraction', 'pointer', 'backdrop', 'effects', 'effectsActive', 'sky', 'aqua', 'lilac', 'warm', 'paletteMid', 'palette', 'material', 'time', 'opacity', 'blur', 'native'].map(name => [name, gl!.getUniformLocation(program!, `u_${name}`)]))
+    uniforms = Object.fromEntries(['size', 'draw', 'ratio', 'dark', 'mode', 'bounds', 'radius', 'edge', 'rim', 'edgeRefraction', 'pointer', 'backdrop', 'effects', 'effectsActive', 'scene', 'sceneCached', 'sky', 'aqua', 'lilac', 'warm', 'paletteMid', 'palette', 'material', 'time', 'opacity', 'blur', 'native'].map(name => [name, gl!.getUniformLocation(program!, `u_${name}`)]))
     gl!.activeTexture(gl!.TEXTURE0)
     texture = gl!.createTexture()
     emptyTexture = gl!.createTexture()
@@ -331,6 +370,14 @@ onMounted(() => {
     gl!.activeTexture(gl!.TEXTURE1)
     gl!.bindTexture(gl!.TEXTURE_2D, effectsTexture)
     gl!.texImage2D(gl!.TEXTURE_2D, 0, gl!.RGBA, 1, 1, 0, gl!.RGBA, gl!.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]))
+    gl!.texParameteri(gl!.TEXTURE_2D, gl!.TEXTURE_MIN_FILTER, gl!.LINEAR)
+    gl!.texParameteri(gl!.TEXTURE_2D, gl!.TEXTURE_MAG_FILTER, gl!.LINEAR)
+    gl!.texParameteri(gl!.TEXTURE_2D, gl!.TEXTURE_WRAP_S, gl!.CLAMP_TO_EDGE)
+    gl!.texParameteri(gl!.TEXTURE_2D, gl!.TEXTURE_WRAP_T, gl!.CLAMP_TO_EDGE)
+    sceneTexture = gl!.createTexture()
+    sceneFramebuffer = gl!.createFramebuffer()
+    gl!.activeTexture(gl!.TEXTURE2)
+    gl!.bindTexture(gl!.TEXTURE_2D, sceneTexture)
     gl!.texParameteri(gl!.TEXTURE_2D, gl!.TEXTURE_MIN_FILTER, gl!.LINEAR)
     gl!.texParameteri(gl!.TEXTURE_2D, gl!.TEXTURE_MAG_FILTER, gl!.LINEAR)
     gl!.texParameteri(gl!.TEXTURE_2D, gl!.TEXTURE_WRAP_S, gl!.CLAMP_TO_EDGE)
@@ -346,6 +393,10 @@ onMounted(() => {
     gl!.texParameteri(gl!.TEXTURE_2D, gl!.TEXTURE_WRAP_S, gl!.CLAMP_TO_EDGE)
     gl!.texParameteri(gl!.TEXTURE_2D, gl!.TEXTURE_WRAP_T, gl!.CLAMP_TO_EDGE)
     width = 0
+    effectsWidth = effectsHeight = 0
+    uploadedVersion = -1
+    uploadedCanvas = undefined
+    sceneDirty = true
     backdropDirty = true
     schedule(true)
   }
@@ -409,7 +460,9 @@ onMounted(() => {
 
   function drawSurface(surface: Surface, mode: number) {
     const [left, top, clipWidth, clipHeight] = surface.clip
-    gl!.scissor(Math.floor(left * ratio), Math.floor((height - top - clipHeight) * ratio), Math.ceil(clipWidth * ratio), Math.ceil(clipHeight * ratio))
+    const x = Math.round(left * ratio)
+    const y = Math.round((height - top - clipHeight) * ratio)
+    gl!.scissor(x, y, Math.round((left + clipWidth) * ratio) - x, Math.round((height - top) * ratio) - y)
     gl!.uniform4fv(uniforms.draw, surface.bounds)
     gl!.uniform4fv(uniforms.bounds, surface.bounds)
     gl!.uniform1f(uniforms.radius, surface.radius)
@@ -422,6 +475,7 @@ onMounted(() => {
   function render() {
     frame = 0
     clearTimeout(timer)
+    timer = 0
     if (destroyed || !program || gl!.isContextLost() || isBackgroundInactive()) return
     const root = document.documentElement
     const enabled = root.dataset.rustGlass !== 'reduced' && !root.classList.contains('perf-mode')
@@ -431,10 +485,11 @@ onMounted(() => {
       delete host!.dataset.liquidEffects
       return
     }
+    lastRenderedAt = performance.now()
 
     const nextWidth = window.innerWidth
     const nextHeight = window.innerHeight
-    const nextRatio = Math.min(window.devicePixelRatio || 1, 1.5, Math.sqrt((lowPower ? 1000000 : 2200000) / (nextWidth * nextHeight)))
+    const nextRatio = Math.min(window.devicePixelRatio || 1, 1.25, Math.sqrt((lowPower ? 750000 : 1200000) / Math.max(1, nextWidth * nextHeight)))
     if (width !== nextWidth || height !== nextHeight || ratio !== nextRatio) {
       width = nextWidth
       height = nextHeight
@@ -445,13 +500,21 @@ onMounted(() => {
       gl!.texImage2D(gl!.TEXTURE_2D, 0, gl!.RGBA, element!.width, element!.height, 0, gl!.RGBA, gl!.UNSIGNED_BYTE, null)
       gl!.bindFramebuffer(gl!.FRAMEBUFFER, framebuffer)
       gl!.framebufferTexture2D(gl!.FRAMEBUFFER, gl!.COLOR_ATTACHMENT0, gl!.TEXTURE_2D, texture, 0)
-      if (gl!.checkFramebufferStatus(gl!.FRAMEBUFFER) !== gl!.FRAMEBUFFER_COMPLETE) {
+      const backdropComplete = gl!.checkFramebufferStatus(gl!.FRAMEBUFFER) === gl!.FRAMEBUFFER_COMPLETE
+      gl!.activeTexture(gl!.TEXTURE2)
+      gl!.bindTexture(gl!.TEXTURE_2D, sceneTexture)
+      gl!.texImage2D(gl!.TEXTURE_2D, 0, gl!.RGBA, element!.width, element!.height, 0, gl!.RGBA, gl!.UNSIGNED_BYTE, null)
+      gl!.bindFramebuffer(gl!.FRAMEBUFFER, sceneFramebuffer)
+      gl!.framebufferTexture2D(gl!.FRAMEBUFFER, gl!.COLOR_ATTACHMENT0, gl!.TEXTURE_2D, sceneTexture, 0)
+      gl!.activeTexture(gl!.TEXTURE0)
+      if (!backdropComplete || gl!.checkFramebufferStatus(gl!.FRAMEBUFFER) !== gl!.FRAMEBUFFER_COMPLETE) {
         element!.hidden = true
         delete host!.dataset.liquidRenderer
         delete host!.dataset.liquidEffects
         return
       }
       backdropDirty = true
+      sceneDirty = true
       layoutDirty = true
     }
     const theme = root.dataset.rustTheme || 'light'
@@ -460,25 +523,39 @@ onMounted(() => {
     if (layoutDirty || performance.now() < animatedUntil) { collectSurfaces(); layoutDirty = false }
     gl!.useProgram(program)
     const effectsCanvas = host!.querySelector<HTMLCanvasElement>('.seasonal-effects-canvas')
-    const hasEffects = !!effectsCanvas && effectsCanvas.width > 0 && effectsCanvas.height > 0 && !reducedMotion.matches
+    const sourceFrame = effectsCanvas ? seasonalFrame(effectsCanvas) : undefined
+    const hasEffects = !!effectsCanvas && !!sourceFrame?.active && effectsCanvas.width > 0 && effectsCanvas.height > 0 && !reducedMotion.matches
     gl!.activeTexture(gl!.TEXTURE1)
     gl!.bindTexture(gl!.TEXTURE_2D, effectsTexture)
-    if (hasEffects) {
-      // Canvas upload keeps source top-left coordinates, matching p / u_size above.
+    if (hasEffects && (uploadedCanvas !== effectsCanvas || uploadedVersion !== sourceFrame!.version)) {
+      // 同尺寸纹理复用存储，只上传源画布的新帧；画布更换或尺寸变化时重新分配。
       gl!.pixelStorei(gl!.UNPACK_FLIP_Y_WEBGL, false)
       gl!.pixelStorei(gl!.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false)
-      gl!.texImage2D(gl!.TEXTURE_2D, 0, gl!.RGBA, gl!.RGBA, gl!.UNSIGNED_BYTE, effectsCanvas!)
+      if (effectsWidth !== effectsCanvas!.width || effectsHeight !== effectsCanvas!.height) {
+        gl!.texImage2D(gl!.TEXTURE_2D, 0, gl!.RGBA, gl!.RGBA, gl!.UNSIGNED_BYTE, effectsCanvas!)
+        effectsWidth = effectsCanvas!.width
+        effectsHeight = effectsCanvas!.height
+      } else {
+        gl!.texSubImage2D(gl!.TEXTURE_2D, 0, 0, 0, gl!.RGBA, gl!.UNSIGNED_BYTE, effectsCanvas!)
+      }
+      uploadedCanvas = effectsCanvas!
+      uploadedVersion = sourceFrame!.version
+      backdropDirty = true
     }
     gl!.uniform1i(uniforms.effects, 1)
     gl!.uniform1f(uniforms.effectsActive, hasEffects ? 1 : 0)
     gl!.activeTexture(gl!.TEXTURE0)
-    if (hasEffects) host!.dataset.liquidEffects = 'canvas'
-    else delete host!.dataset.liquidEffects
-    for (const [uniform, name] of [['sky', 'base'], ['aqua', 'aqua'], ['lilac', 'lilac'], ['warm', 'warm']]) {
-      const color = materialStyle.getPropertyValue(`--liquid-environment-${name}`).trim().split(/\s+/).map(Number)
+    if (hasEffects) {
+      if (host!.dataset.liquidEffects !== 'canvas') { host!.dataset.liquidEffects = 'canvas'; backdropDirty = true }
+    } else if (host!.dataset.liquidEffects) { delete host!.dataset.liquidEffects; backdropDirty = true }
+    const environment = ['base', 'aqua', 'lilac', 'warm'].map(name => materialStyle.getPropertyValue(`--liquid-environment-${name}`).trim())
+    for (const [index, uniform] of ['sky', 'aqua', 'lilac', 'warm'].entries()) {
+      const color = environment[index].split(/\s+/).map(Number)
       gl!.uniform3f(uniforms[uniform], color[0], color[1], color[2])
     }
     const paletteMid = materialStyle.getPropertyValue('--liquid-palette-mid').trim().split(/\s+/).map(Number)
+    const environmentKey = `${theme}/${host!.dataset.backgroundPalette}/${environment.join('/')}/${paletteMid.join('/')}`
+    if (environmentKey !== lastEnvironment) { lastEnvironment = environmentKey; sceneDirty = true }
     gl!.uniform3f(uniforms.paletteMid, paletteMid[0] || 0, paletteMid[1] || 0, paletteMid[2] || 0)
     gl!.uniform1f(uniforms.palette, host!.dataset.backgroundPalette ? 1 : 0)
     gl!.uniform4f(uniforms.material, token('refraction', 1.25), token('dispersion', .65), token('reflection', .2), token('transmission-tint', .055))
@@ -495,7 +572,30 @@ onMounted(() => {
     gl!.disable(gl!.SCISSOR_TEST)
     gl!.disable(gl!.BLEND)
     gl!.uniform4f(uniforms.draw, 0, 0, width, height)
-    if (backdropDirty || !reducedMotion.matches) {
+    // 缓慢流动的环境每秒更新一次，粒子仍逐帧合成，避免重复求解整屏复杂背景。
+    if (sceneDirty || (!reducedMotion.matches && !host!.dataset.backgroundPalette && performance.now() - sceneUpdatedAt >= 1000)) {
+      gl!.bindFramebuffer(gl!.FRAMEBUFFER, sceneFramebuffer)
+      gl!.activeTexture(gl!.TEXTURE2)
+      gl!.bindTexture(gl!.TEXTURE_2D, emptyTexture)
+      gl!.uniform1i(uniforms.scene, 2)
+      gl!.uniform1f(uniforms.sceneCached, 0)
+      gl!.uniform1f(uniforms.effectsActive, 0)
+      gl!.activeTexture(gl!.TEXTURE0)
+      gl!.bindTexture(gl!.TEXTURE_2D, emptyTexture)
+      gl!.uniform1f(uniforms.mode, 0)
+      gl!.drawArrays(gl!.TRIANGLE_STRIP, 0, 4)
+      sceneDirty = false
+      sceneUpdatedAt = performance.now()
+      backdropDirty = true
+    }
+    gl!.bindFramebuffer(gl!.FRAMEBUFFER, framebuffer)
+    gl!.activeTexture(gl!.TEXTURE2)
+    gl!.bindTexture(gl!.TEXTURE_2D, sceneTexture)
+    gl!.uniform1i(uniforms.scene, 2)
+    gl!.uniform1f(uniforms.sceneCached, 1)
+    gl!.uniform1f(uniforms.effectsActive, hasEffects ? 1 : 0)
+    gl!.activeTexture(gl!.TEXTURE0)
+    if (backdropDirty) {
       gl!.bindFramebuffer(gl!.FRAMEBUFFER, framebuffer)
       // Detach the sampled texture while drawing into it to avoid a feedback loop.
       gl!.bindTexture(gl!.TEXTURE_2D, emptyTexture)
@@ -518,27 +618,44 @@ onMounted(() => {
     gl!.blendFuncSeparate(gl!.SRC_ALPHA, gl!.ONE_MINUS_SRC_ALPHA, gl!.ONE, gl!.ONE_MINUS_SRC_ALPHA)
     surfaces.forEach(surface => drawSurface(surface, 2))
     const radius = parseFloat(getComputedStyle(host!).borderTopLeftRadius) || 0
-    drawSurface({ bounds: [0, 0, width, height], clip: [0, 0, width, height], radius, edge: token('edge-window', 18), opacity: 1 }, 3)
+    const edge = token('edge-window', 18)
+    // 窗口透镜只覆盖四条边，先裁剪再运行片元着色器，避免整屏计算后丢弃内部像素。
+    const band = Math.min(Math.ceil(Math.max(radius + 1, edge + 3)), width / 2, height / 2)
+    const clips: Surface['clip'][] = [[0, 0, width, band], [0, height - band, width, band],
+      [0, band, band, height - band * 2], [width - band, band, band, height - band * 2]]
+    clips.forEach(clip => drawSurface({ bounds: [0, 0, width, height], clip, radius, edge, opacity: 1 }, 3))
     if (performance.now() < animatedUntil) {
-      // Keep moving glass synchronized with CSS/WAAPI on every display frame.
+      // 交互动画与所有失效通知共用限帧入口，避免观察器绕过帧率预算。
       schedule()
-    } else if (!reducedMotion.matches) {
-      timer = window.setTimeout(() => schedule(), lowPower ? 100 : hasEffects ? 33 : 66)
+    } else if (!reducedMotion.matches && !hasEffects && !host!.dataset.backgroundPalette) {
+      timer = window.setTimeout(() => { timer = 0; schedule() }, 1000)
     }
   }
 
   function schedule(refreshLayout = false) {
     layoutDirty ||= refreshLayout
-    clearTimeout(timer)
-    timer = 0
-    if (!frame && !destroyed) frame = requestAnimationFrame(render)
+    if (destroyed || isBackgroundInactive()) {
+      cancelAnimationFrame(frame)
+      clearTimeout(timer)
+      frame = timer = 0
+      return
+    }
+    if (frame) return
+    const delay = Math.max(0, (lowPower ? 100 : 1000 / 30) - (performance.now() - lastRenderedAt))
+    if (delay > 0) {
+      if (!timer) timer = window.setTimeout(() => { timer = 0; schedule() }, delay)
+    } else {
+      clearTimeout(timer)
+      timer = 0
+      frame = requestAnimationFrame(render)
+    }
   }
   const refresh = () => { backdropDirty = true; animatedUntil = performance.now() + 650; schedule(true) }
   const move = (event: PointerEvent) => { pointer = [event.clientX, event.clientY]; schedule() }
   const observer = new MutationObserver(records => {
-    // SVG water-drop frames do not change the geometry of DOM glass surfaces.
+    // 装饰粒子和水滴内部更新不改变玻璃表面布局。
     if (records.some(record => !(record.target instanceof Element) ||
-      !record.target.closest('.liquid-fusion-layer, .liquid-button-anchor'))) refresh()
+      !record.target.closest('.liquid-fusion-layer, .liquid-button-anchor, .seasonal-ornament, .seasonal-effects-canvas, .bar-star'))) refresh()
   })
   observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'open', 'data-native', 'data-background-palette'] })
   const appearanceObserver = new MutationObserver(refresh)
@@ -546,8 +663,25 @@ onMounted(() => {
   const resizeObserver = new ResizeObserver(refresh)
   resizeObserver.observe(host)
   const stopActivity = onBackgroundActivityChange(refresh)
+  const stopEffects = onSeasonalFrame(source => {
+    if (!host.contains(source)) return
+    // 源画布、装饰动画与玻璃在同一展示帧提交，减少透明窗口额外合成。
+    if (!isBackgroundInactive() && performance.now() - lastRenderedAt >= (lowPower ? 100 : 1000 / 30)) {
+      cancelAnimationFrame(frame)
+      frame = 0
+      render()
+    } else schedule()
+  })
   const lost = (event: Event) => {
     event.preventDefault()
+    // 上下文丢失后旧对象已失效，恢复时不能再次删除这些对象。
+    cancelAnimationFrame(frame)
+    clearTimeout(timer)
+    frame = timer = 0
+    program = null
+    buffer = null
+    texture = emptyTexture = effectsTexture = sceneTexture = null
+    framebuffer = sceneFramebuffer = null
     element.hidden = true
     delete host.dataset.liquidRenderer
     delete host.dataset.liquidEffects
@@ -571,6 +705,7 @@ onMounted(() => {
     appearanceObserver.disconnect()
     resizeObserver.disconnect()
     stopActivity()
+    stopEffects()
     element.removeEventListener('webglcontextlost', lost)
     element.removeEventListener('webglcontextrestored', initialize)
     window.removeEventListener('resize', refresh)

@@ -1,15 +1,13 @@
 <script setup lang="ts">
 // 作者：Lethe；创建日期：2026-12-11。
 // 2026-12-22：参考 WinShun 设置窗口重构为分页卡片布局 + 实时检索 + 浏览历史。
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import Icon from './Icon.vue'
 import SettingsSectionCard from './SettingsSectionCard.vue'
 import SettingsRow from './SettingsRow.vue'
 import SettingsToggle from './SettingsToggle.vue'
 import SettingsSegmented from './SettingsSegmented.vue'
 import SettingsThemePicker from './SettingsThemePicker.vue'
-import SettingsBackgroundPicker from './SettingsBackgroundPicker.vue'
-import { backgroundPalettes } from './backgroundPalettes'
 import HolidayThemePicker from './HolidayThemePicker.vue'
 import {
   SETTINGS_SECTIONS,
@@ -18,9 +16,23 @@ import {
   type SettingsPageId,
   type SettingsSearchMatch
 } from './settingsCatalog'
-import { desktopAction, openExternalUrl, PROJECT_GITHUB_URL, type DesktopPreferences } from './desktopClient'
+import { desktopAction, desktopRequest, openExternalUrl, PROJECT_GITHUB_URL, type DesktopPreferences } from './desktopClient'
 import { desktopConfirm } from './desktopDialogs'
 import { isBackgroundInactive, onBackgroundActivityChange } from './backgroundActivity'
+import {
+  THEMES_CHANGED_EVENT,
+  emptyThemeSnapshot,
+  fetchThemeSnapshot,
+  findThemePack,
+  loadThemePackPalettes,
+  normalizeThemeSnapshot,
+  themePackAction,
+  themePackCategoryOf,
+  themePackHolidayOverridesOf,
+  type ThemePackItem,
+  type ThemePaletteItem,
+  type ThemeSnapshot,
+} from './themePacks'
 import {
   normalizeSeasonalMode,
   readSeasonalPreviewOverride,
@@ -28,11 +40,12 @@ import {
   resolveSeasonalState,
 } from './seasonalTheme'
 
+const SettingsBackgroundPicker = defineAsyncComponent(() => import('./extensions/marry/SettingsBackgroundPicker.vue'))
+
 const props = defineProps<{
   preferences: DesktopPreferences
   config: { service_profile: string; setup_completed?: boolean; theme: string; glass: string; mode: string; local_accelerate: boolean; lan: string; wan: string }
   native: boolean
-  resolvedTheme?: string
   origin: string
   officialEndpoint?: string
   connected: boolean
@@ -45,6 +58,7 @@ const props = defineProps<{
   initialPage?: string
   focusNonce?: number
   warning?: string
+  resolvedTheme?: string
 }>()
 
 const emit = defineEmits<{
@@ -57,13 +71,6 @@ const emit = defineEmits<{
 }>()
 
 const scrollPaneRef = ref<HTMLElement | null>(null)
-const selectedBackground = computed(() => backgroundPalettes.find(palette => palette.id === props.preferences.backgroundPalette && palette.mode === (props.resolvedTheme || props.config.theme))?.id || '')
-function selectBackground(id: string) {
-  const palette = backgroundPalettes.find(item => item.id === id)
-  if (palette) props.config.theme = palette.mode
-  props.preferences.backgroundPalette = palette?.id || ''
-  emit('save')
-}
 const searchInputRef = ref<HTMLInputElement | null>(null)
 const scrolled = ref(false)
 
@@ -261,7 +268,7 @@ function triggerFlash(id: string) {
   })
 }
 
-const JUMP_ONLY_IDS = new Set(['memoryOverview', 'storageOverview', 'storageFolders', 'officialRelayPool', 'aboutProduct', 'backgroundPalette'])
+const JUMP_ONLY_IDS = new Set(['memoryOverview', 'storageOverview', 'storageFolders', 'officialRelayPool', 'aboutProduct', 'themeExtensions'])
 
 function isJumpOnlySetting(id: string): boolean {
   return JUMP_ONLY_IDS.has(id)
@@ -414,23 +421,176 @@ const seasonalModeDesc = computed(() => {
     : '每个节日前 3 天自动提醒，节后自动恢复默认外观。'
   return `当前状态：${seasonalStatusText.value}。${tail}`
 })
+const themeSnapshot = ref<ThemeSnapshot>(emptyThemeSnapshot())
+const themeBusy = ref(false)
+const activePalettes = ref<ThemePaletteItem[]>([])
+let paletteLoadSeq = 0
+
+const installedThemePacks = computed(() =>
+  themeSnapshot.value.themes.filter(item => Boolean(item.installedVersion)),
+)
+const hasActiveThemePack = computed(() =>
+  Boolean(
+    themeSnapshot.value.activeThemePack ||
+    themeSnapshot.value.activePalettePack ||
+    themeSnapshot.value.activeSeasonalPack,
+  ),
+)
+const activePalettePackItem = computed(() => {
+  const item = findThemePack(themeSnapshot.value, themeSnapshot.value.activePalettePack)
+  return item && item.installedVersion && item.enabled ? item : null
+})
+const activeThemeSummary = computed(() => {
+  const parts: string[] = []
+  const full = findThemePack(themeSnapshot.value, themeSnapshot.value.activeThemePack)
+  if (full?.enabled) parts.push(full.installedManifest?.name || full.manifest?.name || full.id)
+  if (activePalettePackItem.value) parts.push(activePalettePackItem.value.installedManifest?.name || activePalettePackItem.value.manifest?.name || activePalettePackItem.value.id)
+  const seasonal = findThemePack(themeSnapshot.value, themeSnapshot.value.activeSeasonalPack)
+  if (seasonal?.enabled) parts.push(seasonal.installedManifest?.name || seasonal.manifest?.name || seasonal.id)
+  return parts.length ? `当前已启用：${parts.join('、')}` : '当前使用内置「云舵经典（默认）」外观，零额外 GPU 开销。'
+})
+const activeHolidayOverride = computed(() => {
+  const holidayId = seasonalState.value.holidayId
+  if (!holidayId) return undefined
+  const pack = findThemePack(themeSnapshot.value, themeSnapshot.value.activeSeasonalPack)
+  if (!pack || !pack.enabled) return undefined
+  return themePackHolidayOverridesOf(pack)?.[holidayId]
+})
+
+function themeCategoryLabel(item: ThemePackItem): string {
+  const cat = themePackCategoryOf(item)
+  if (cat === 'palette') return '背景配色'
+  if (cat === 'seasonal') return '节日特效'
+  return '完整主题'
+}
+
+async function syncActivePalettes() {
+  const seq = ++paletteLoadSeq
+  const pack = activePalettePackItem.value
+  if (!pack) {
+    activePalettes.value = []
+    return
+  }
+  const list = await loadThemePackPalettes(pack)
+  if (seq === paletteLoadSeq) activePalettes.value = list
+}
+
+function applyThemeSnapshotState(snap: ThemeSnapshot) {
+  themeSnapshot.value = snap
+  props.preferences.activeThemePack = snap.activeThemePack
+  props.preferences.activePalettePack = snap.activePalettePack
+  props.preferences.activePaletteId = snap.activePaletteId
+  props.preferences.activeSeasonalPack = snap.activeSeasonalPack
+  void syncActivePalettes()
+}
+
+async function refreshThemeSnapshotState() {
+  if (!props.native) return
+  const snap = await fetchThemeSnapshot()
+  applyThemeSnapshotState(snap)
+}
+
+function onThemesChangedEvent(event: Event) {
+  const detail = (event as CustomEvent).detail
+  if (detail && typeof detail === 'object' && Array.isArray(detail.themes)) {
+    applyThemeSnapshotState(normalizeThemeSnapshot(detail))
+  } else {
+    void refreshThemeSnapshotState()
+  }
+}
+
+function onDesktopThemeEvent(event: Event) {
+  const detail = (event as CustomEvent).detail
+  if (detail?.action !== 'themes-changed') return
+  const value = detail.value
+  if (value && typeof value === 'object' && Array.isArray(value.themes)) {
+    applyThemeSnapshotState(normalizeThemeSnapshot(value))
+  } else {
+    void refreshThemeSnapshotState()
+  }
+}
+
+async function openThemeMarket() {
+  if (!props.native) {
+    showFeedback('请在桌面客户端中打开外观市场')
+    return
+  }
+  try {
+    await desktopRequest('window/market/open', { tab: 'themes' })
+  } catch (error) {
+    feedback.value = (error as Error).message || '打开外观市场失败'
+  }
+}
+
+async function toggleInstalledThemePack(item: ThemePackItem, enabled: boolean) {
+  if (!props.native || themeBusy.value) return
+  themeBusy.value = true
+  feedback.value = ''
+  try {
+    const snap = await themePackAction(enabled ? 'enable' : 'disable', { id: item.id })
+    applyThemeSnapshotState(snap)
+    showFeedback(enabled ? `已启用「${item.installedManifest?.name || item.manifest?.name || item.id}」` : `已停用「${item.installedManifest?.name || item.manifest?.name || item.id}」`)
+  } catch (error) {
+    feedback.value = (error as Error).message || '切换扩展外观失败'
+  } finally {
+    themeBusy.value = false
+  }
+}
+
+async function resetThemePacks() {
+  if (!props.native || themeBusy.value) return
+  themeBusy.value = true
+  feedback.value = ''
+  try {
+    const snap = await themePackAction('reset')
+    applyThemeSnapshotState(snap)
+    showFeedback('已恢复内置「云舵经典（默认）」外观')
+  } catch (error) {
+    feedback.value = (error as Error).message || '恢复默认主题失败'
+  } finally {
+    themeBusy.value = false
+  }
+}
+
+async function selectThemePalette(paletteId: string) {
+  if (!props.native || themeBusy.value) return
+  themeBusy.value = true
+  feedback.value = ''
+  try {
+    const snap = await themePackAction('set-palette', { paletteId })
+    applyThemeSnapshotState(snap)
+    const picked = activePalettes.value.find(p => p.id === paletteId)
+    if (picked && props.config.theme !== picked.mode) {
+      props.config.theme = picked.mode
+      emit('save')
+    }
+    showFeedback(paletteId ? `已切换背景配色「${picked?.name || paletteId}」` : '已恢复默认背景')
+  } catch (error) {
+    feedback.value = (error as Error).message || '切换背景配色失败'
+  } finally {
+    themeBusy.value = false
+  }
+}
+
 const seasonalDecorDesc = computed(() =>
+  activeHolidayOverride.value?.decorDesc ||
   seasonalState.value.holiday?.decorDesc ||
   '为左上角云舵图标点缀对应节日角标，并在右上角悬挂阻尼轻摆挂饰与导航渐变细条（平时零空闲开销）。'
 )
 const seasonalThemeDesc = computed(() =>
+  activeHolidayOverride.value?.themeDesc ||
   seasonalState.value.holiday?.themeDesc ||
   '启用当前节日专属明暗双套配色方案与四角氛围插画或极简矢量纹样。'
 )
 const seasonalFxDesc = computed(() =>
+  activeHolidayOverride.value?.fxDesc ||
   seasonalState.value.holiday?.fxDesc ||
   '随节日自动切换飘雪、灯火金屑、星尘礼花、竹影、桂花、暖金光斑或南瓜萤火。窗口隐藏、性能模式或系统减少动态效果时自动暂停。'
 )
-const seasonalFxTitle = computed(() =>
-  seasonalState.value.holiday?.fxLabel
-    ? `动态氛围特效 · ${seasonalState.value.holiday.fxLabel}`
-    : '动态氛围特效'
-)
+const seasonalFxTitle = computed(() => {
+  const fxLabel = activeHolidayOverride.value?.fxLabel || seasonalState.value.holiday?.fxLabel
+  return fxLabel ? `动态氛围特效 · ${fxLabel}` : '动态氛围特效'
+})
 function ensureSeasonalActiveOnToggle(key: 'seasonalDecorations' | 'seasonalFullTheme' | 'seasonalSnowfall', value: boolean) {
   props.preferences[key] = value
   if (!value) return
@@ -1084,16 +1244,21 @@ watch(
 
 onMounted(() => {
   window.addEventListener('keydown', onGlobalKeydown, true)
+  window.addEventListener(THEMES_CHANGED_EVENT, onThemesChangedEvent)
+  window.addEventListener('yunduo:desktop', onDesktopThemeEvent)
   offMetricsActivity = onBackgroundActivityChange(syncMetricsPolling)
   void inspect('storage', true)
   if (props.config.service_profile === 'official') void loadRelayStatus(false)
   else void inspect('diagnose', true)
   void inspect('metrics', true)
+  void refreshThemeSnapshotState()
   triggerPageSideEffects(page.value, page.value === 'updates')
 })
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onGlobalKeydown, true)
+  window.removeEventListener(THEMES_CHANGED_EVENT, onThemesChangedEvent)
+  window.removeEventListener('yunduo:desktop', onDesktopThemeEvent)
   clearTimeout(flashTimer)
   clearTimeout(feedbackTimer)
   stopMetricsPolling()
@@ -1274,6 +1439,12 @@ onUnmounted(() => {
                       size="sm"
                       aria-label="节日主题模式"
                     />
+                    <button
+                      v-else-if="entry.item.id === 'themeExtensions'"
+                      type="button"
+                      class="desktop-secondary ws-head-btn"
+                      @click.stop="openThemeMarket()"
+                    >前往外观市场 ›</button>
                     <button
                       v-else-if="entry.item.id === 'seasonalThemePicker'"
                       type="button"
@@ -1475,11 +1646,6 @@ onUnmounted(() => {
                     <SettingsThemePicker v-model="config.theme" :christmas="seasonalState.fullThemeActive" />
                   </template>
                 </SettingsRow>
-                <SettingsRow item-id="backgroundPalette" title="背景渐变" description="选择后即时生效并保存，配色会同步切换浅色或深色模式。" :flashing="flashingId === 'backgroundPalette'">
-                  <template #body>
-                    <SettingsBackgroundPicker :model-value="selectedBackground" :disabled="pending" @update:model-value="selectBackground" />
-                  </template>
-                </SettingsRow>
               </SettingsSectionCard>
 
               <SettingsSectionCard title="节日主题" icon="sparkles">
@@ -1598,6 +1764,63 @@ onUnmounted(() => {
                   :flashing="flashingId === 'performanceMode'"
                 >
                   <SettingsToggle v-model="performanceMode" aria-label="性能模式" />
+                </SettingsRow>
+              </SettingsSectionCard>
+
+              <SettingsSectionCard title="扩展外观" icon="palette">
+                <template #action>
+                  <button type="button" class="desktop-secondary ws-head-btn" @click="openThemeMarket()">
+                    前往外观市场 ›
+                  </button>
+                </template>
+                <SettingsRow
+                  item-id="themeExtensions"
+                  title="已安装扩展外观"
+                  :description="activeThemeSummary"
+                  :flashing="flashingId === 'themeExtensions'"
+                >
+                  <button
+                    type="button"
+                    class="desktop-secondary ws-head-btn"
+                    :disabled="themeBusy || !hasActiveThemePack"
+                    @click="resetThemePacks()"
+                  >
+                    恢复默认主题
+                  </button>
+                </SettingsRow>
+                <p v-if="themeSnapshot.restartRequiredForTransparency" class="ws-ext-restart-note">
+                  当前外观包包含透明窗口能力，请重启客户端窗口后完整生效。
+                </p>
+                <template v-if="installedThemePacks.length">
+                  <div v-for="item in installedThemePacks" :key="item.id" class="ws-ext-pack-row">
+                    <div class="ws-ext-pack-meta">
+                      <strong>{{ item.installedManifest?.name || item.manifest?.name || item.id }}</strong>
+                      <span class="ws-ext-pack-badge">{{ themeCategoryLabel(item) }}</span>
+                      <small>v{{ item.installedVersion || item.manifest?.version || '—' }}</small>
+                    </div>
+                    <SettingsToggle
+                      :model-value="Boolean(item.enabled)"
+                      :disabled="themeBusy || item.revoked || !item.compatible"
+                      :aria-label="`启用 ${item.installedManifest?.name || item.manifest?.name || item.id}`"
+                      @update:model-value="(val: boolean) => toggleInstalledThemePack(item, val)"
+                    />
+                  </div>
+                </template>
+                <p v-else class="ws-ext-empty">尚未安装扩展外观包，可在外观市场按需下载主题、配色或节日特效。</p>
+                <SettingsRow
+                  v-if="activePalettePackItem && activePalettes.length"
+                  item-id="themeExtensionPalettes"
+                  title="扩展背景配色"
+                  :description="`来自已启用配色包「${activePalettePackItem.installedManifest?.name || activePalettePackItem.manifest?.name || activePalettePackItem.id}」`"
+                >
+                  <template #body>
+                    <SettingsBackgroundPicker
+                      :model-value="themeSnapshot.activePaletteId"
+                      :palettes="activePalettes"
+                      :disabled="themeBusy"
+                      @update:model-value="selectThemePalette"
+                    />
+                  </template>
                 </SettingsRow>
               </SettingsSectionCard>
             </div>
@@ -2868,6 +3091,56 @@ onUnmounted(() => {
 .ws-toast-leave-to {
   opacity: 0;
   transform: translate(-50%, 6px);
+}
+
+.ws-ext-pack-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--ws-border);
+}
+.ws-ext-pack-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.ws-ext-pack-meta strong {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--glass-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ws-ext-pack-meta small {
+  font-size: 11px;
+  color: var(--glass-muted);
+}
+.ws-ext-pack-badge {
+  font-size: 11px;
+  line-height: 18px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--ws-border);
+  background: var(--ws-nav-hover);
+  color: var(--glass-muted);
+  flex-shrink: 0;
+}
+.ws-ext-empty,
+.ws-ext-restart-note {
+  margin: 0;
+  padding: 10px 16px;
+  border-top: 1px solid var(--ws-border);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--glass-muted);
+}
+.ws-ext-restart-note {
+  color: var(--warn, #b45309);
+  background: rgb(245 158 11 / 0.08);
 }
 
 @media (max-width: 720px) {

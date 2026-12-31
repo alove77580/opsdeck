@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import AnchoredPopover from './AnchoredPopover.vue'
 import { time } from './format'
 // 作者：Lethe；创建日期：2026-10-28。
 import { claimNotice, taskPresenter, notificationKey, presentation } from './notificationPresentation'
@@ -234,14 +233,12 @@ onUnmounted(() => { disposed = true; window.removeEventListener('opsdeck:notice-
 <template>
   <div ref="root" class="release-inbox" @keydown="escape" @focusout="focusOut">
     <button ref="trigger" type="button" class="inbox-trigger" :class="{ active: open }" :aria-label="`我的通知${unread ? '，' + unread + ' 条未读' : ''}`" title="我的通知" :aria-expanded="open" :aria-controls="`inbox-${user.id}`" @click="toggle"><Icon name="bell" :size="18" /><span v-if="unread" class="inbox-count" aria-hidden="true">{{ unread > 99 ? '99+' : unread }}</span></button>
-    <AnchoredPopover :anchor="trigger">
-    <section v-if="open" :id="`inbox-${user.id}`" class="inbox-panel glass-dropdown-surface" :aria-labelledby="`inbox-title-${user.id}`">
+    <section v-if="open" :id="`inbox-${user.id}`" class="inbox-panel" :aria-labelledby="`inbox-title-${user.id}`">
       <header class="inbox-heading"><div><h2 :id="`inbox-title-${user.id}`" ref="heading" tabindex="-1">我的通知</h2><p>发布、AI 与项目消息 · {{ unread }} 条未读</p></div><div class="inbox-actions"><button v-if="!desktopSound" type="button" class="text-button" :aria-pressed="soundEnabled" :title="soundEnabled ? '关闭通知提示音' : '开启通知提示音'" @click="toggleSound"><Icon name="volume" :size="13" />{{ soundEnabled ? '提示音已开' : '提示音已关' }}</button><button type="button" class="text-button" :disabled="working || !unread" @click="update('read')">全部已读</button><button type="button" class="text-button" :disabled="working || !results.length" @click="clearAll">清空通知</button></div></header>
       <div v-if="!results.length" class="inbox-empty"><Icon name="bell" :size="20" /><strong>{{ loaded ? '暂无通知' : '正在读取通知…' }}</strong><p>发布结果、AI 回复和项目提醒会显示在这里。</p></div>
-      <ul v-else class="inbox-list" @scroll.passive="loadMore"><li v-for="item in visibleItems" :key="item.key"><button type="button" class="inbox-item" data-liquid-surface="none" :disabled="working" :class="{ unread: !item.read }" @click="view(item)"><span class="inbox-result" :class="`notice-${tone(item)}`"><Icon :name="notificationIcon(item)" :size="14" /></span><span class="inbox-copy"><span class="inbox-item-heading"><strong>{{ item.title }}</strong><span :class="['badge', `notice-${tone(item)}`]">{{ statusLabel(item) }}</span></span><span class="inbox-meta">{{ item.source === 'ai' ? 'AI 询问' : item.source === 'project' ? '项目进度' : '操作结果' }}<template v-if="item.source !== 'project' && item.context"> · {{ item.context }}</template><template v-if="item.actorName"> · {{ item.actorName }}</template></span><span class="inbox-reason" :title="item.summary">{{ item.summary }}</span><time>{{ time(item.created) }}</time></span><span v-if="!item.read" class="inbox-dot" aria-label="未读"></span></button></li><li v-if="visibleCount < results.length" class="inbox-load-more">继续滚动加载更多</li></ul>
+      <ul v-else class="inbox-list" @scroll.passive="loadMore"><li v-for="item in visibleItems" :key="item.key"><button type="button" class="inbox-item" :disabled="working" :class="{ unread: !item.read }" @click="view(item)"><span class="inbox-result" :class="`notice-${tone(item)}`"><Icon :name="notificationIcon(item)" :size="14" /></span><span class="inbox-copy"><span class="inbox-item-heading"><strong>{{ item.title }}</strong><span :class="['badge', `notice-${tone(item)}`]">{{ statusLabel(item) }}</span></span><span class="inbox-meta">{{ item.source === 'ai' ? 'AI 询问' : item.source === 'project' ? '项目进度' : '操作结果' }}<template v-if="item.source !== 'project' && item.context"> · {{ item.context }}</template><template v-if="item.actorName"> · {{ item.actorName }}</template></span><span class="inbox-reason" :title="item.summary">{{ item.summary }}</span><time>{{ time(item.created) }}</time></span><span v-if="!item.read" class="inbox-dot" aria-label="未读"></span></button></li><li v-if="visibleCount < results.length" class="inbox-load-more">继续滚动加载更多</li></ul>
       <footer class="inbox-footer">清空通知仅移除消息，业务记录仍保留</footer>
     </section>
-    </AnchoredPopover>
   </div>
 </template>
 <style scoped>

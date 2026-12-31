@@ -1,0 +1,26 @@
+{
+  "id": "marry-seasonal-fx",
+  "name": "节日粒子重绘版",
+  "author": "marry",
+  "version": "1.0.0",
+  "description": "重绘七大节日专属粒子与文案（灯笼迎春、星河礼花、粽叶清风、桂月花雨、红金华彩、南瓜夜游、雪晶冬青），升级挂饰流苏星屑与掠光动画，并将粒子层保持在内容之下不压文字。",
+  "apiVersion": 1,
+  "category": "seasonal-fx",
+  "engines": {
+    "min": "0.2.49",
+    "maxExclusive": "1.0.0"
+  },
+  "renderEngines": [
+    "seasonal-fx-v2"
+  ],
+  "performanceTier": "medium-gpu",
+  "requiresWindowTransparency": false,
+  "entryCss": "theme.css",
+  "holidayOverrides": "holidays.json",
+  "preview": "preview.svg",
+  "files": [
+    "theme.css",
+    "holidays.json",
+    "preview.svg"
+  ]
+}

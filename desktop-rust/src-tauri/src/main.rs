@@ -19,16 +19,17 @@ mod plugin_packs;
 mod plugins;
 mod sync_util;
 mod theme_tokens;
+mod themes;
 mod updater;
 use tauri::{Manager, WindowEvent};
 use tauri_plugin_deep_link::DeepLinkExt;
 
 fn main() {
     #[cfg(target_os = "windows")]
-    if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGS").is_none() {
+    if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
         // 统一关闭无用的 Edge 诊断日志、指标遥测与组件后台更新，避免 EBWebView 目录持续写盘，且确保多窗口环境参数一致。
         std::env::set_var(
-            "WEBVIEW2_ADDITIONAL_BROWSER_ARGS",
+            "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
             "--disable-logging --disable-breakpad --disable-metrics-reporting --disable-component-update",
         );
     }
@@ -85,6 +86,7 @@ fn main() {
             if app.try_state::<lan_arcade::LanArcade>().is_none() {
                 app.manage(lan);
             }
+            themes::init(app.handle(), data_dir.clone());
             plugins::init(
                 app.handle(),
                 data_dir,

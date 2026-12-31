@@ -1,0 +1,158 @@
+/* 作者：marry；整理迁移：2026-12-31。 */
+/* AI 用量插件独立 WebView 液态毛玻璃外观（已去除 Vue :global / :deep 语法，纯标准 CSS）。 */
+.ws-ai-shell {
+  --ai-glass-base: var(--host-bg, #edf5f8);
+  --ai-glass-light: rgb(255 255 255 / .82);
+  --ai-glass-shade: rgb(39 89 117 / .16);
+  --ai-glass-rim: rgb(255 255 255 / .8);
+  --ai-card: color-mix(in srgb, var(--host-card, #f7fcff) 73%, transparent);
+  --ai-input: color-mix(in srgb, var(--host-input, #f5fbff) 80%, transparent);
+  --ai-soft: color-mix(in srgb, var(--host-card, #eff8fc) 43%, transparent);
+  --ai-border: color-mix(in srgb, var(--host-border, #95b5c3) 55%, transparent);
+  --ai-glass-sheen: linear-gradient(125deg, rgb(255 255 255 / .32), transparent 27%, transparent 64%, rgb(185 225 240 / .12));
+  --ai-glass-shadow: 0 8px 22px rgb(24 63 84 / .08),
+    inset 0 1.5px 1px var(--ai-glass-light),
+    inset 1px 0 2px var(--ai-glass-light),
+    inset -1px -2px 4px var(--ai-glass-shade);
+  position: relative;
+  isolation: isolate;
+  border: 1px solid var(--ai-glass-rim);
+  border-radius: 22px;
+  background:
+    linear-gradient(90deg, rgb(130 201 221 / .26), transparent 32%, transparent 68%, rgb(180 172 226 / .22)),
+    linear-gradient(180deg, rgb(177 219 236 / .24), transparent 33%, transparent 70%, rgb(150 213 195 / .22)),
+    var(--ai-glass-base);
+  box-shadow: var(--ai-glass-shadow);
+}
+:root[data-rust-theme=dark] .ws-ai-shell,
+:root[data-theme=dark] .ws-ai-shell {
+  --ai-glass-base: var(--host-bg, #111e29);
+  --ai-glass-light: rgb(224 248 255 / .24);
+  --ai-glass-shade: rgb(0 12 25 / .4);
+  --ai-glass-rim: rgb(214 240 255 / .27);
+  --ai-card: color-mix(in srgb, var(--host-card, #203344) 80%, transparent);
+  --ai-input: color-mix(in srgb, var(--host-card, #203344) 76%, transparent);
+  --ai-soft: color-mix(in srgb, var(--host-card, #263c4d) 52%, transparent);
+  --ai-border: color-mix(in srgb, var(--ai-glass-rim) 70%, transparent);
+  --ai-glass-sheen: linear-gradient(125deg, rgb(223 247 255 / .12), transparent 27%, transparent 64%, rgb(104 194 214 / .07));
+}
+.ws-ai-shell::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 110;
+  pointer-events: none;
+  border-radius: inherit;
+  box-shadow: inset 0 2px 2px var(--ai-glass-light),
+    inset 3px 0 7px color-mix(in srgb, var(--ai-glass-light) 36%, transparent),
+    inset -3px -4px 8px var(--ai-glass-shade);
+}
+.ws-ai-shell .plugin-window-titlebar,
+.ws-ai-shell .ws-ai-toolbar {
+  background: var(--ai-glass-sheen), var(--ai-card);
+  color: var(--ai-ink);
+  border-color: var(--ai-border);
+  -webkit-backdrop-filter: blur(16px) saturate(125%);
+  backdrop-filter: blur(16px) saturate(125%);
+}
+.ws-ai-shell .plugin-window-title,
+.ws-ai-shell .title-icon { color: var(--ai-ink); }
+.ws-ai-shell .plugin-window-sub { color: var(--ai-muted); }
+.ws-ai-shell :is(.ws-ai-card, .ws-ai-empty, .ws-ai-summary) {
+  border: 1px solid var(--ai-glass-rim);
+  border-radius: 16px;
+  background: var(--ai-glass-sheen), var(--ai-card);
+  box-shadow: var(--ai-glass-shadow);
+  -webkit-backdrop-filter: blur(14px) saturate(130%);
+  backdrop-filter: blur(14px) saturate(130%);
+}
+.ws-ai-shell :is(.ws-ai-btn, .ws-ai-link-btn, .ws-ai-seg, .ws-ai-switch.toolbar-switch) {
+  border-radius: 999px;
+  background: var(--ai-glass-sheen), var(--ai-soft);
+  border-color: var(--ai-border);
+  box-shadow: var(--ai-glass-shadow);
+}
+.ws-ai-shell .ws-ai-seg button { border-radius: 999px; }
+.ws-ai-shell .ws-ai-seg button.active {
+  background: var(--ai-glass-sheen), var(--ai-card);
+  border-color: var(--ai-glass-rim);
+  box-shadow: var(--ai-glass-shadow);
+}
+.ws-ai-shell .ws-ai-btn.primary {
+  background: var(--ai-glass-sheen), var(--host-btn-primary-bg, var(--ai-accent));
+  color: var(--host-btn-primary-text, #fff);
+}
+.ws-ai-shell .ws-ai-btn.primary:hover:not(:disabled) {
+  background: var(--ai-glass-sheen), var(--host-btn-primary-hover, var(--ai-accent-hover));
+}
+.ws-ai-shell .ws-ai-switch.toolbar-switch.checked {
+  background: var(--ai-glass-sheen), color-mix(in srgb, var(--ai-accent) 18%, transparent);
+}
+.ws-ai-shell .ws-ai-input {
+  border-radius: 10px;
+  background: var(--ai-input);
+  box-shadow: inset 0 1px 3px var(--ai-glass-shade), 0 1px 0 var(--ai-glass-light);
+  transition: border-color 220ms ease, box-shadow 220ms ease;
+}
+.ws-ai-shell .ws-ai-input:focus {
+  border-color: var(--ai-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ai-accent) 16%, transparent), inset 0 1px 2px var(--ai-glass-shade);
+}
+@supports not (backdrop-filter: blur(1px)) {
+  .ws-ai-shell { --ai-card: var(--host-card, var(--glass-solid)); }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .ws-ai-shell { --ai-card: var(--host-card, var(--glass-solid)); --ai-input: var(--ai-card); }
+  .ws-ai-shell :is(.ws-ai-toolbar, .ws-ai-card, .ws-ai-empty, .ws-ai-summary),
+  .ws-ai-shell .plugin-window-titlebar { -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
+
+/* 悬浮球与停靠胶囊共用明暗自适应液态玻璃材质。 */
+:is(.ws-refined-float, .ai-dock-pill) {
+  --float-ink: var(--host-ink, #173044);
+  --float-muted: var(--host-muted, #4b657a);
+  --float-fill: color-mix(in srgb, var(--host-card, #eff9ff) 82%, transparent);
+  --float-rim: rgb(238 253 255 / .8);
+  --float-highlight: rgb(255 255 255 / .75);
+  --float-shade: rgb(34 85 110 / .2);
+  background: linear-gradient(125deg, rgb(196 231 249 / .24), transparent 38%, rgb(154 220 206 / .14)), var(--float-fill);
+  border: 1px solid var(--float-rim);
+  color: var(--float-ink);
+  box-shadow: inset 0 1.5px 1px var(--float-highlight),
+    inset 2px 0 4px color-mix(in srgb, var(--float-highlight) 50%, transparent),
+    inset -2px -3px 6px var(--float-shade);
+  -webkit-backdrop-filter: blur(14px) saturate(125%);
+  backdrop-filter: blur(14px) saturate(125%);
+}
+:root[data-rust-theme=dark] :is(.ws-refined-float, .ai-dock-pill),
+:root[data-theme=dark] :is(.ws-refined-float, .ai-dock-pill) {
+  --float-ink: var(--host-ink, #eaf5ff);
+  --float-muted: var(--host-muted, #b5c8dc);
+  --float-fill: color-mix(in srgb, var(--host-card, #182b3d) 86%, transparent);
+  --float-rim: rgb(209 241 255 / .32);
+  --float-highlight: rgb(228 250 255 / .28);
+  --float-shade: rgb(0 12 25 / .4);
+}
+.ws-refined-float .ai-float-reading strong,
+.ws-refined-float .ai-float-reading strong small,
+.ws-refined-float .ai-float-actions button,
+.ai-dock-pill :is(.ai-dock-h-val, .ai-dock-h-tag, .ai-dock-expand) { color: var(--float-ink); }
+.ws-refined-float .ai-float-label,
+.ws-refined-float .ai-float-meter.seven .ai-float-label {
+  color: var(--float-muted);
+  border-color: var(--float-rim);
+  background: color-mix(in srgb, var(--float-ink) 7%, transparent);
+}
+.ws-refined-float .ai-float-meter[data-tone="warning"] .ai-float-reading strong { color: var(--host-warn, var(--warn)); }
+.ws-refined-float .ai-float-meter[data-tone="danger"] .ai-float-reading strong { color: var(--host-danger, var(--err)); }
+.ws-ai-shell .ws-ai-input option { background: var(--host-card, var(--glass-solid)); }
+@media (prefers-reduced-motion: reduce) {
+  .ws-ai-shell *, .ws-refined-float *, .ai-dock-pill * { transition: none !important; animation: none !important; }
+}
+@media (prefers-reduced-transparency: reduce) {
+  :is(.ws-refined-float, .ai-dock-pill) {
+    background: var(--host-card, var(--glass-solid));
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}

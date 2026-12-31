@@ -69,3 +69,19 @@ pub const HOST_THEME_TOKEN_KEYS: &[&str] = &[
     "--host-danger-soft",
     "--host-danger-border",
 ];
+
+/// 生成独立插件窗口的外观扩展包自定义 CSS 注入/清除脚本（通过 JSON 转义并写入 `textContent`，无 HTML 拼接）。
+pub fn plugin_css_sync_script(css: Option<&str>) -> String {
+    match css {
+        Some(raw) => {
+            let encoded = serde_json::to_string(raw)
+                .unwrap_or_else(|_| "\"\"".into())
+                .replace('\u{2028}', "\\u2028")
+                .replace('\u{2029}', "\\u2029");
+            format!(
+                "(function(){{if(window!==window.top||location.pathname.indexOf('/packs/')===0)return;var apply=function(){{var id='opsdeck-theme-pack-plugin-css';var el=document.getElementById(id);var root=document.head||document.documentElement;if(!root)return;if(!el){{el=document.createElement('style');el.id=id;root.appendChild(el);}}el.textContent={encoded};}};apply();if(document.readyState==='loading'){{document.addEventListener('DOMContentLoaded',apply,{{once:true}});}}}})();"
+            )
+        }
+        None => "(function(){if(window!==window.top||location.pathname.indexOf('/packs/')===0)return;var el=document.getElementById('opsdeck-theme-pack-plugin-css');if(el&&el.parentNode)el.parentNode.removeChild(el);})();".into(),
+    }
+}

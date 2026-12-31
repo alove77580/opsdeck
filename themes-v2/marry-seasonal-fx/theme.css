@@ -1,0 +1,262 @@
+/* 作者：marry（含 @dybot 层级优化）；整理迁移：2026-12-31。 */
+/* 全部规则作用域隔离在 :root[data-seasonal-pack="marry-seasonal-fx"] 下。 */
+
+/* 粒子画布与背景层始终置于主内容之下（z-index: -1），严禁压字。 */
+:root[data-seasonal-pack="marry-seasonal-fx"] .seasonal-effects-canvas {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  user-select: none;
+}
+
+:root[data-seasonal-pack="marry-seasonal-fx"] #app > .rust-desktop[data-liquid-renderer=webgl][data-liquid-effects=canvas] .seasonal-effects-canvas {
+  opacity: 0;
+}
+
+:root[data-seasonal-pack="marry-seasonal-fx"] .seasonal-backdrop {
+  z-index: -1;
+}
+
+:root[data-seasonal-pack="marry-seasonal-fx"] .seasonal-backdrop.has-motion :is(.sb-motif, .sb-motif-dot, .sb-dot) {
+  visibility: hidden;
+}
+
+/* 节日挂饰微风轻摆、金属掠光与星屑飘落动画。 */
+:root[data-seasonal-pack="marry-seasonal-fx"] .seasonal-ornament {
+  --sway-duration: 4.8s;
+  --ornament-light: #e5b963;
+  --ornament-glow: rgb(226 174 76 / 0.3);
+  --ornament-secondary: #cf7b7f;
+  animation: ornament-breeze var(--sway-duration) ease-in-out infinite;
+}
+
+:root[data-seasonal-pack="marry-seasonal-fx"] .seasonal-ornament[data-holiday="halloween"] {
+  --sway-duration: 4.6s;
+  --ornament-light: #b599dc;
+  --ornament-glow: rgb(173 137 213 / 0.3);
+  --ornament-secondary: #e4a15f;
+}
+
+:root[data-seasonal-pack="marry-seasonal-fx"] .seasonal-ornament[data-holiday="mid_autumn"] {
+  --sway-duration: 7s;
+}
+
+:root[data-seasonal-pack="marry-seasonal-fx"] .seasonal-ornament[data-holiday="dragon_boat"] {
+  --sway-duration: 6.3s;
+  --ornament-light: #87b984;
+  --ornament-glow: rgb(123 189 140 / 0.28);
+  --ornament-secondary: #d1cb7a;
+}
+
+:root[data-seasonal-pack="marry-seasonal-fx"] .seasonal-ornament[data-holiday="christmas"] {
+  --ornament-light: #93bcc9;
+  --ornament-glow: rgb(131 187 206 / 0.28);
+  --ornament-secondary: #e7bb73;
+}
+
+:root[data-seasonal-pack="marry-seasonal-fx"] .seasonal-ornament .ornament-body {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transform-origin: 50% 22%;
+  animation: ornament-counter-sway 2.9s ease-in-out infinite;
+}
+
+:root[data-seasonal-pack="marry-seasonal-fx"] .seasonal-ornament .ornament-sheen {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(115deg, transparent 36%, rgb(255 250 222 / 0.65) 46%, transparent 56%);
+  background-size: 350% 100%;
+  background-position: 100% 0;
+  mask-size: 100% 100%;
+  -webkit-mask-size: 100% 100%;
+  opacity: 0;
+  animation: ornament-reflection 5.6s ease-in-out infinite;
+}
+
+:root[data-seasonal-pack="marry-seasonal-fx"] .seasonal-ornament .ornament-glint {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  opacity: 0;
+  color: var(--ornament-light);
+  filter: drop-shadow(0 0 3px rgb(255 230 174 / 0.5));
+  animation: ornament-twinkle 3.6s ease-in-out infinite;
+}
+
+:root[data-seasonal-pack="marry-seasonal-fx"] .seasonal-ornament .ornament-glint::before,
+:root[data-seasonal-pack="marry-seasonal-fx"] .seasonal-ornament .ornament-glint::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+:root[data-seasonal-pack="marry-seasonal-fx"] .seasonal-ornament .ornament-glint::before {
+  width: 1px;
+  height: 100%;
+}
+
+:root[data-seasonal-pack="marry-seasonal-fx"] .seasonal-ornament .ornament-glint::after {
+  width: 100%;
+  height: 1px;
+}
+
+:root[data-seasonal-pack="marry-seasonal-fx"] .seasonal-ornament .glint-1 {
+  top: 35%;
+  left: 6%;
+}
+
+:root[data-seasonal-pack="marry-seasonal-fx"] .seasonal-ornament .glint-2 {
+  top: 67%;
+  right: 0;
+  animation-delay: -1.8s;
+}
+
+:root[data-seasonal-pack="marry-seasonal-fx"] .seasonal-ornament .glint-3 {
+  bottom: 6%;
+  left: 30%;
+  width: 5px;
+  height: 5px;
+  animation-delay: -3.3s;
+}
+
+:root[data-seasonal-pack="marry-seasonal-fx"] .seasonal-ornament .ornament-effects {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity 260ms ease;
+}
+
+:root[data-seasonal-pack="marry-seasonal-fx"] .seasonal-ornament.is-animated .ornament-effects {
+  opacity: 1;
+}
+
+:root[data-seasonal-pack="marry-seasonal-fx"] .seasonal-ornament .ornament-particle {
+  position: absolute;
+  left: calc(50% + var(--star-origin-x));
+  top: calc(65% + var(--star-origin-y));
+  width: var(--star-size);
+  height: var(--star-size);
+  opacity: 0;
+  color: var(--ornament-light);
+  animation: ornament-star-fall var(--star-duration) linear infinite;
+  animation-delay: var(--star-delay);
+}
+
+:root[data-seasonal-pack="marry-seasonal-fx"] .seasonal-ornament .ornament-particle:nth-child(even) {
+  color: var(--ornament-secondary);
+}
+
+:root[data-seasonal-pack="marry-seasonal-fx"] .seasonal-ornament .ornament-particle i {
+  display: block;
+  width: 100%;
+  height: 100%;
+  position: relative;
+  filter: drop-shadow(0 0 2px currentColor) drop-shadow(0 0 4px var(--ornament-glow));
+  animation: ornament-star-shimmer var(--star-twinkle) ease-in-out infinite;
+  animation-delay: var(--star-delay);
+}
+
+:root[data-seasonal-pack="marry-seasonal-fx"] .seasonal-ornament .ornament-particle i::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle, #fffef6 0% 18%, #fff0ca 35%, currentColor 75%);
+  clip-path: polygon(50% 0%, 61% 34%, 98% 35%, 69% 57%, 79% 94%, 50% 72%, 21% 94%, 31% 57%, 2% 35%, 39% 34%);
+}
+
+:root[data-seasonal-pack="marry-seasonal-fx"] .seasonal-ornament .ornament-particle.is-spark i::before {
+  clip-path: polygon(50% 0%, 60% 39%, 100% 50%, 60% 61%, 50% 100%, 40% 61%, 0% 50%, 40% 39%);
+}
+
+:root[data-seasonal-pack="marry-seasonal-fx"] .seasonal-ornament .ornament-particle i::after {
+  content: '';
+  position: absolute;
+  left: 42%;
+  top: 42%;
+  width: 2px;
+  height: 2px;
+  border-radius: 50%;
+  background: #fffef8;
+  box-shadow: 0 0 4px #fff6da;
+}
+
+:root[data-seasonal-pack="marry-seasonal-fx"] .seasonal-ornament .ornament-particle::after {
+  content: '';
+  position: absolute;
+  bottom: 80%;
+  left: 50%;
+  width: 1px;
+  height: 12px;
+  background: linear-gradient(transparent, currentColor);
+  opacity: 0.35;
+  transform-origin: bottom;
+  transform: rotate(-8deg);
+}
+
+:root[data-seasonal-pack="marry-seasonal-fx"] .seasonal-ornament:not(.is-animated),
+:root[data-seasonal-pack="marry-seasonal-fx"] .seasonal-ornament:not(.is-animated) *,
+:root[data-seasonal-pack="marry-seasonal-fx"]:is(.perf-mode, [data-rust-suspended=true]) .seasonal-ornament,
+:root[data-seasonal-pack="marry-seasonal-fx"]:is(.perf-mode, [data-rust-suspended=true]) .seasonal-ornament * {
+  animation-play-state: paused;
+}
+
+@keyframes ornament-star-fall {
+  0% { transform: translate(0, -6px) scale(0.45); opacity: 0; }
+  12% { opacity: 0.95; }
+  30% { opacity: 0.9; }
+  48% {
+    transform: translate(var(--star-mid-drift), var(--star-mid-distance)) scale(0.9);
+    opacity: 0.65;
+  }
+  72% { opacity: 0.3; }
+  92%, 100% {
+    transform: translate(var(--star-drift), var(--star-distance)) scale(0.25);
+    opacity: 0;
+  }
+}
+
+@keyframes ornament-star-shimmer {
+  0%, 100% { opacity: 0.65; transform: rotate(0deg) scale(0.85); }
+  45% { opacity: 1; transform: rotate(22deg) scale(1.15); }
+  75% { opacity: 0.78; transform: rotate(var(--star-spin)) scale(0.95); }
+}
+
+@keyframes ornament-breeze {
+  0%, 100% { transform: rotate(-7deg); }
+  28% { transform: rotate(6deg); }
+  52% { transform: rotate(-4deg); }
+  78% { transform: rotate(7.5deg); }
+}
+
+@keyframes ornament-counter-sway {
+  0%, 100% { transform: rotate(2.8deg) translateY(0); }
+  50% { transform: rotate(-3.2deg) translateY(3px); }
+}
+
+@keyframes ornament-reflection {
+  0%, 42% { background-position: 100% 0; opacity: 0; }
+  48% { opacity: 0.5; }
+  65% { background-position: 0% 0; opacity: 0; }
+  100% { background-position: 0% 0; opacity: 0; }
+}
+
+@keyframes ornament-twinkle {
+  0%, 55%, 100% { opacity: 0; transform: scale(0.4) rotate(-15deg); }
+  70% { opacity: 0.9; transform: scale(1.15) rotate(10deg); }
+  85% { opacity: 0; transform: scale(0.6) rotate(25deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-seasonal-pack="marry-seasonal-fx"] .seasonal-ornament,
+  :root[data-seasonal-pack="marry-seasonal-fx"] .seasonal-ornament * {
+    animation: none;
+  }
+  :root[data-seasonal-pack="marry-seasonal-fx"] .seasonal-ornament .ornament-effects {
+    opacity: 0;
+  }
+}

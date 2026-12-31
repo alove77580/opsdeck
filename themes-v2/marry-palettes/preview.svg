@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" fill="none">
+  <defs>
+    <linearGradient id="canvasBg" x1="0" y1="0" x2="640" y2="360" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f3f7fb"/>
+      <stop offset="100%" stop-color="#e5edf5"/>
+    </linearGradient>
+    <linearGradient id="p1" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#F3D6D2"/><stop offset="40%" stop-color="#B8DCC8"/><stop offset="72%" stop-color="#C7E4EE"/><stop offset="100%" stop-color="#F6E7B5"/></linearGradient>
+    <linearGradient id="p2" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#7EC8C4"/><stop offset="42%" stop-color="#A8D4E8"/><stop offset="76%" stop-color="#F2E2B8"/><stop offset="100%" stop-color="#E5F4F1"/></linearGradient>
+    <linearGradient id="p3" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#C4A8E0"/><stop offset="42%" stop-color="#E8D4F0"/><stop offset="75%" stop-color="#B7D0B0"/><stop offset="100%" stop-color="#F6EFE4"/></linearGradient>
+    <linearGradient id="p4" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#F6B6C6"/><stop offset="42%" stop-color="#F3D0C0"/><stop offset="75%" stop-color="#C9DCC4"/><stop offset="100%" stop-color="#F8EFE6"/></linearGradient>
+    <linearGradient id="p5" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#101614"/><stop offset="40%" stop-color="#1E2A26"/><stop offset="72%" stop-color="#8BB8A8"/><stop offset="100%" stop-color="#E2C48A"/></linearGradient>
+    <linearGradient id="p6" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#07141A"/><stop offset="40%" stop-color="#0E2A32"/><stop offset="72%" stop-color="#3D8B8A"/><stop offset="100%" stop-color="#7EB8B4"/></linearGradient>
+    <linearGradient id="p7" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#16120F"/><stop offset="40%" stop-color="#3A2A22"/><stop offset="72%" stop-color="#D4A574"/><stop offset="100%" stop-color="#E8C4B0"/></linearGradient>
+    <linearGradient id="p8" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#140E1C"/><stop offset="40%" stop-color="#2A1B3D"/><stop offset="72%" stop-color="#8B6BB5"/><stop offset="100%" stop-color="#C4B0E0"/></linearGradient>
+    <linearGradient id="p9" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#1A1016"/><stop offset="40%" stop-color="#3D2433"/><stop offset="72%" stop-color="#C48B9A"/><stop offset="100%" stop-color="#E8C4CC"/></linearGradient>
+    <linearGradient id="p10" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#598BFD"/><stop offset="50%" stop-color="#9AD4CB"/><stop offset="100%" stop-color="#35B3C9"/></linearGradient>
+    <linearGradient id="p11" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#945FFA"/><stop offset="52%" stop-color="#F698B8"/><stop offset="100%" stop-color="#F7DFD9"/></linearGradient>
+    <linearGradient id="p12" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#BBADE6"/><stop offset="52%" stop-color="#FEC96D"/><stop offset="100%" stop-color="#E2ADB4"/></linearGradient>
+    <linearGradient id="p13" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#598BFD"/><stop offset="55%" stop-color="#92b4fe"/><stop offset="100%" stop-color="#e8f0ff"/></linearGradient>
+  </defs>
+
+  <rect width="640" height="360" fill="url(#canvasBg)"/>
+  <text x="32" y="34" fill="#1e3346" font-family="system-ui, sans-serif" font-size="14" font-weight="600">十三组渐变背景 · marry</text>
+  <text x="608" y="34" text-anchor="end" fill="#5b7185" font-family="system-ui, sans-serif" font-size="11">8 浅色 · 5 深色 · 共享 edgeStops</text>
+
+  <!-- 第 1 行：4 组柔和浅色 -->
+  <g transform="translate(32, 54)">
+    <rect x="0" y="0" width="135" height="78" rx="16" fill="url(#p1)" stroke="#ffffff" stroke-width="1.5"/>
+    <text x="12" y="64" fill="#283d4a" font-family="system-ui, sans-serif" font-size="11" font-weight="600">晨间放松</text>
+    <rect x="147" y="0" width="135" height="78" rx="16" fill="url(#p2)" stroke="#ffffff" stroke-width="1.5"/>
+    <text x="159" y="64" fill="#21404a" font-family="system-ui, sans-serif" font-size="11" font-weight="600">海边静心</text>
+    <rect x="294" y="0" width="135" height="78" rx="16" fill="url(#p3)" stroke="#ffffff" stroke-width="1.5"/>
+    <text x="306" y="64" fill="#3a2f4a" font-family="system-ui, sans-serif" font-size="11" font-weight="600">午后香薰</text>
+    <rect x="441" y="0" width="135" height="78" rx="16" fill="url(#p4)" stroke="#ffffff" stroke-width="1.5"/>
+    <text x="453" y="64" fill="#4a3038" font-family="system-ui, sans-serif" font-size="11" font-weight="600">晨间花开</text>
+  </g>
+
+  <!-- 第 2 行：5 组深邃暗色 -->
+  <g transform="translate(32, 148)">
+    <rect x="0" y="0" width="106" height="84" rx="16" fill="url(#p5)" stroke="#d8f0f7" stroke-opacity="0.6" stroke-width="1.2"/>
+    <text x="10" y="70" fill="#f0ebe3" font-family="system-ui, sans-serif" font-size="11" font-weight="600">夜间静栖</text>
+    <rect x="117" y="0" width="106" height="84" rx="16" fill="url(#p6)" stroke="#d8f0f7" stroke-opacity="0.6" stroke-width="1.2"/>
+    <text x="127" y="70" fill="#e6f2f0" font-family="system-ui, sans-serif" font-size="11" font-weight="600">深海静心</text>
+    <rect x="234" y="0" width="106" height="84" rx="16" fill="url(#p7)" stroke="#f0d9c8" stroke-opacity="0.55" stroke-width="1.2"/>
+    <text x="244" y="70" fill="#f3ede6" font-family="system-ui, sans-serif" font-size="11" font-weight="600">晚间收敛</text>
+    <rect x="351" y="0" width="106" height="84" rx="16" fill="url(#p8)" stroke="#e2d5f5" stroke-opacity="0.55" stroke-width="1.2"/>
+    <text x="361" y="70" fill="#f0eaf6" font-family="system-ui, sans-serif" font-size="11" font-weight="600">紫夜香薰</text>
+    <rect x="468" y="0" width="108" height="84" rx="16" fill="url(#p9)" stroke="#f2d5dc" stroke-opacity="0.55" stroke-width="1.2"/>
+    <text x="478" y="70" fill="#f3e6ea" font-family="system-ui, sans-serif" font-size="11" font-weight="600">夜樱静栖</text>
+  </g>
+
+  <!-- 第 3 行：4 组清透三色 -->
+  <g transform="translate(32, 248)">
+    <rect x="0" y="0" width="135" height="78" rx="16" fill="url(#p10)" stroke="#ffffff" stroke-width="1.5"/>
+    <text x="12" y="64" fill="#ffffff" font-family="system-ui, sans-serif" font-size="11" font-weight="600">蓝湾清风</text>
+    <rect x="147" y="0" width="135" height="78" rx="16" fill="url(#p11)" stroke="#ffffff" stroke-width="1.5"/>
+    <text x="159" y="64" fill="#ffffff" font-family="system-ui, sans-serif" font-size="11" font-weight="600">莓紫轻梦</text>
+    <rect x="294" y="0" width="135" height="78" rx="16" fill="url(#p12)" stroke="#ffffff" stroke-width="1.5"/>
+    <text x="306" y="64" fill="#443025" font-family="system-ui, sans-serif" font-size="11" font-weight="600">暖杏霞光</text>
+    <rect x="441" y="0" width="135" height="78" rx="16" fill="url(#p13)" stroke="#ffffff" stroke-width="1.5"/>
+    <text x="453" y="64" fill="#183260" font-family="system-ui, sans-serif" font-size="11" font-weight="600">澄蓝留白</text>
+  </g>
+</svg>

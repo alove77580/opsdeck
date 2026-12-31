@@ -1,0 +1,41 @@
+# 作者：Lethe；创建日期：2026-12-31。
+name: 主题扩展包签名发布
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: '主题扩展包发布通道'
+        type: choice
+        options: [stable, beta]
+        default: stable
+      themes:
+        description: '指定主题目录名（逗号分隔，如 marry-liquid-glass；留空发布全部。stable 与 beta 均仅重构建所选主题，并自动沿用对应通道其余已上线包）'
+        type: string
+        required: false
+        default: ''
+permissions:
+  contents: read
+concurrency:
+  group: themes-release
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: 构建主题扩展包目录并签名
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          OPSDECK_PLUGIN_SIGNING_KEY: ${{ secrets.OPSDECK_PLUGIN_SIGNING_KEY }}
+          RELEASE_CHANNEL: ${{ inputs.channel }}
+          RELEASE_THEMES: ${{ inputs.themes }}
+        run: node scripts/publish-github-release.cjs prepare-themes .local/github-themes "$RELEASE_CHANNEL" "$RELEASE_THEMES"
+      - name: 上传草稿后正式公开
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/publish-github-release.cjs publish .local/github-themes

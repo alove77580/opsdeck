@@ -66,6 +66,7 @@ export const SETTINGS_TABS: SettingsTabMeta[] = [
 export const SETTINGS_SECTIONS: Record<string, SettingsSectionMeta> = {
   'general-window': { id: 'general-window', page: 'general', title: '启动与窗口', icon: 'sliders' },
   'appearance-theme': { id: 'appearance-theme', page: 'appearance', title: '主题与窗口质感', icon: 'palette' },
+  'appearance-extensions': { id: 'appearance-extensions', page: 'appearance', title: '扩展外观', icon: 'palette' },
   'appearance-seasonal': { id: 'appearance-seasonal', page: 'appearance', title: '节日主题', icon: 'sparkles' },
   'appearance-effects': { id: 'appearance-effects', page: 'appearance', title: '视觉与显示', icon: 'sparkles' },
   'notif-alerts': { id: 'notif-alerts', page: 'notifications', title: '消息提醒', icon: 'bell' },
@@ -93,12 +94,12 @@ export const SETTINGS_CATALOG: SettingsCatalogItem[] = [
     options: ['跟随系统', '浅色', '深色']
   },
   {
-    id: 'backgroundPalette',
+    id: 'themeExtensions',
     page: 'appearance',
-    section: 'appearance-theme',
-    title: '背景渐变',
-    description: '十三组渐变配色，点击后即时生效并保存。',
-    keywords: ['背景', '渐变', '配色', '晨间放松', '海边静心', '午后香薰', '晨间花开', '夜间静栖', '深海静心', '晚间收敛', '紫夜香薰', '夜樱静栖', '蓝湾清风', '莓紫轻梦', '暖杏霞光', '澄蓝留白'],
+    section: 'appearance-extensions',
+    title: '外观市场 / 扩展外观',
+    description: '下载、启用或停用扩展主题、背景配色与节日特效包，随时恢复云舵经典默认外观。',
+    keywords: ['外观市场', '扩展外观', '主题市场', '主题包', '皮肤市场', '背景配色', '液态玻璃', '恢复默认', 'themes', 'market']
   },
   {
     id: 'globalShortcut',

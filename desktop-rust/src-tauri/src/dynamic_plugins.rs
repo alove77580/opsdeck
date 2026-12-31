@@ -185,6 +185,37 @@ pub fn set_origins(app: &tauri::AppHandle, origins: Vec<String>) {
         });
     }
 }
+
+/// 当启用/停用/切换外观主题包时，向所有已打开的独立插件窗口同步或移除自定义插件样式。
+pub fn sync_theme_css(app: &tauri::AppHandle) {
+    let Some(runtime) = app.try_state::<DynamicPlugins>() else {
+        return;
+    };
+    let runtime = runtime.inner().clone();
+    tauri::async_runtime::spawn(async move {
+        let targets: Vec<(String, String)> = {
+            let s = runtime.state.lock().await;
+            let windows = runtime.app.webview_windows();
+            let mut out = Vec::new();
+            for id in s.registry.installed.keys() {
+                let prefix = plugin_window_prefix(id);
+                let bg_label = plugin_window_label(id, "__background");
+                for label in windows.keys() {
+                    if label.starts_with(&prefix) && *label != bg_label {
+                        out.push((id.clone(), label.clone()));
+                    }
+                }
+            }
+            out
+        };
+        for (id, label) in targets {
+            if let Some(win) = runtime.app.get_webview_window(&label) {
+                let css = crate::themes::active_plugin_css(&runtime.app, &id);
+                let _ = win.eval(&crate::theme_tokens::plugin_css_sync_script(css.as_deref()));
+            }
+        }
+    });
+}
 fn json_write(path: &Path, value: &impl Serialize) -> Result<(), String> {
     let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4().simple()));
     let raw = serde_json::to_vec_pretty(value).map_err(|_| "插件状态编码失败")?;
@@ -1494,6 +1525,8 @@ impl DynamicPlugins {
                     crate::floating::control(&self.app, &label, "reveal", &Value::Null);
                 }
                 let _ = win.eval(&crate::gateway::appearance_sync_script());
+                let css = crate::themes::active_plugin_css(&self.app, id);
+                let _ = win.eval(&crate::theme_tokens::plugin_css_sync_script(css.as_deref()));
                 let _ = win.unminimize();
                 let _ = win.show();
                 if !window.popup {
@@ -1539,11 +1572,16 @@ impl DynamicPlugins {
             let url = format!("{origin}/{}?window={}", window.page, window_id)
                 .parse()
                 .map_err(|_| "插件入口无效")?;
-            let script = format!(
+            let mut script = format!(
                 "{}\n{}",
                 include_str!("plugin_sdk.js").replace("__TOKEN__", &token),
                 crate::gateway::appearance_sync_script()
             );
+            // 默认无主题包时零额外注入开销；仅当启用主题包声明了当前插件样式时追加首帧注入。
+            if let Some(css) = crate::themes::active_plugin_css(&self.app, id) {
+                script.push('\n');
+                script.push_str(&crate::theme_tokens::plugin_css_sync_script(Some(&css)));
+            }
             let allowed = origin.clone();
             let mut builder =
                 WebviewWindowBuilder::new(&self.app, &label, WebviewUrl::External(url))

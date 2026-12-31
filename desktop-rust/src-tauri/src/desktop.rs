@@ -51,6 +51,10 @@ pub struct Preferences {
     pub seasonal_accepted_season: String,
     pub seasonal_dismissed_season: String,
     pub seasonal_last_version: String,
+    pub active_theme_pack: String,
+    pub active_palette_pack: String,
+    pub active_palette_id: String,
+    pub active_seasonal_pack: String,
     pub auto_check_updates: bool,
     pub auto_download_updates: bool,
     pub update_channel: String,
@@ -91,6 +95,10 @@ impl Default for Preferences {
             seasonal_accepted_season: String::new(),
             seasonal_dismissed_season: String::new(),
             seasonal_last_version: String::new(),
+            active_theme_pack: String::new(),
+            active_palette_pack: String::new(),
+            active_palette_id: String::new(),
+            active_seasonal_pack: String::new(),
             auto_check_updates: true,
             auto_download_updates: true,
             update_channel: "stable".into(),
@@ -775,6 +783,16 @@ fn validate(prefs: &Preferences) -> Result<(), String> {
             return Err(format!("{label}必须是完整的本机路径"));
         }
     }
+    for value in [
+        prefs.active_theme_pack.as_str(),
+        prefs.active_palette_pack.as_str(),
+        prefs.active_palette_id.as_str(),
+        prefs.active_seasonal_pack.as_str(),
+    ] {
+        if value.len() > 100 || value.chars().any(char::is_control) {
+            return Err("外观扩展包配置格式不正确".into());
+        }
+    }
     Ok(())
 }
 fn write_settings_files(data_dir: &Path, prefs: &Preferences) -> Result<(), String> {
@@ -860,6 +878,27 @@ pub fn save(app: &tauri::AppHandle, prefs: Preferences) -> Result<(), String> {
     send(app, "preferences", snapshot(app));
     Ok(())
 }
+
+/// 原子更新外观扩展包相关的 4 个偏好字段并广播最新桌面设置快照。
+pub fn update_theme_preferences(
+    app: &tauri::AppHandle,
+    active_theme_pack: String,
+    active_palette_pack: String,
+    active_palette_id: String,
+    active_seasonal_pack: String,
+) -> Result<Preferences, String> {
+    let mut prefs = preferences(app);
+    prefs.active_theme_pack = active_theme_pack;
+    prefs.active_palette_pack = active_palette_pack;
+    prefs.active_palette_id = active_palette_id;
+    prefs.active_seasonal_pack = active_seasonal_pack;
+    validate(&prefs)?;
+    let state = app.state::<DesktopState>();
+    write_settings_files(&state.data, &prefs)?;
+    *state.prefs.recover_lock() = prefs.clone();
+    send(app, "preferences", snapshot(app));
+    Ok(prefs)
+}
 pub fn send(app: &tauri::AppHandle, action: &str, value: Value) {
     if let Some(window) = app.get_webview_window("main") {
         let detail = json!({ "action": action, "value": value });
@@ -889,7 +928,18 @@ pub fn gateway_origin(app: &tauri::AppHandle) -> Option<String> {
 
 /// 插件市场使用固定窗口标识，所有入口复用同一个窗口，不唤起主工作台。
 pub fn open_plugin_market(app: &tauri::AppHandle) -> Result<(), String> {
-    open_plugin_market_with_target(app, None, None, false)
+    open_plugin_market_with_target(app, None, None, false, None)
+}
+
+/// 打开插件市场并可选指定初始页签（"plugins" | "themes"）。
+pub fn open_plugin_market_tab(app: &tauri::AppHandle, tab: Option<&str>) -> Result<(), String> {
+    let clean_tab = tab.filter(|t| matches!(*t, "plugins" | "themes"));
+    if let Some(raw) = tab {
+        if !raw.is_empty() && clean_tab.is_none() {
+            return Err("市场页签参数无效".into());
+        }
+    }
+    open_plugin_market_with_target(app, None, None, false, clean_tab)
 }
 
 /// 打开插件市场并直接定位到「可更新」筛选视图（供系统更新通知点击调用）。
@@ -898,7 +948,7 @@ pub fn open_plugin_market_updates(
     channel: Option<&str>,
 ) -> Result<(), String> {
     let clean_channel = channel.filter(|c| matches!(*c, "stable" | "beta"));
-    open_plugin_market_with_target(app, None, clean_channel, true)
+    open_plugin_market_with_target(app, None, clean_channel, true, Some("plugins"))
 }
 
 /// 通过深链等外部入口打开插件市场并定位到指定插件详情弹窗，不自动静默安装。
@@ -911,7 +961,7 @@ pub fn open_plugin_market_for_plugin(
         return Err("插件编号无效".into());
     }
     let clean_channel = channel.filter(|c| matches!(*c, "stable" | "beta"));
-    open_plugin_market_with_target(app, Some(plugin_id), clean_channel, false)
+    open_plugin_market_with_target(app, Some(plugin_id), clean_channel, false, Some("plugins"))
 }
 
 /// 恢复并临时置顶再取消，确保跨进程深链调起时窗口直接压过浏览器等前台窗口，且不永久霸占最前。
@@ -930,18 +980,28 @@ fn open_plugin_market_with_target(
     plugin_id: Option<&str>,
     channel: Option<&str>,
     updates_view: bool,
+    tab: Option<&str>,
 ) -> Result<(), String> {
     let state = app.state::<DesktopState>();
     let _guard = state.market_open.recover_lock();
     if let Some(id) = plugin_id {
         *state.pending_market_plugin.recover_lock() =
-            Some(json!({ "id": id, "channel": channel.unwrap_or("") }));
+            Some(json!({ "id": id, "channel": channel.unwrap_or(""), "tab": tab.unwrap_or("plugins") }));
     } else if updates_view {
         *state.pending_market_plugin.recover_lock() =
-            Some(json!({ "view": "updates", "channel": channel.unwrap_or("") }));
+            Some(json!({ "view": "updates", "channel": channel.unwrap_or(""), "tab": tab.unwrap_or("plugins") }));
+    } else if let Some(t) = tab {
+        *state.pending_market_plugin.recover_lock() = Some(json!({ "tab": t }));
     }
     if let Some(window) = app.get_webview_window("plugin-market") {
         let _ = window.eval(&crate::gateway::appearance_sync_script());
+        if let Some(t) = tab {
+            let payload = json!({ "tab": t });
+            let _ = window.eval(format!(
+                "window.dispatchEvent(new CustomEvent('yunduo:market-tab', {{ detail: {} }}))",
+                payload
+            ));
+        }
         if let Some(id) = plugin_id {
             let payload = json!({ "id": id, "channel": channel.unwrap_or("") });
             let _ = window.eval(format!(
@@ -964,6 +1024,10 @@ fn open_plugin_market_with_target(
         let mut modified = false;
         {
             let mut pairs = parsed.query_pairs_mut();
+            if let Some(t) = tab {
+                pairs.append_pair("tab", t);
+                modified = true;
+            }
             if let Some(id) = plugin_id {
                 pairs.append_pair("plugin", id);
                 modified = true;
@@ -1009,6 +1073,7 @@ pub fn create_main_window(
     visible: bool,
 ) -> tauri::Result<tauri::WebviewWindow> {
     let allowed_origin = origin.to_owned();
+    let requires_transparency = crate::themes::active_requires_transparency(app);
     let mut builder = WebviewWindowBuilder::new(
         app,
         "main",
@@ -1022,21 +1087,25 @@ pub fn create_main_window(
     .center()
     .prevent_overflow()
     .decorations(false)
-    .transparent(true)
-    .background_color(tauri::window::Color(0, 0, 0, 0))
     .visible(visible)
     .on_navigation(move |url| url.origin().ascii_serialization() == allowed_origin);
-    #[cfg(target_os = "macos")]
-    {
-        use tauri::window::{Effect, EffectState, EffectsBuilder};
-        // macOS 26 使用系统透镜材质，旧系统回退到窗口后方的原生毛玻璃。
-        builder = builder.effects(
-            EffectsBuilder::new()
-                .effects([Effect::LiquidGlassClear, Effect::UnderWindowBackground])
-                .state(EffectState::Active)
-                .radius(32.0)
-                .build(),
-        );
+    // 默认关闭透明窗口以消除 Windows DWM 额外合成与四角三角；仅当已启用主题包显式声明需要透明时开启。
+    if requires_transparency {
+        builder = builder
+            .transparent(true)
+            .background_color(tauri::window::Color(0, 0, 0, 0));
+        #[cfg(target_os = "macos")]
+        {
+            use tauri::window::{Effect, EffectState, EffectsBuilder};
+            // macOS 26 使用系统透镜材质，旧系统回退到窗口后方的原生毛玻璃。
+            builder = builder.effects(
+                EffectsBuilder::new()
+                    .effects([Effect::LiquidGlassClear, Effect::UnderWindowBackground])
+                    .state(EffectState::Active)
+                    .radius(32.0)
+                    .build(),
+            );
+        }
     }
     // 按缩放后的可用区域设置初始窗口，避开任务栏并保留桌面边距。
     if let Some(monitor) = app.primary_monitor()? {
@@ -1056,6 +1125,7 @@ pub fn create_main_window(
     }
     let window = builder.build()?;
     let _ = window.set_zoom(1.0);
+    crate::themes::mark_transparency_applied(app, requires_transparency);
     Ok(window)
 }
 
@@ -2332,7 +2402,9 @@ pub fn action(app: &tauri::AppHandle, action: &str, value: Value) -> Result<Valu
             suspend_background(app);
         }
         "trim-memory" => trim_process_working_set(),
-        "plugins" | "plugin-market" => open_plugin_market(app)?,
+        "plugins" | "plugin-market" | "window/market/open" => {
+            open_plugin_market_tab(app, value.get("tab").and_then(Value::as_str))?;
+        }
         "settings" | "assistant" | "inbox" | "quit" | "memory" | "reset"
         | "check-update" | "local" | "local-accelerate" | "auto" | "lan" | "wan" => {
             show(app);

@@ -911,6 +911,23 @@ async fn handle(
     }
     let mut response = if path.starts_with("/_desktop/") || path.starts_with("/api/_desktop/") {
         desktop(&state, request).await
+    } else if path.starts_with("/themes/") {
+        if request.method() == "GET" || request.method() == "HEAD" {
+            let rest = path.trim_start_matches("/themes/");
+            let mut parts = rest.splitn(3, '/');
+            match (parts.next(), parts.next(), parts.next()) {
+                (Some(id), Some(version), Some(rel)) => {
+                    let mut resp = crate::themes::serve_static(&state.app, id, version, rel).await;
+                    if request.method() == "HEAD" {
+                        *resp.body_mut() = Body::empty();
+                    }
+                    resp
+                }
+                _ => error(StatusCode::NOT_FOUND, "主题资源不存在"),
+            }
+        } else {
+            error(StatusCode::METHOD_NOT_ALLOWED, "请求方式不支持")
+        }
     } else if path.starts_with("/api/")
         || path == "/healthz"
         || path.starts_with("/desktop-updates/")
@@ -1091,6 +1108,26 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
             return error(StatusCode::INTERNAL_SERVER_ERROR, &msg);
         }
         return axum::Json(serde_json::json!({ "ok": true })).into_response();
+    }
+    if path == "/_desktop/themes" {
+        if request.method() == "GET" {
+            return axum::Json(crate::themes::snapshot(&state.app)).into_response();
+        }
+        if request.method() == "POST" {
+            let bytes = match axum::body::to_bytes(request.into_body(), 65536).await {
+                Ok(b) => b,
+                Err(_) => return error(StatusCode::BAD_REQUEST, "主题请求过大"),
+            };
+            let input: serde_json::Value = match serde_json::from_slice(&bytes) {
+                Ok(v) => v,
+                Err(_) => return error(StatusCode::BAD_REQUEST, "主题请求格式无效"),
+            };
+            return match crate::themes::handle_action(&state.app, input).await {
+                Ok(val) => axum::Json(val).into_response(),
+                Err(msg) => error(StatusCode::BAD_REQUEST, &msg),
+            };
+        }
+        return error(StatusCode::METHOD_NOT_ALLOWED, "请求方式不支持");
     }
     if path == "/_desktop/license" && request.method() == "GET" {
         return axum::Json(state.license.status()).into_response();
@@ -1809,6 +1846,36 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
         return match result {
             Ok(()) => axum::Json(serde_json::json!({ "ok": true })).into_response(),
             Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "更新窗口操作未完成"),
+        };
+    }
+    if path == "/_desktop/window/market/open" {
+        let bytes = match axum::body::to_bytes(request.into_body(), 4096).await {
+            Ok(b) => b,
+            Err(_) => return error(StatusCode::BAD_REQUEST, "打开市场参数过大"),
+        };
+        let tab = if bytes.is_empty() {
+            None
+        } else {
+            let parsed: serde_json::Value = match serde_json::from_slice(&bytes) {
+                Ok(v) => v,
+                Err(_) => return error(StatusCode::BAD_REQUEST, "打开市场参数格式无效"),
+            };
+            match parsed.get("tab").and_then(|v| v.as_str()) {
+                Some("plugins") => Some("plugins".to_owned()),
+                Some("themes") => Some("themes".to_owned()),
+                Some("") | None => None,
+                _ => return error(StatusCode::BAD_REQUEST, "市场页签参数无效"),
+            }
+        };
+        let app = state.app.clone();
+        return match tokio::task::spawn_blocking(move || {
+            crate::desktop::open_plugin_market_tab(&app, tab.as_deref())
+        })
+        .await
+        {
+            Ok(Ok(())) => axum::Json(serde_json::json!({ "ok": true })).into_response(),
+            Ok(Err(message)) => error(StatusCode::BAD_REQUEST, &message),
+            Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "无法打开插件市场"),
         };
     }
     let market_window = path.starts_with("/_desktop/window/market/");

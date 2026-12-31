@@ -1,6 +1,4 @@
 <script setup lang="ts" generic="T extends string | number">
-import { ref, watch } from 'vue'
-import { useMercuryIndicator } from './uiEffects'
 // 作者：Lethe；创建日期：2026-12-22。
 // 分段左右切换控件（参考 WinShun Segmented.qml）。
 export interface SegmentedOption<V extends string | number = string> {
@@ -22,10 +20,6 @@ const emit = defineEmits<{
   'update:modelValue': [value: T]
   change: [value: T]
 }>()
-const track = ref<HTMLElement | null>(null)
-const { style: sliderStyle, sync: syncSlider } = useMercuryIndicator(track, '[aria-checked="true"]')
-watch(() => props.modelValue, syncSlider)
-watch(() => props.options, syncSlider, { deep: true })
 
 function select(value: T) {
   if (props.disabled || value === props.modelValue) return
@@ -36,13 +30,11 @@ function select(value: T) {
 
 <template>
   <div
-    ref="track"
-    class="ws-seg mercury-tabs"
+    class="ws-seg"
     :class="[`size-${size || 'md'}`, { wrap, disabled }]"
     role="radiogroup"
     :aria-label="ariaLabel"
   >
-    <span class="mercury-pill" :style="sliderStyle" aria-hidden="true" />
     <button
       v-for="opt in options"
       :key="String(opt.value)"

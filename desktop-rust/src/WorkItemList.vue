@@ -72,7 +72,7 @@ const writable = computed(() => !props.project.archivedAt && props.project.statu
 </script>
 
 <template>
-  <div class="pj-toolbar pj-results-toolbar">
+  <div class="pj-toolbar">
     <input v-model.trim="filters.q" class="search" placeholder="搜索项目名称、编号或标题" aria-label="搜索工作项" />
     <select v-if="mode === 'list'" v-model="filters.status" aria-label="状态"><option value="">全部状态</option><option v-for="(label, key) in workStatusLabels" :key="key" :value="key">{{ label }}</option></select>
     <select v-model="filters.typeId" aria-label="类型"><option value="">全部类型</option><option v-for="t in types" :key="t.id" :value="t.id">{{ t.name }}</option></select>
@@ -84,7 +84,6 @@ const writable = computed(() => !props.project.archivedAt && props.project.statu
     <div class="pj-view-toggle" role="group" aria-label="展示方式"><button type="button" :aria-pressed="mode === 'list'" @click="mode = 'list'">列表</button><button type="button" :aria-pressed="mode === 'board'" @click="mode = 'board'">看板</button></div>
     <button v-if="project.capabilities?.['work.create'] && writable" class="primary" @click="openCreate"><Icon name="plus" :size="16" />新建工作项</button>
   </div>
-  <Transition name="page-view" mode="out-in" appear>
   <p v-if="error" class="pj-error" role="alert">{{ error }} <button class="text-button" @click="load">重试</button></p>
   <div v-else-if="loading && !items.length" class="panel empty">正在加载工作项…</div>
   <div v-else-if="!items.length" class="panel empty"><h3>没有符合条件的工作项</h3><p>仅显示您当前可见范围内的工作项。</p></div>
@@ -92,7 +91,6 @@ const writable = computed(() => !props.project.archivedAt && props.project.statu
   <div v-else class="panel table-wrap"><table><thead><tr><th class="work-project-column">项目名称</th><th>编号 / 标题</th><th>类型</th><th>优先级</th><th>负责人</th><th>截止时间</th><th>状态</th></tr></thead><tbody>
     <tr v-for="x in items" :key="x.id" class="clickable-row" tabindex="0" @click="emit('open', x.id)" @keydown.enter="emit('open', x.id)"><td><WorkProjectTag :name="x.workProjectName" /></td><td><strong>{{ x.key }}</strong><small>{{ x.title }}</small></td><td>{{ x.typeName }}</td><td><span :class="['badge', x.priority]">{{ priorityLabels[x.priority] }}</span></td><td>{{ x.assigneeName }}<small v-if="x.collaborators.length">协作：{{ x.collaborators.map(c => c.name).join('、') }}</small></td><td>{{ shortTime(x.deadlineAt) }}</td><td><span :class="['badge', x.status]">{{ workStatusLabels[x.status] }}</span> <span v-if="x.overdue" class="badge overdue">逾期</span></td></tr>
   </tbody></table></div>
-  </Transition>
   <p class="pj-scope-note">共 {{ total }} 项（当前可见范围）</p>
   <Pagination v-if="mode === 'list' && total > pageSize" v-model:page="page" v-model:page-size="pageSize" :total="total" label="工作项" />
 

@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import IdeIcons from './IdeIcons.vue'
 import StealthCodeView from './StealthCodeView.vue'
 import ChatOverlay from './ChatOverlay.vue'
+import AudioControlPopover from './AudioControlPopover.vue'
 import PackGameView from './PackGameView.vue'
 import { OFFLINE_PACKS, PACK_ID_BY_GAME_KEY, type OfflinePackId } from './packConfigs'
 import {
@@ -115,6 +116,7 @@ import {
   type PresenceTag,
   type ResolvedPeerPresence
 } from './presence'
+import { gameAudio, initAudioManager } from './audioManager'
 import { disposeAudio, playChatPopSound, playInviteAcceptedSound, playTauntSound, unlockAudio } from './sound'
 import {
   clearLocalStats,
@@ -975,12 +977,61 @@ function isStealthNodeActive(node: StealthTreeNode): boolean {
 }
 
 function syncActiveGamePaused(): void {
-  if (!activeInstance) return
   const shouldPause = inRecoveredReplay || effectivePaused.value
+  gameAudio.setPaused(shouldPause)
+  if (!activeInstance) return
   try {
     activeInstance.setPaused?.(shouldPause)
   } catch { /* ignore */ }
 }
+
+function syncDesiredGameBgm(): void {
+  if (stealthMode.value || usePackView.value || isLoungeRoom.value || isRoomLobbyView.value) {
+    gameAudio.stopBgm({ fadeMs: 250 })
+    return
+  }
+  if (currentGameKey.value === 'doudizhu') {
+    gameAudio.setBgm('ddz_bgm_normal')
+  } else if (currentGameKey.value === 'xiangqi') {
+    gameAudio.setBgm('xq_bgm')
+  } else if (currentGameKey.value === 'mahjong') {
+    gameAudio.setBgm('mj_bgm')
+  } else {
+    gameAudio.stopBgm({ fadeMs: 250 })
+  }
+}
+
+watch(
+  muted,
+  (nextMuted) => {
+    gameAudio.setMuted(nextMuted)
+  },
+  { immediate: true, flush: 'sync' }
+)
+
+watch(
+  stealthMode,
+  (nextStealth) => {
+    gameAudio.setStealth(nextStealth)
+  },
+  { immediate: true, flush: 'sync' }
+)
+
+watch(
+  effectivePaused,
+  (nextPaused) => {
+    gameAudio.setPaused(inRecoveredReplay || nextPaused)
+  },
+  { immediate: true, flush: 'sync' }
+)
+
+watch(
+  [currentGameKey, usePackView, isLoungeRoom, isRoomLobbyView, () => room.value?.phase],
+  () => {
+    syncDesiredGameBgm()
+  },
+  { immediate: true }
+)
 
 function clearBossRetry(): void {
   if (bossRetryTimer !== null) {
@@ -1804,14 +1855,17 @@ function appendChatMessage(msg: ChatMessage): void {
     addLog(`chat.${msg.self ? 'me' : msg.fromName}: ${msg.text}`, msg.kind === 'taunt' ? 'warn' : 'info')
   }
   pushDanmaku(msg)
-  if (!msg.self) {
-    if (!chatDrawerOpen.value && !isLoungeRoom.value) {
-      chatUnreadCount.value = Math.min(99, chatUnreadCount.value + 1)
+  if (!msg.self && !chatDrawerOpen.value && !isLoungeRoom.value) {
+    chatUnreadCount.value = Math.min(99, chatUnreadCount.value + 1)
+  }
+  if (msg.kind === 'taunt' && msg.quickId && !muted.value && !stealthMode.value) {
+    const voiced = gameAudio.playChatVoice(msg.quickId, { isSelf: Boolean(msg.self) })
+    if (!msg.self && !voiced) {
+      playTauntSound(false)
     }
-    if (!muted.value && !stealthMode.value && (!chatDrawerOpen.value || msg.kind === 'taunt')) {
-      if (msg.kind === 'taunt') playTauntSound(false)
-      else playChatPopSound(false)
-    }
+  } else if (!msg.self && !muted.value && !stealthMode.value && (!chatDrawerOpen.value || msg.kind === 'taunt')) {
+    if (msg.kind === 'taunt') playTauntSound(false)
+    else playChatPopSound(false)
   }
 }
 
@@ -3035,6 +3089,7 @@ async function handleRestart(): Promise<void> {
     }
     return
   }
+  syncDesiredGameBgm()
   void mountGame(currentGameKey.value)
 }
 
@@ -3085,13 +3140,17 @@ function clearStatusNote(): void {
 
 async function toggleMuted(): Promise<void> {
   unlockAudio()
+  gameAudio.unlock()
   const next = !muted.value
   muted.value = next
   try {
     window.localStorage.setItem(MUTED_KEY, next ? '1' : '0')
   } catch { /* ignore */ }
   await syncProfilePatch({ muted: next })
-  showToast(next ? '已开启办公静音（邀请与接受提示音已关闭）' : '已开启邀请与接受提示音', 'info')
+  showToast(
+    next ? '已开启办公静音（背景音乐、语音与音效已关闭）' : '已开启背景音乐、语音与音效',
+    'info'
+  )
 }
 
 async function toggleBackgroundEnabled(): Promise<void> {
@@ -4213,9 +4272,28 @@ function onThemeSelect(e: Event): void {
   applyTheme((e.target as HTMLSelectElement).value as ThemeKey)
 }
 
+function detachGestureUnlockListeners(): void {
+  window.removeEventListener('pointerdown', onFirstGesturePointerDown)
+  window.removeEventListener('keydown', onFirstGestureKeydown)
+}
+
+function onFirstGesturePointerDown(): void {
+  unlockAudio()
+  gameAudio.unlock()
+  detachGestureUnlockListeners()
+}
+
+function onFirstGestureKeydown(e: KeyboardEvent): void {
+  if (e.code === 'Escape' || e.key === 'Escape') return
+  unlockAudio()
+  gameAudio.unlock()
+  detachGestureUnlockListeners()
+}
+
 let economyClock: number | null = null
 onMounted(() => {
   packsSupported.value = Boolean(window.opsdeckPlugin?.packs)
+  initAudioManager()
   let previousEconomyTick = Date.now()
   economyClock = window.setInterval(() => {
     const now = Date.now()
@@ -4231,7 +4309,8 @@ onMounted(() => {
   window.addEventListener('keydown', onUserPresenceActivity, { passive: true })
   window.addEventListener('pointerdown', onUserPresenceActivity, { passive: true })
   window.addEventListener('wheel', onUserPresenceActivity, { passive: true })
-  window.addEventListener('pointerdown', unlockAudio, { once: true })
+  window.addEventListener('pointerdown', onFirstGesturePointerDown, { passive: true })
+  window.addEventListener('keydown', onFirstGestureKeydown, { passive: true })
   window.addEventListener('blur', onWindowBlur)
   window.addEventListener('focus', onWindowFocus)
   window.addEventListener('pagehide', reportBackgroundOnUnload)
@@ -4249,7 +4328,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onUserPresenceActivity)
   window.removeEventListener('pointerdown', onUserPresenceActivity)
   window.removeEventListener('wheel', onUserPresenceActivity)
-  window.removeEventListener('pointerdown', unlockAudio)
+  detachGestureUnlockListeners()
   window.removeEventListener('blur', onWindowBlur)
   window.removeEventListener('focus', onWindowFocus)
   window.removeEventListener('pagehide', reportBackgroundOnUnload)
@@ -4280,6 +4359,7 @@ onBeforeUnmount(() => {
   unsubscribers.length = 0
   destroyActiveGame()
   onlineClient.dispose()
+  gameAudio.dispose()
   disposeAudio()
 })
 </script>
@@ -4692,7 +4772,7 @@ onBeforeUnmount(() => {
                         type="button"
                         class="mute-btn"
                         :class="{ 'is-muted': muted }"
-                        :title="muted ? '点击开启邀请与接受提示音' : '点击静音（办公模式）'"
+                        :title="muted ? '点击开启背景音乐、语音与音效' : '点击静音（办公模式）'"
                         @click="toggleMuted"
                       >
                         {{ muted ? '🔇 静音' : '🔔 音效' }}
@@ -5371,6 +5451,14 @@ onBeforeUnmount(() => {
                       {{ chatDanmakuEnabled ? '弹幕' : '静默' }}
                     </button>
                   </div>
+                  <AudioControlPopover
+                    v-if="!stealthMode"
+                    :muted="muted"
+                    :stealth="stealthMode"
+                    :packs-supported="packsSupported"
+                    @toggle-muted="toggleMuted"
+                    @toast="showToast"
+                  />
                   <button
                     v-if="currentPackFallbackConfig"
                     type="button"
@@ -5475,6 +5563,7 @@ onBeforeUnmount(() => {
                     <ChatOverlay
                       ref="loungeChatRef"
                       embedded
+                      :game-key="currentGameKey"
                       :channel-label="chatChannelLabel"
                       :messages="chatMessages"
                       :danmaku-items="danmakuItems"
@@ -5613,6 +5702,7 @@ onBeforeUnmount(() => {
                 <ChatOverlay
                   v-if="!isLoungeRoom"
                   ref="chatOverlayRef"
+                  :game-key="currentGameKey"
                   :channel-label="chatChannelLabel"
                   :hint-text="chatSoloHint"
                   :messages="chatMessages"

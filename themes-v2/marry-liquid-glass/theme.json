@@ -1,0 +1,30 @@
+{
+  "id": "marry-liquid-glass",
+  "name": "流光液态玻璃",
+  "author": "marry",
+  "version": "1.0.0",
+  "description": "高透射液态玻璃主题，融合 WebGL 曲面折射、1px 边缘高光、弹窗雾化景深、侧栏流光选中环、发布趋势星空柱图与 AI 用量插件毛玻璃外观。",
+  "apiVersion": 1,
+  "category": "full-theme",
+  "engines": {
+    "min": "0.2.49",
+    "maxExclusive": "1.0.0"
+  },
+  "renderEngines": [
+    "liquid-glass-v1",
+    "ui-effects-v2",
+    "page-reveal-v1"
+  ],
+  "performanceTier": "medium-gpu",
+  "requiresWindowTransparency": true,
+  "entryCss": "theme.css",
+  "pluginCss": {
+    "cn.opsdeck.ai-usage": "plugins/ai-usage.css"
+  },
+  "preview": "preview.svg",
+  "files": [
+    "theme.css",
+    "plugins/ai-usage.css",
+    "preview.svg"
+  ]
+}

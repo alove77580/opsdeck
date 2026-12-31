@@ -8,7 +8,6 @@ const props = defineProps<{
   active: boolean
   dark: boolean
   holidayId?: string
-  motionActive?: boolean
 }>()
 
 const currentId = computed(() => props.holidayId || 'christmas')
@@ -40,7 +39,7 @@ const motifDots = [
 <template>
   <div
     class="seasonal-backdrop"
-    :class="[`is-${currentId}`, { 'is-active': active, 'is-dark': dark, 'has-motion': motionActive }]"
+    :class="[`is-${currentId}`, { 'is-active': active, 'is-dark': dark }]"
     aria-hidden="true"
   >
     <template v-if="isChristmas">
@@ -133,9 +132,6 @@ const motifDots = [
 }
 .seasonal-backdrop.is-active {
   opacity: 1;
-}
-.seasonal-backdrop.has-motion :is(.sb-motif, .sb-motif-dot, .sb-dot) {
-  visibility: hidden;
 }
 .sb-art {
   position: fixed;

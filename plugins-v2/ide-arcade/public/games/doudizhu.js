@@ -1246,6 +1246,7 @@
     let selectedIds = new Set();
     let publicPlayedMap = new Map(); // cardId -> card（去重记牌）
     let alertedSeats = new Set();
+    let alertedLevelBySeat = [0, 0, 0]; // 0=未报警, 2=已报两张, 1=已报一张
     let resultDismissed = false;
 
     // 提示轮播状态
@@ -1267,7 +1268,11 @@
     let paused = false;
     let destroyed = false;
     let reported = false;
+    let hasHydratedAuthState = false;
     let lastSeenAuthPlayKey = "";
+    let lastSeenAuthPassKey = "";
+    let lastSeenAuthBidKey = "";
+    let lastBgmId = "";
     let currentTheme = readTheme();
     let difficulty = loadDifficulty();
     let trackerOpen = loadTrackerOpen();
@@ -1338,6 +1343,292 @@
       } catch {
         return false;
       }
+    }
+
+    function isMutedNow() {
+      try {
+        return typeof ctx.isMuted === "function" && Boolean(ctx.isMuted());
+      } catch {
+        return false;
+      }
+    }
+
+    function isAudioSilent() {
+      return destroyed || paused || isStealthNow() || isMutedNow();
+    }
+
+    function getSeatGender(seat) {
+      try {
+        const pref = win.GameAudio?.getPrefs?.()?.ddzVoiceGender;
+        if (pref === "m" || pref === "f") return pref;
+      } catch { /* ignore */ }
+      const player =
+        getPlayerBySeat(seat) ||
+        (Array.isArray(ctx.players) ? ctx.players[seat] : null);
+      const rawPeerId = player && player.peerId != null ? String(player.peerId) : "";
+      if (rawPeerId) {
+        let hash = 0;
+        for (let i = 0; i < rawPeerId.length; i++) {
+          hash = (hash * 31 + rawPeerId.charCodeAt(i)) | 0;
+        }
+        return Math.abs(hash) % 2 === 1 ? "f" : "m";
+      }
+      return seat % 2 === 1 ? "f" : "m";
+    }
+
+    function playVoice(eventId, seat, priority = 1) {
+      if (!eventId || isAudioSilent()) return false;
+      try {
+        if (!win.GameAudio || typeof win.GameAudio.playVoice !== "function") return false;
+        return Boolean(
+          win.GameAudio.playVoice(eventId, {
+            gender: getSeatGender(seat),
+            priority,
+            channel: "voice",
+            isMuted: ctx.isMuted,
+            isStealth: ctx.isStealth,
+          })
+        );
+      } catch {
+        return false;
+      }
+    }
+
+    function playVoiceChainItems(items, seat, defaultToSeatGender = true) {
+      if (!Array.isArray(items) || items.length === 0 || isAudioSilent()) return;
+      const fallbackGender = defaultToSeatGender ? getSeatGender(seat) : undefined;
+      try {
+        if (!win.GameAudio || typeof win.GameAudio.playVoiceChain !== "function") return;
+        win.GameAudio.playVoiceChain(
+          items.map((item) => {
+            const entry = {
+              eventId: item.eventId,
+              delayMs: item.delayMs,
+              priority: item.priority ?? 1,
+            };
+            const g = item.gender !== undefined ? item.gender : fallbackGender;
+            if (g === "m" || g === "f") entry.gender = g;
+            return entry;
+          }),
+          {
+            channel: "voice",
+            isMuted: ctx.isMuted,
+            isStealth: ctx.isStealth,
+          }
+        );
+      } catch { /* ignore */ }
+    }
+
+    function getPatternVoiceSpec(pat) {
+      if (!pat || !pat.type) return null;
+      switch (pat.type) {
+        case "single":
+          return pat.main >= 3 && pat.main <= 17
+            ? { eventId: `ddz_single_${pat.main}`, priority: 1 }
+            : null;
+        case "pair":
+          return pat.main >= 3 && pat.main <= 15
+            ? { eventId: `ddz_pair_${pat.main}`, priority: 1 }
+            : null;
+        case "triple":
+          return { eventId: "ddz_triple", priority: 1 };
+        case "triple1":
+          return { eventId: "ddz_triple1", priority: 1 };
+        case "triple2":
+          return { eventId: "ddz_triple2", priority: 1 };
+        case "straight":
+          return { eventId: "ddz_straight", priority: 1 };
+        case "double_straight":
+          return { eventId: "ddz_double_straight", priority: 1 };
+        case "plane":
+          return { eventId: "ddz_plane", priority: 1 };
+        case "plane1":
+          return { eventId: "ddz_plane1", priority: 1 };
+        case "plane2":
+          return { eventId: "ddz_plane2", priority: 1 };
+        case "four2":
+          return { eventId: "ddz_four2", priority: 1 };
+        case "four2pair":
+          return { eventId: "ddz_four2pair", priority: 1 };
+        case "bomb":
+          return { eventId: "ddz_bomb", priority: 0 };
+        case "rocket":
+          return { eventId: "ddz_rocket", priority: 0 };
+        default:
+          return null;
+      }
+    }
+
+    function playPatternVoice(pat, cards, seat) {
+      const resolved = pat || analyzePattern(cards);
+      const spec = getPatternVoiceSpec(resolved);
+      if (!spec) return false;
+      return playVoice(spec.eventId, seat, spec.priority);
+    }
+
+    function playPassVoice(seat) {
+      const idx = 1 + Math.floor(Math.random() * 3);
+      return playVoice(`ddz_pass_${idx}`, seat, 1);
+    }
+
+    function playBidVoice(seat, want, score) {
+      if (typeof score === "number" && Number.isFinite(score)) {
+        const clamped = Math.max(0, Math.min(3, Math.floor(score)));
+        return playVoice(`ddz_bid_${clamped}`, seat, 1);
+      }
+      return playVoice(want ? "ddz_bid_yes" : "ddz_bid_0", seat, 1);
+    }
+
+    function consumeAlertEvent(seat) {
+      if (!Array.isArray(hands[seat])) return null;
+      const count = hands[seat].length;
+      if (count !== 1 && count !== 2) return null;
+      const prevLevel = alertedLevelBySeat[seat] || 0;
+      if (prevLevel > 0 && prevLevel <= count) return null;
+      alertedLevelBySeat[seat] = count;
+      alertedSeats.add(seat);
+      playSfx("cardAlert");
+      return count === 1 ? "ddz_alert_1" : "ddz_alert_2";
+    }
+
+    function playAlertVoiceIfNeeded(seat, delayMs = 420) {
+      const eventId = consumeAlertEvent(seat);
+      if (!eventId || isAudioSilent()) return;
+      if (win.GameAudio && typeof win.GameAudio.playVoiceChain === "function") {
+        playVoiceChainItems([{ eventId, delayMs, priority: 0 }], seat, true);
+      } else {
+        playVoice(eventId, seat, 0);
+      }
+    }
+
+    function playPatternAndAlertVoice(pat, cards, seat) {
+      const resolved = pat || analyzePattern(cards);
+      const patSpec = getPatternVoiceSpec(resolved);
+      const isHeavy = Boolean(resolved && (resolved.type === "bomb" || resolved.type === "rocket"));
+      const alertEventId = consumeAlertEvent(seat);
+      if (isAudioSilent()) return;
+      if (patSpec && alertEventId && win.GameAudio && typeof win.GameAudio.playVoiceChain === "function") {
+        playVoiceChainItems(
+          [
+            { eventId: patSpec.eventId, delayMs: 0, priority: patSpec.priority },
+            { eventId: alertEventId, delayMs: isHeavy ? 550 : 420, priority: 0 },
+          ],
+          seat,
+          true
+        );
+        return;
+      }
+      if (patSpec) {
+        playVoice(patSpec.eventId, seat, patSpec.priority);
+      }
+      if (alertEventId) {
+        if (win.GameAudio && typeof win.GameAudio.playVoiceChain === "function") {
+          playVoiceChainItems(
+            [{ eventId: alertEventId, delayMs: isHeavy ? 550 : 420, priority: 0 }],
+            seat,
+            true
+          );
+        } else {
+          playVoice(alertEventId, seat, 0);
+        }
+      }
+    }
+
+    function playGameOverAudio(won, seatForSpring) {
+      if (isAudioSilent()) return;
+      const endEventId = won ? "ddz_win" : "ddz_lose";
+      let hasEndEvent = false;
+      try {
+        hasEndEvent = Boolean(win.GameAudio?.hasEvent?.(endEventId));
+      } catch { /* ignore */ }
+      const springEvent =
+        springType === "spring"
+          ? "ddz_spring"
+          : springType === "anti_spring"
+          ? "ddz_anti_spring"
+          : null;
+      if (springEvent) {
+        if (hasEndEvent && win.GameAudio && typeof win.GameAudio.playVoiceChain === "function") {
+          playVoiceChainItems(
+            [
+              { eventId: springEvent, delayMs: 0, priority: 0, gender: getSeatGender(seatForSpring) },
+              { eventId: endEventId, delayMs: 650, priority: 0 },
+            ],
+            seatForSpring,
+            false
+          );
+        } else {
+          playVoice(springEvent, seatForSpring, 0);
+          if (hasEndEvent) {
+            try {
+              win.GameAudio?.playVoice?.(endEventId, {
+                priority: 0,
+                channel: "voice",
+                isMuted: ctx.isMuted,
+                isStealth: ctx.isStealth,
+              });
+            } catch { /* ignore */ }
+          } else {
+            playSfx(won ? "win" : "lose");
+          }
+        }
+        return;
+      }
+      if (hasEndEvent) {
+        try {
+          win.GameAudio?.playVoice?.(endEventId, {
+            priority: 0,
+            channel: "voice",
+            isMuted: ctx.isMuted,
+            isStealth: ctx.isStealth,
+          });
+        } catch { /* ignore */ }
+      } else {
+        playSfx(won ? "win" : "lose");
+      }
+    }
+
+    function syncDdzBgm() {
+      if (destroyed) return;
+      if (phase === "gameover") {
+        if (lastBgmId !== null) {
+          lastBgmId = null;
+          try {
+            win.GameAudio?.stopBgm?.({ fadeMs: 350 });
+          } catch { /* ignore */ }
+        }
+        return;
+      }
+      if (isStealthNow() || paused) return;
+      const tense =
+        getMultiplier() >= 4 ||
+        hands.some((h) => Array.isArray(h) && h.length > 0 && h.length <= 3);
+      const nextBgm = tense ? "ddz_bgm_tense" : "ddz_bgm_normal";
+      if (nextBgm === lastBgmId) return;
+      lastBgmId = nextBgm;
+      try {
+        win.GameAudio?.setBgm?.(nextBgm, { fadeMs: 500 });
+      } catch { /* ignore */ }
+    }
+
+    function buildAuthBidKey() {
+      if (phase !== "bidding") return "";
+      const summary = [0, 1, 2]
+        .map((s) => {
+          const a = seatLastAction[s];
+          if (!a || a.type !== "bid") return "";
+          return `${s}=${typeof a.score === "number" ? a.score : a.want ? "y" : "n"}`;
+        })
+        .join(",");
+      return `${turn}:${bidPassedCount}:${summary}`;
+    }
+
+    function buildAuthPassKey() {
+      if (phase !== "playing") return "";
+      const passSeats = [0, 1, 2]
+        .filter((s) => seatLastAction[s] && seatLastAction[s].type === "pass")
+        .join(",");
+      return passSeats ? `${turn}:${passStreak}:${passSeats}` : "";
     }
 
     function recordPlayedCards(cards) {
@@ -2136,7 +2427,8 @@
       const refSeat = ctx.mode === "local" ? winnerSeat : mySeat;
       const refIsLandlord = refSeat === landlord;
       const won = ctx.mode === "local" ? true : (landlordWon === refIsLandlord);
-      playSfx(won ? "win" : "lose");
+      syncDdzBgm();
+      playGameOverAudio(won, winnerSeat >= 0 ? winnerSeat : refSeat);
 
       ctx.log(
         `doudizhu.result -> ${landlordWon ? "地主" : "农民"} 获胜！(${springType === "spring" ? "春天 " : springType === "anti_spring" ? "反春天 " : ""}总倍数 ×${mult})`,
@@ -2151,6 +2443,8 @@
     function applyAuthoritativeState(state) {
       if (destroyed || !state || !Array.isArray(state.hands)) return;
       const prevPhase = phase;
+      const prevTurn = turn;
+      const wasHydrated = hasHydratedAuthState;
       const hasServerBombCount = typeof state.bombCount === "number";
       hands = state.hands.map((h) => sortHand(h));
       kitty = Array.isArray(state.kitty) ? state.kitty.slice() : kitty;
@@ -2166,11 +2460,68 @@
       if (typeof state.bidScore === "number") bidScore = state.bidScore;
       if (state.springType) springType = state.springType;
 
-      // 增量同步已出牌到记牌器 & 触发炸弹/王炸特效
-      if (lastPlay && Array.isArray(lastPlay.cards) && lastPlay.cards.length > 0) {
-        const key = `${lastPlay.seat}:${lastPlay.cards.map((c) => c.id).join(",")}`;
-        if (key !== lastSeenAuthPlayKey) {
-          lastSeenAuthPlayKey = key;
+      const playKey =
+        lastPlay && Array.isArray(lastPlay.cards) && lastPlay.cards.length > 0
+          ? `${lastPlay.seat}:${lastPlay.cards.map((c) => c.id).join(",")}`
+          : "";
+      const bidKey = buildAuthBidKey();
+      const passKey = buildAuthPassKey();
+
+      if (!wasHydrated) {
+        hasHydratedAuthState = true;
+        if (playKey) {
+          lastSeenAuthPlayKey = playKey;
+          recordPlayedCards(lastPlay.cards);
+        } else {
+          lastSeenAuthPlayKey = "";
+        }
+        lastSeenAuthBidKey = bidKey;
+        lastSeenAuthPassKey = passKey;
+        alertedLevelBySeat = [0, 0, 0];
+        alertedSeats.clear();
+        for (let s = 0; s < 3; s++) {
+          const cnt = hands[s] ? hands[s].length : 0;
+          if (phase === "playing" && (cnt === 1 || cnt === 2)) {
+            alertedLevelBySeat[s] = cnt;
+            alertedSeats.add(s);
+          }
+        }
+      } else {
+        let didPlayChange = false;
+
+        // 叫牌增量语音
+        if (prevPhase === "bidding" && phase === "bidding") {
+          if (bidKey && bidKey !== lastSeenAuthBidKey) {
+            lastSeenAuthBidKey = bidKey;
+            const prevBidder = (turn + 2) % 3;
+            const bidAct = seatLastAction[prevBidder];
+            if (bidAct && bidAct.type === "bid") {
+              playBidVoice(
+                prevBidder,
+                Boolean(bidAct.want),
+                typeof bidAct.score === "number" ? bidAct.score : undefined
+              );
+            }
+          }
+        } else if (prevPhase === "bidding" && phase === "playing") {
+          lastSeenAuthBidKey = "";
+          lastSeenAuthPassKey = "";
+          if (bidPassedCount >= 3) {
+            playBidVoice(prevTurn, false, undefined);
+          } else if (landlord >= 0) {
+            playBidVoice(
+              landlord,
+              true,
+              useScoreBidding && typeof state.bidScore === "number" ? bidScore : undefined
+            );
+          }
+          playSfx("cardDeal");
+        }
+
+        // 增量同步已出牌到记牌器 & 触发炸弹/王炸特效与语音
+        if (playKey && playKey !== lastSeenAuthPlayKey) {
+          lastSeenAuthPlayKey = playKey;
+          didPlayChange = true;
           recordPlayedCards(lastPlay.cards);
           const pat = lastPlay.pattern || analyzePattern(lastPlay.cards);
           if (pat) {
@@ -2188,21 +2539,43 @@
               playSfx("cardPlay");
             }
           }
-          if (hands[lastPlay.seat] && hands[lastPlay.seat].length > 0 && hands[lastPlay.seat].length <= 2 && !alertedSeats.has(lastPlay.seat)) {
-            alertedSeats.add(lastPlay.seat);
-            playSfx("cardAlert");
+          playPatternAndAlertVoice(pat, lastPlay.cards, lastPlay.seat);
+        } else if (!playKey && phase === "playing") {
+          lastSeenAuthPlayKey = "";
+        }
+
+        // 不出增量语音
+        if (phase === "playing") {
+          if (passKey && passKey !== lastSeenAuthPassKey) {
+            lastSeenAuthPassKey = passKey;
+            const prevActor = (turn + 2) % 3;
+            const prevAct = seatLastAction[prevActor];
+            if (
+              prevAct &&
+              prevAct.type === "pass" &&
+              !(didPlayChange && lastPlay && lastPlay.seat === prevActor)
+            ) {
+              playSfx("cardPass");
+              playPassVoice(prevActor);
+            }
+          } else if (!passKey) {
+            lastSeenAuthPassKey = "";
           }
         }
       }
+
       if (phase === "bidding") {
         publicPlayedMap.clear();
         alertedSeats.clear();
+        alertedLevelBySeat = [0, 0, 0];
         lastSeenAuthPlayKey = "";
+        lastSeenAuthPassKey = "";
         playCounts = [0, 0, 0];
         bombCount = 0;
         springType = null;
         resultDismissed = false;
         if (prevPhase !== "bidding") {
+          lastSeenAuthBidKey = bidKey;
           notifyEconomyMatchStart();
         }
       } else if (phase === "gameover" && prevPhase !== "gameover") {
@@ -2211,9 +2584,11 @@
         else if (springType === "anti_spring") triggerBanner("🌸 反春天！ ×2", "fx-spring");
         const landlordWon = winnerSeat === landlord;
         const myIsLandlord = mySeat === landlord;
-        playSfx(landlordWon === myIsLandlord ? "win" : "lose");
+        syncDdzBgm();
+        playGameOverAudio(landlordWon === myIsLandlord, winnerSeat >= 0 ? winnerSeat : mySeat);
       }
 
+      syncDdzBgm();
       selectedIds.clear();
       resetHints();
       render();
@@ -2236,6 +2611,7 @@
           const score = Math.max(0, Math.min(3, Math.floor(act.score)));
           seatLastAction[act.seat] = { type: "bid", want: score > 0, score };
           bidTurnsDone++;
+          playBidVoice(act.seat, score > 0, score);
           if (score > highestBid) {
             highestBid = score;
             highestBidder = act.seat;
@@ -2264,6 +2640,7 @@
         } else {
           // 经典联机叫地主协议（100% 兼容 { type: "bid", seat, want }）
           seatLastAction[act.seat] = { type: "bid", want: Boolean(act.want) };
+          playBidVoice(act.seat, Boolean(act.want), undefined);
           if (act.want) {
             landlord = act.seat;
             bidScore = 1;
@@ -2339,10 +2716,7 @@
           "info"
         );
 
-        if (hands[act.seat].length > 0 && hands[act.seat].length <= 2 && !alertedSeats.has(act.seat)) {
-          alertedSeats.add(act.seat);
-          playSfx("cardAlert");
-        }
+        playPatternAndAlertVoice(pat, sortedPlayed, act.seat);
 
         if (hands[act.seat].length === 0) {
           finalizeGameOver(act.seat);
@@ -2356,6 +2730,7 @@
         selectedIds.clear();
         resetHints();
         playSfx("cardPass");
+        playPassVoice(act.seat);
         ctx.log(`doudizhu.pass(${seatName(act.seat)}) -> 不出`, "info");
         if (passStreak >= 2) {
           lastPlay = null;
@@ -2366,6 +2741,7 @@
         return;
       }
 
+      syncDdzBgm();
       render();
 
       if (!fromRemote && ctx.mode === "online") {
@@ -2438,6 +2814,7 @@
     if (phase === "bidding" && !isStealthNow()) {
       playSfx("cardDeal");
     }
+    syncDdzBgm();
     scheduleAiIfNeeded();
 
     return {
@@ -2476,11 +2853,14 @@
           dragTouched.clear();
           pausePendingAi();
           clearFxTimers();
-        } else if (phase !== "gameover" && isAiSeat(turn) && (ctx.mode !== "online" || isHost)) {
-          if (pendingAi) startPendingAiTimer();
-          else scheduleAiIfNeeded();
         } else {
-          clearPendingAi();
+          syncDdzBgm();
+          if (phase !== "gameover" && isAiSeat(turn) && (ctx.mode !== "online" || isHost)) {
+            if (pendingAi) startPendingAiTimer();
+            else scheduleAiIfNeeded();
+          } else {
+            clearPendingAi();
+          }
         }
       },
       destroy() {

@@ -68,13 +68,12 @@ const width = (p: Project) => `${Math.min(100, p.currentBp / 100)}%`
 
 <template>
   <div class="section-heading"><div><h2>项目总览</h2><p>统计与工作项数量均按您当前可见范围计算。</p></div><button v-if="can('project.create')" class="primary" @click="openCreate"><Icon name="plus" :size="16" />新建项目</button></div>
-  <div class="pj-toolbar pj-results-toolbar">
+  <div class="pj-toolbar">
     <input v-model.trim="query" class="search" placeholder="搜索项目编码或名称" aria-label="搜索项目" />
     <select v-model="status" aria-label="项目状态"><option value="">全部状态</option><option v-for="(label, key) in projectStatusLabels" :key="key" :value="key">{{ label }}</option><option value="archived">已归档</option></select>
     <span class="spacer"></span>
     <div class="pj-view-toggle" role="group" aria-label="展示方式"><button type="button" :aria-pressed="mode === 'cards'" @click="mode = 'cards'">卡片</button><button type="button" :aria-pressed="mode === 'list'" @click="mode = 'list'">列表</button></div>
   </div>
-  <Transition name="page-view" mode="out-in" appear>
   <p v-if="error" class="pj-error" role="alert">{{ error }} <button class="text-button" @click="load">重试</button></p>
   <div v-else-if="loading && !projects.length" class="panel empty">正在加载项目…</div>
   <div v-else-if="!projects.length" class="panel empty tall"><Icon name="grid" :size="24" /><h3>暂无可访问的项目</h3><p>{{ can('project.create') ? '可以新建项目，或请管理员把您加入已有项目。' : '请联系项目负责人把您加入项目，或联系管理员调整授权。' }}</p></div>
@@ -90,7 +89,6 @@ const width = (p: Project) => `${Math.min(100, p.currentBp / 100)}%`
   <div v-else class="panel table-wrap"><table><thead><tr><th>项目</th><th>负责人</th><th>截止日期</th><th>状态</th><th>进度</th><th>工作项（当前可见范围）</th></tr></thead><tbody>
     <tr v-for="p in projects" :key="p.id" class="clickable-row" tabindex="0" @click="emit('open', p.id)" @keydown.enter="emit('open', p.id)"><td><strong>{{ p.name }}</strong><small>{{ p.code }}</small></td><td>{{ p.ownerName }}</td><td>{{ p.endDate }}</td><td><span :class="['badge', p.archivedAt ? 'archived' : p.status]">{{ p.archivedAt ? '已归档' : projectStatusLabels[p.status] }}</span></td><td><div :class="['pj-progress', { full: p.currentBp >= 10000 }]"><div class="pj-progress-bar"><span :style="{ width: width(p) }"></span></div>{{ formatBp(p.currentBp) }}</div></td><td>{{ p.visibleWork }}<small>未完成 {{ p.visibleOpen }} · 逾期 {{ p.visibleOverdue }}</small></td></tr>
   </tbody></table></div>
-  </Transition>
   <Pagination v-if="total > pageSize" v-model:page="page" v-model:page-size="pageSize" :total="total" label="项目" />
 
   <SpringModal :open="createOpen" :locked="saving" @close="createOpen = false">

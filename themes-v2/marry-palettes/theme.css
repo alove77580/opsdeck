@@ -1,0 +1,57 @@
+/* 作者：marry；整理迁移：2026-12-31。 */
+/* 十三组渐变背景与图表配色应用规则（依赖宿主写入的 --desktop-background、--background-chart-* 等变量）。 */
+:root[data-palette-pack="marry-palettes"] #app > .rust-desktop[data-background-palette] {
+  --background-inset: min(46vw, 46vh);
+}
+
+:root[data-palette-pack="marry-palettes"] #app > .rust-desktop[data-background-palette] .liquid-landscape {
+  background: var(--desktop-background);
+}
+
+:root[data-palette-pack="marry-palettes"] #app > .rust-desktop[data-background-palette]:not([data-liquid-renderer=webgl]) .liquid-landscape {
+  opacity: .97;
+}
+
+:root[data-palette-pack="marry-palettes"] #app > .rust-desktop[data-background-palette] .rust-business .main {
+  background: transparent;
+}
+
+:root[data-palette-pack="marry-palettes"] #app > .rust-desktop[data-background-palette] :is(.landscape-orb, .landscape-ridge) {
+  display: none;
+}
+
+:root[data-palette-pack="marry-palettes"][data-rust-glass=reduced] #app > .rust-desktop[data-background-palette] .liquid-landscape {
+  opacity: 1;
+}
+
+/* 趋势图与资源指示色跟随当前所选背景配色联动。 */
+:root[data-palette-pack="marry-palettes"] #app > .rust-desktop[data-background-palette] .release-dashboard .dashboard-trend {
+  --trend-start: var(--background-chart-start, #8fc8cc);
+  --trend-end: var(--background-chart-end, #6fa6bd);
+  --trend-mid: var(--background-chart-mid, #b9d9cc);
+  --trend-glow: var(--background-chart-glow, #f3dba5);
+  --trend-success: color-mix(in srgb, var(--trend-end) 92%, var(--text-1));
+  --trend-failed: color-mix(in srgb, #cf7589 50%, var(--trend-start));
+  --trend-other: color-mix(in srgb, var(--trend-mid) 72%, var(--text-3));
+}
+
+:root[data-palette-pack="marry-palettes"] #app > .rust-desktop[data-background-palette] .release-dashboard .legend-success {
+  background: linear-gradient(145deg, var(--background-chart-start, #8fc8cc), var(--background-chart-mid, #b9d9cc) 45%, var(--background-chart-end, #6fa6bd) 72%, var(--background-chart-glow, #f3dba5));
+}
+
+:root[data-palette-pack="marry-palettes"] #app > .rust-desktop[data-background-palette] .release-dashboard .resource-distribution > span {
+  background: linear-gradient(90deg, var(--background-chart-start, var(--ok)), var(--background-chart-end, var(--ok)));
+}
+
+/* 水珠融合高光与侧栏选中光环同步取用当前背景色板。 */
+:root[data-palette-pack="marry-palettes"] #app > .rust-desktop[data-background-palette] .liquid-fusion-tint {
+  stop-color: color-mix(in srgb, var(--background-chart-mid, #c4e8ed) 38%, #edfaff);
+}
+
+:root[data-palette-pack="marry-palettes"] #app > .rust-desktop[data-background-palette] .liquid-fusion-shade {
+  stop-color: color-mix(in srgb, var(--background-chart-end, #a4cddc) 48%, #e3f6fb);
+}
+
+:root[data-palette-pack="marry-palettes"][data-rust-theme=dark] #app > .rust-desktop[data-background-palette] .liquid-fusion-tint {
+  stop-color: color-mix(in srgb, var(--background-chart-mid, #537b8a) 35%, #496977);
+}

@@ -6,6 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const fmt = require('./plugin-format-v2.cjs');
+const themeFmt = require('./theme-format-v2.cjs');
 const security = require('./update-security.cjs');
 const notes = require('./desktop-release-notes.cjs');
 const root = path.resolve(__dirname, '..');
@@ -234,6 +235,158 @@ async function preparePlugins(output, channel = 'stable', pluginFilter = '') {
   console.log(`已准备 ${plugins.length} 个签名开源插件（${modeNote}）：${target}`);
   return target;
 }
+async function fetchLatestThemeRelease(channel, repoName = repo) {
+  const api = `https://api.github.com/repos/${repoName}`;
+  const secret = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || (() => {
+    const res = spawnSync('gh', ['auth', 'token'], { encoding: 'utf8', windowsHide: true });
+    return res.status === 0 ? res.stdout.trim() : '';
+  })();
+  const headers = { Accept: 'application/vnd.github+json', 'User-Agent': 'OpsDeck-Release' };
+  if (secret) headers.Authorization = `Bearer ${secret}`;
+  const releases = [];
+  for (let page = 1; page <= 10; page++) {
+    const res = await fetch(`${api}/releases?per_page=100&page=${page}`, { headers, signal: AbortSignal.timeout(30000) });
+    if (!res.ok) throw Error(`读取已发布主题 Release 失败（HTTP ${res.status}）`);
+    const batch = await res.json();
+    releases.push(...batch);
+    if (batch.length < 100) break;
+  }
+  return releases
+    .filter(item => !item.draft && item.tag_name.startsWith('themes-v') && item.prerelease === (channel === 'beta'))
+    .sort((a, b) => b.published_at.localeCompare(a.published_at))[0] || null;
+}
+async function prepareThemes(output, channel = 'stable', themeFilter = '') {
+  if (!['stable', 'beta'].includes(channel)) throw Error('发布通道必须为 stable 或 beta');
+  const rawFilter = String(themeFilter || '').trim();
+  const isAll = !rawFilter || rawFilter.toLowerCase() === 'all';
+  const selectedDirs = isAll ? [] : [...new Set(rawFilter.split(/[\s,，]+/).map(item => item.trim()).filter(Boolean))];
+  for (const name of selectedDirs) {
+    if (!themeFmt.ID.test(name) || !fs.existsSync(path.join(root, 'themes-v2', name, 'theme.json'))) {
+      throw Error(`指定的主题目录无效或不存在：${name}`);
+    }
+  }
+  const privateKey = key('plugin');
+  const publicKey = fs.readFileSync(path.join(root, 'scripts/plugin-public.pem'));
+  const tools = require('./theme-tools-v2.cjs');
+  const target = safeDirectory(output), themes = [];
+  const selectedIds = new Set();
+  const candidates = selectedDirs.length > 0 ? selectedDirs.sort((a, b) => a.localeCompare(b)) : tools.listThemes();
+  for (const name of candidates) {
+    if (!fs.existsSync(path.join(root, 'themes-v2', name, 'theme.json'))) continue;
+    const pkg = tools.build(name);
+    const manifest = pkg.manifest;
+    const assetBase = `${manifest.id}-${manifest.version}`;
+    const asset = `${assetBase}.ostp`;
+    const release = {
+      manifest,
+      url: `themes/${manifest.id}/versions/${manifest.version}/package.ostp`,
+      asset,
+      size: pkg.raw.length,
+      sha256: themeFmt.sha256(pkg.raw),
+      revoked: false,
+    };
+    if (manifest.preview) {
+      const previewAsset = themeFmt.previewAssetName(manifest);
+      fs.writeFileSync(path.join(target, previewAsset), pkg.files.get(manifest.preview));
+      release.previewAsset = previewAsset;
+    }
+    fs.writeFileSync(path.join(target, asset), pkg.raw);
+    write(target, `${assetBase}.release.json`, sign({ schemaVersion: 1, kind: 'theme-release', ...release }, privateKey));
+    themes.push(release);
+    selectedIds.add(manifest.id);
+  }
+  if (!themes.length) throw Error('未找到可发布的主题扩展包');
+  let carriedCount = 0;
+  if (selectedDirs.length > 0) {
+    const channelLabel = channel === 'beta' ? '测试版' : '稳定版';
+    const catalogName = channel === 'beta' ? 'themes-catalog-beta.json' : 'themes-catalog.json';
+    const previous = await fetchLatestThemeRelease(channel, repo);
+    if (previous) {
+      const catAsset = previous.assets.find(item => item.name === catalogName);
+      if (!catAsset) throw Error(`上一${channelLabel}发布 ${previous.tag_name} 缺少 ${catalogName}`);
+      const oldCatalog = themeFmt.verify(JSON.parse((await downloadReleaseAssetBytes(catAsset, repo)).toString('utf8')), publicKey);
+      if (oldCatalog.schemaVersion !== 1 || oldCatalog.kind !== 'theme-catalog' || oldCatalog.channel !== channel || !Array.isArray(oldCatalog.themes)) {
+        throw Error(`上一${channelLabel}主题目录格式无效`);
+      }
+      for (const oldItem of oldCatalog.themes) {
+        if (selectedIds.has(oldItem.manifest.id)) continue;
+        if (oldItem.revoked) {
+          themes.push(oldItem);
+          carriedCount++;
+          continue;
+        }
+        const manifest = themeFmt.manifest(oldItem.manifest);
+        const assetBase = `${manifest.id}-${manifest.version}`;
+        const ostpName = `${assetBase}.ostp`;
+        const relName = `${assetBase}.release.json`;
+        if (oldItem.asset !== ostpName || oldItem.url !== `themes/${manifest.id}/versions/${manifest.version}/package.ostp`) {
+          throw Error(`沿用${channelLabel}主题 ${assetBase} 目录地址无效`);
+        }
+        const ostpAsset = previous.assets.find(item => item.name === ostpName);
+        const relAsset = previous.assets.find(item => item.name === relName);
+        if (!ostpAsset || !relAsset) throw Error(`上一${channelLabel}缺少主题 ${assetBase} 附件，无法安全沿用`);
+        const ostpBytes = await downloadReleaseAssetBytes(ostpAsset, repo);
+        const unpacked = themeFmt.unpack(ostpBytes);
+        if (ostpBytes.length !== oldItem.size || themeFmt.sha256(ostpBytes) !== oldItem.sha256 || JSON.stringify(unpacked.manifest) !== JSON.stringify(manifest)) {
+          throw Error(`沿用${channelLabel}主题 ${ostpName} 校验失败`);
+        }
+        const relBytes = await downloadReleaseAssetBytes(relAsset, repo);
+        const relVerified = themeFmt.verify(JSON.parse(relBytes.toString('utf8')), publicKey);
+        if (
+          relVerified.schemaVersion !== 1 ||
+          relVerified.kind !== 'theme-release' ||
+          relVerified.url !== oldItem.url ||
+          relVerified.asset !== oldItem.asset ||
+          relVerified.previewAsset !== oldItem.previewAsset ||
+          relVerified.size !== oldItem.size ||
+          relVerified.sha256 !== oldItem.sha256 ||
+          relVerified.revoked !== false ||
+          JSON.stringify(relVerified.manifest) !== JSON.stringify(manifest)
+        ) {
+          throw Error(`沿用${channelLabel}主题 ${relName} 校验失败`);
+        }
+        if (manifest.preview) {
+          const expectedPreview = themeFmt.previewAssetName(manifest);
+          if (oldItem.previewAsset !== expectedPreview) throw Error(`沿用${channelLabel}主题 ${assetBase} 预览图附件名无效`);
+          const previewEntry = previous.assets.find(item => item.name === expectedPreview);
+          if (!previewEntry) throw Error(`上一${channelLabel}缺少主题预览图 ${expectedPreview}，无法安全沿用`);
+          const previewBytes = await downloadReleaseAssetBytes(previewEntry, repo);
+          if (!previewBytes.equals(unpacked.files.get(manifest.preview))) {
+            throw Error(`沿用${channelLabel}主题预览图 ${expectedPreview} 校验失败`);
+          }
+          fs.writeFileSync(path.join(target, expectedPreview), previewBytes);
+        } else if (oldItem.previewAsset !== undefined) {
+          throw Error(`沿用${channelLabel}主题 ${assetBase} 存在未声明的预览图附件`);
+        }
+        fs.writeFileSync(path.join(target, ostpName), ostpBytes);
+        fs.writeFileSync(path.join(target, relName), relBytes);
+        themes.push(oldItem);
+        carriedCount++;
+      }
+    } else {
+      console.log(`提示：当前 ${channel} 通道尚无历史主题发布，将仅发布所选主题。`);
+    }
+  }
+  themes.sort((a, b) => a.manifest.id.localeCompare(b.manifest.id));
+  const revision = Date.now(), tag = `themes-v${revision}${channel === 'beta' ? '-beta' : ''}`;
+  const catalog = { schemaVersion: 1, kind: 'theme-catalog', revision, channel, publishedAt: new Date().toISOString(), themes };
+  write(target, channel === 'beta' ? 'themes-catalog-beta.json' : 'themes-catalog.json', sign(catalog, privateKey));
+  const plan = {
+    kind: 'themes',
+    tag,
+    channel,
+    repository: repo,
+    revision,
+    ...(selectedDirs.length > 0 ? { selectedThemes: [...selectedIds].sort() } : {}),
+  };
+  write(target, 'release-plan.json', plan);
+  verifyPrepared(target, plan);
+  const modeNote = selectedDirs.length === 0
+    ? '全量'
+    : `${channel} 更新：${selectedDirs.join(', ')}，沿用线上 ${carriedCount} 款`;
+  console.log(`已准备 ${themes.length} 个签名主题扩展包（${modeNote}）：${target}`);
+  return target;
+}
 function token() {
   if (process.env.GITHUB_TOKEN || process.env.GH_TOKEN) return process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
   const result = spawnSync('gh', ['auth', 'token'], { encoding: 'utf8', windowsHide: true });
@@ -280,6 +433,35 @@ async function publish(directory) {
         if (!updated || item.revoked && !updated.revoked || fmt.compareVersion(updated.manifest.version,item.manifest.version) < 0 || updated.manifest.version === item.manifest.version && updated.sha256 !== item.sha256) throw Error(`插件 ${item.manifest.id} 存在撤回、降级或同版本替换冲突，请增加版本或明确处理撤回目录`);
       }
     }
+  } else if (plan.kind === 'themes') {
+    // 主题目录同样不得意外撤回已有项、复活撤回项或替换同版本内容。
+    const releases = [];
+    for (let page = 1; page <= 10; page++) {
+      const batch = await request(`${api}/releases?per_page=100&page=${page}`);
+      releases.push(...batch);
+      if (batch.length < 100) break;
+    }
+    const previous = releases.filter(item => !item.draft && item.tag_name.startsWith('themes-v') && item.prerelease === (plan.channel === 'beta')).sort((a,b) => b.published_at.localeCompare(a.published_at))[0];
+    if (previous) {
+      const name = plan.channel === 'beta' ? 'themes-catalog-beta.json' : 'themes-catalog.json';
+      const asset = previous.assets.find(item => item.name === name);
+      if (!asset || !asset.browser_download_url.startsWith(`https://github.com/${repo}/releases/download/`)) throw Error('已发布主题目录不可确认，停止发布');
+      let old, failure;
+      for (const address of [`https://gh-proxy.com/${asset.browser_download_url}`,asset.browser_download_url]) {
+        try {
+          const response = await fetch(address,{ signal: AbortSignal.timeout(15000) });
+          if (!response.ok) throw Error('读取上次主题目录失败');
+          old = themeFmt.verify(await response.json(),fs.readFileSync(path.join(root,'scripts/plugin-public.pem'))); break;
+        } catch (error) { failure=error; }
+      }
+      if (!old) throw failure;
+      const next = themeFmt.verify(json(path.join(directory,name)),fs.readFileSync(path.join(root,'scripts/plugin-public.pem')));
+      if (next.revision <= old.revision || old.channel !== next.channel || old.kind !== 'theme-catalog' || next.kind !== 'theme-catalog') throw Error('主题目录版本倒退、类型或通道不一致');
+      for (const item of old.themes) {
+        const updated = next.themes.find(entry => entry.manifest.id === item.manifest.id);
+        if (!updated || item.revoked && !updated.revoked || themeFmt.compareVersion(updated.manifest.version,item.manifest.version) < 0 || updated.manifest.version === item.manifest.version && updated.sha256 !== item.sha256) throw Error(`主题 ${item.manifest.id} 存在撤回、降级或同版本替换冲突，请增加版本或明确处理撤回目录`);
+      }
+    }
   }
   // 禁止覆盖已存在的版本；失败草稿也需要管理员检查后处理。
   const existing = await fetch(`${api}/releases/tags/${encodeURIComponent(plan.tag)}`, { headers: { Authorization: `Bearer ${secret}`, Accept: 'application/vnd.github+json' } });
@@ -290,7 +472,11 @@ async function publish(directory) {
       ? (plan.extraFiles?.length ? '开源私有部署服务端发布包，包含 Linux amd64 / arm64 Docker 更新包及飞牛 fnOS 原生 .fpk 安装包（x86 / arm，当前为未签名手动安装包）。' : '开源私有部署 Docker 更新包，仅包含 Linux amd64 / arm64 后端与 Web 工作台。')
     : plan.kind === 'plugins' && Array.isArray(plan.selectedPlugins) && plan.selectedPlugins.length > 0
       ? `${plan.channel === 'beta' ? '测试版' : '稳定版'}通道更新签名插件：${plan.selectedPlugins.join('、')}（其余已上线插件沿用上一${plan.channel === 'beta' ? '测试版' : '稳定版'}原包）。`
-      : '完整签名插件目录与独立开源插件包。';
+      : plan.kind === 'themes'
+        ? (Array.isArray(plan.selectedThemes) && plan.selectedThemes.length > 0
+          ? `${plan.channel === 'beta' ? '测试版' : '稳定版'}通道更新签名主题扩展包：${plan.selectedThemes.join('、')}（其余已上线主题沿用上一${plan.channel === 'beta' ? '测试版' : '稳定版'}原包）。`
+          : '完整签名主题扩展包目录与纯静态主题包（.ostp）。')
+        : '完整签名插件目录与独立开源插件包。';
   const release = await request(`${api}/releases`, 'POST', { tag_name: plan.tag, target_commitish: process.env.GITHUB_SHA || 'main', name: plan.tag, draft: true, prerelease: plan.channel === 'beta', body });
   try {
     for (const name of fs.readdirSync(directory).filter(name => name !== 'release-plan.json')) {
@@ -366,6 +552,51 @@ function verifyPrepared(directory, plan = json(path.join(directory, 'release-pla
       const raw = fs.readFileSync(path.join(directory,name+'.opsp'));
       if (raw.length !== release.size || fmt.sha256(raw) !== release.sha256 || JSON.stringify(fmt.unpack(raw).manifest) !== JSON.stringify(manifest)) throw Error('插件包内容与签名不一致');
     }
+  } else if (plan.kind === 'themes') {
+    if (plan.tag !== `themes-v${plan.revision}${plan.channel === 'beta' ? '-beta' : ''}`) throw Error('主题发布标签无效');
+    const catalog = readSigned(plan.channel === 'beta' ? 'themes-catalog-beta.json' : 'themes-catalog.json','plugin-public.pem');
+    if (catalog.schemaVersion !== 1 || catalog.kind !== 'theme-catalog' || catalog.channel !== plan.channel || catalog.revision !== plan.revision || !Array.isArray(catalog.themes) || !catalog.themes.length) throw Error('主题目录与发布计划不一致');
+    const seenIds = new Set();
+    for (const item of catalog.themes) {
+      const id = item?.manifest?.id;
+      if (!id || seenIds.has(id)) throw Error('主题目录存在重复或无效 ID');
+      seenIds.add(id);
+    }
+    if (plan.selectedThemes !== undefined) {
+      if (!Array.isArray(plan.selectedThemes) || !plan.selectedThemes.length) throw Error('主题更新计划的 selectedThemes 列表无效');
+      for (const id of plan.selectedThemes) if (!catalog.themes.some(item => item.manifest.id === id)) throw Error(`主题目录缺少计划更新的主题：${id}`);
+    }
+    for (const release of catalog.themes) {
+      if (release.revoked) continue;
+      const manifest = themeFmt.manifest(release.manifest), name = `${manifest.id}-${manifest.version}`;
+      const expectedAsset = `${name}.ostp`, expectedUrl = `themes/${manifest.id}/versions/${manifest.version}/package.ostp`;
+      if (release.asset !== expectedAsset || release.url !== expectedUrl) throw Error(`主题附件路径无效：${name}`);
+      const signed = readSigned(name+'.release.json','plugin-public.pem');
+      if (
+        signed.schemaVersion !== 1 ||
+        signed.kind !== 'theme-release' ||
+        signed.url !== release.url ||
+        signed.asset !== release.asset ||
+        signed.previewAsset !== release.previewAsset ||
+        signed.size !== release.size ||
+        signed.sha256 !== release.sha256 ||
+        signed.revoked !== false ||
+        JSON.stringify(signed.manifest) !== JSON.stringify(manifest)
+      ) throw Error('主题发布签名与目录不一致');
+      expected.add(expectedAsset);
+      const raw = fs.readFileSync(path.join(directory, expectedAsset));
+      const unpacked = themeFmt.unpack(raw);
+      if (raw.length !== release.size || themeFmt.sha256(raw) !== release.sha256 || JSON.stringify(unpacked.manifest) !== JSON.stringify(manifest)) throw Error('主题包内容与签名不一致');
+      if (manifest.preview) {
+        const expectedPreview = themeFmt.previewAssetName(manifest);
+        if (release.previewAsset !== expectedPreview) throw Error(`主题预览图附件名无效：${name}`);
+        expected.add(expectedPreview);
+        const previewBytes = fs.readFileSync(path.join(directory, expectedPreview));
+        if (!previewBytes.equals(unpacked.files.get(manifest.preview))) throw Error(`主题预览图与包内文件不一致：${expectedPreview}`);
+      } else if (release.previewAsset !== undefined) {
+        throw Error(`主题包含未声明的预览图字段：${name}`);
+      }
+    }
   } else throw Error('发布类型无效');
   for (const name of fs.readdirSync(directory)) {
     const stat = fs.lstatSync(path.join(directory,name));
@@ -373,12 +604,13 @@ function verifyPrepared(directory, plan = json(path.join(directory, 'release-pla
   }
   return true;
 }
-module.exports = { prepareDesktop, prepareServer, preparePlugins, publish, sign, describe, verifyPrepared };
+module.exports = { prepareDesktop, prepareServer, preparePlugins, prepareThemes, publish, sign, describe, verifyPrepared };
 if (require.main === module) (async () => {
   const [action, input, output, channel] = process.argv.slice(2);
   if (action === 'prepare-desktop') prepareDesktop(path.resolve(input), path.resolve(output), channel || 'stable');
   else if (action === 'prepare-server') prepareServer(path.resolve(input), path.resolve(output), channel || 'stable');
   else if (action === 'prepare-plugins') await preparePlugins(path.resolve(input), output || 'stable', channel || '');
+  else if (action === 'prepare-themes') await prepareThemes(path.resolve(input), output || 'stable', channel || '');
   else if (action === 'publish') await publish(path.resolve(input));
-  else throw Error('用法：prepare-desktop <双平台产物目录> <新暂存目录> [stable|beta]；prepare-plugins <新暂存目录> [stable|beta] [插件目录名,逗号分隔或 all]；publish <暂存目录>');
+  else throw Error('用法：prepare-desktop <双平台产物目录> <新暂存目录> [stable|beta]；prepare-plugins <新暂存目录> [stable|beta] [插件目录名,逗号分隔或 all]；prepare-themes <新暂存目录> [stable|beta] [主题目录名,逗号分隔或 all]；publish <暂存目录>');
 })().catch(error => { console.error(error.message); process.exitCode = 1; });

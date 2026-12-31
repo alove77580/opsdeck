@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" fill="none">
+  <defs>
+    <linearGradient id="nightSky" x1="0" y1="0" x2="640" y2="360" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#141a2e"/>
+      <stop offset="50%" stop-color="#1b2640"/>
+      <stop offset="100%" stop-color="#271b2b"/>
+    </linearGradient>
+    <radialGradient id="lanternGlow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0%" stop-color="#ffb85c" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#e34d38" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="lanternBody" cx="0.45" cy="0.4" r="0.6">
+      <stop offset="0%" stop-color="#ff934c"/>
+      <stop offset="55%" stop-color="#d8342a"/>
+      <stop offset="100%" stop-color="#8c1614"/>
+    </radialGradient>
+    <radialGradient id="fwGlow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0%" stop-color="#ffe7a3" stop-opacity="0.5"/>
+      <stop offset="100%" stop-color="#f79f59" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="snowGlow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0%" stop-color="#a8e6f7" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#61b5cf" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="640" height="360" fill="url(#nightSky)"/>
+
+  <!-- 氛围辉光（背景层） -->
+  <circle cx="136" cy="148" r="92" fill="url(#lanternGlow)"/>
+  <circle cx="326" cy="128" r="88" fill="url(#fwGlow)"/>
+  <circle cx="516" cy="166" r="88" fill="url(#snowGlow)"/>
+
+  <!-- 左：灯笼迎春 -->
+  <g transform="translate(136, 138)">
+    <line x1="0" y1="-58" x2="0" y2="-32" stroke="#f0c46c" stroke-width="2"/>
+    <rect x="-14" y="-34" width="28" height="6" rx="2" fill="#f0c46c"/>
+    <ellipse cx="0" cy="0" rx="34" ry="28" fill="url(#lanternBody)" stroke="#f6c76c" stroke-width="1"/>
+    <ellipse cx="0" cy="0" rx="16" ry="28" stroke="#f7cb75" stroke-opacity="0.5" stroke-width="1"/>
+    <rect x="-12" y="27" width="24" height="5" rx="2" fill="#f0c46c"/>
+    <line x1="0" y1="32" x2="0" y2="62" stroke="#e8b85b" stroke-width="2"/>
+    <line x1="-4" y1="42" x2="-7" y2="60" stroke="#e25144" stroke-width="1.5"/>
+    <line x1="4" y1="42" x2="7" y2="60" stroke="#e25144" stroke-width="1.5"/>
+    <circle cx="-48" cy="-22" r="2.2" fill="#ffe29a"/>
+    <circle cx="44" cy="-34" r="1.8" fill="#ffe29a"/>
+    <circle cx="52" cy="18" r="2" fill="#ffbe73"/>
+  </g>
+
+  <!-- 中：星河礼花 -->
+  <g transform="translate(326, 128)" stroke-linecap="round">
+    <line x1="0" y1="-10" x2="0" y2="-48" stroke="#ffe5a3" stroke-width="2"/>
+    <line x1="8" y1="-8" x2="36" y2="-36" stroke="#ffbd7a" stroke-width="2"/>
+    <line x1="10" y1="0" x2="48" y2="0" stroke="#f79680" stroke-width="2"/>
+    <line x1="8" y1="8" x2="34" y2="34" stroke="#ffe5a3" stroke-width="1.8"/>
+    <line x1="0" y1="10" x2="0" y2="44" stroke="#9cd6ff" stroke-width="1.8"/>
+    <line x1="-8" y1="8" x2="-34" y2="34" stroke="#ffe5a3" stroke-width="1.8"/>
+    <line x1="-10" y1="0" x2="-48" y2="0" stroke="#c3a6ff" stroke-width="2"/>
+    <line x1="-8" y1="-8" x2="-36" y2="-36" stroke="#ffda8f" stroke-width="2"/>
+    <circle cx="0" cy="-54" r="2.5" fill="#fff7d6"/>
+    <circle cx="42" cy="-42" r="2" fill="#ffe0a6"/>
+    <circle cx="56" cy="0" r="2.2" fill="#ffb8a6"/>
+    <circle cx="-42" cy="-42" r="2" fill="#fff7d6"/>
+    <circle cx="-55" cy="2" r="2" fill="#d9c6ff"/>
+    <circle cx="0" cy="0" r="5" fill="#fff8de"/>
+  </g>
+
+  <!-- 右：雪晶冬青 -->
+  <g transform="translate(516, 152)">
+    <g stroke="#d4f4ff" stroke-width="2.4" stroke-linecap="round">
+      <line x1="0" y1="-38" x2="0" y2="38"/>
+      <line x1="-33" y1="-19" x2="33" y2="19"/>
+      <line x1="-33" y1="19" x2="33" y2="-19"/>
+      <path d="M-8 -28 L0 -20 L8 -28 M-8 28 L0 20 L8 28"/>
+      <path d="M-24 -6 L-17 -10 L-19 -18 M24 6 L17 10 L19 18"/>
+      <path d="M-24 6 L-17 10 L-19 18 M24 -6 L17 -10 L19 -18"/>
+    </g>
+    <g transform="translate(26, 28)">
+      <ellipse cx="-10" cy="2" rx="12" ry="6" transform="rotate(-24 -10 2)" fill="#3b8e64"/>
+      <ellipse cx="10" cy="2" rx="12" ry="6" transform="rotate(24 10 2)" fill="#2e7350"/>
+      <circle cx="-3" cy="-2" r="4.2" fill="#df3d47"/>
+      <circle cx="4" cy="-2" r="4.2" fill="#e8545c"/>
+      <circle cx="0.5" cy="4" r="4.2" fill="#c72a34"/>
+    </g>
+  </g>
+
+  <!-- 前景半透明界面示意条，展示粒子不压字层级 -->
+  <rect x="44" y="246" width="552" height="86" rx="20" fill="#101b2d" fill-opacity="0.72" stroke="#d9edff" stroke-opacity="0.28"/>
+  <text x="68" y="278" fill="#f3f8ff" font-family="system-ui, sans-serif" font-size="14" font-weight="600">节日粒子重绘版 · marry</text>
+  <text x="68" y="302" fill="#b7cae0" font-family="system-ui, sans-serif" font-size="11">灯笼迎春 · 星河礼花 · 粽叶清风 · 桂月花雨 · 红金华彩 · 南瓜夜游 · 雪晶冬青</text>
+  <rect x="456" y="272" width="116" height="28" rx="14" fill="#d9edff" fill-opacity="0.14" stroke="#d9edff" stroke-opacity="0.34"/>
+  <text x="514" y="290" text-anchor="middle" fill="#eaf6ff" font-family="system-ui, sans-serif" font-size="11" font-weight="600">z-index: -1 不压字</text>
+</svg>
