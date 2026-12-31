@@ -11,15 +11,18 @@ const props = defineProps<{
   paused: boolean
   muted: boolean
   stealth: boolean
+  hideFallback?: boolean
 }>()
 
 const emit = defineEmits<{
   'fallback-classic': [packId: OfflinePackId]
   'status-change': [status: PackStatus | null, packId: OfflinePackId]
   'toggle-stealth': []
+  'custom-message': [msg: Record<string, unknown>]
 }>()
 
 const packConfig = computed(() => OFFLINE_PACKS[props.packId])
+const showFallbackButton = computed(() => !props.hideFallback && packConfig.value.allowFallbackClassic !== false)
 
 const packsApi = window.opsdeckPlugin?.packs
 const storageApi = window.opsdeckPlugin?.storage
@@ -575,6 +578,20 @@ async function handleImportFileChange(e: Event): Promise<void> {
   }
 }
 
+function postToIframe(payload: Record<string, unknown>): boolean {
+  if (disposed || !showIframe.value) return false
+  const win = iframeRef.value?.contentWindow
+  if (!win) return false
+  try {
+    win.postMessage(payload, window.location.origin)
+    return true
+  } catch {
+    return false
+  }
+}
+
+defineExpose({ postToIframe })
+
 function onWindowMessage(e: MessageEvent): void {
   if (disposed) return
   if (e.origin !== window.location.origin) return
@@ -585,6 +602,10 @@ function onWindowMessage(e: MessageEvent): void {
   if (msg.packId !== currentPackId) return
   if (msg.type === 'opsdeck-pack-escape') {
     emit('toggle-stealth')
+    return
+  }
+  if (typeof msg.type === 'string' && (msg.type.startsWith('ddz:') || msg.type.startsWith(`${currentPackId}:`))) {
+    emit('custom-message', msg as Record<string, unknown>)
     return
   }
   if (msg.type !== 'opsdeck-pack-save') return
@@ -697,6 +718,7 @@ onBeforeUnmount(() => {
           {{ drawerOpen ? '返回游戏' : '资源管理' }}
         </button>
         <button
+          v-if="showFallbackButton"
           type="button"
           class="ide-btn mini-btn"
           @click="emit('fallback-classic', currentPackId)"
@@ -878,6 +900,7 @@ onBeforeUnmount(() => {
             />
 
             <button
+              v-if="showFallbackButton"
               type="button"
               class="ide-btn"
               @click="emit('fallback-classic', currentPackId)"

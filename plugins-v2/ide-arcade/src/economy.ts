@@ -7,6 +7,7 @@ export const CHECKIN_REWARDS = [60, 80, 100, 120, 150, 180, 260] as const
 export const SOLO_WIN_REWARD = { casual: 20, standard: 30, challenge: 40 } as const
 export const SOLO_DAILY_CAP = 200
 export const ONLINE_BASE_STAKE = 50
+export const DOUDIZHU_ONLINE_LANDLORD_MULTIPLIER = 2
 
 export const HELPER_COSTS = {
   doudizhu_tracker: { round: 30, day: 120, week: 600, unlockWins: 20, unlockBalance: 1500 },
@@ -527,7 +528,8 @@ export function settleMatchBeans(
     outcome: 'win' | 'draw' | 'loss'
     isOnline: boolean
     score?: number
-    difficulty?: SoloDifficulty
+    difficulty?: SoloDifficulty | 'master'
+    role?: 'landlord' | 'peasant'
     now?: number
   }
 ): {
@@ -557,14 +559,20 @@ export function settleMatchBeans(
 
   let delta = 0
   if (params.isOnline) {
+    const stakeMultiplier =
+      params.gameKey === 'doudizhu' && params.role === 'landlord'
+        ? DOUDIZHU_ONLINE_LANDLORD_MULTIPLIER
+        : 1
+    const stake = ONLINE_BASE_STAKE * stakeMultiplier
     if (params.outcome === 'win') {
-      delta = ONLINE_BASE_STAKE
+      delta = stake
     } else if (params.outcome === 'loss') {
-      const target = Math.max(DEBT_LIMIT, next.balance - ONLINE_BASE_STAKE)
+      const target = Math.max(DEBT_LIMIT, next.balance - stake)
       delta = target - next.balance
     }
   } else if (params.outcome === 'win') {
-    const diff: SoloDifficulty = params.difficulty ?? 'standard'
+    const diff: SoloDifficulty =
+      params.difficulty === 'master' ? 'challenge' : (params.difficulty ?? 'standard')
     const baseReward = SOLO_WIN_REWARD[diff] ?? SOLO_WIN_REWARD.standard
     const remaining = Math.max(0, SOLO_DAILY_CAP - next.dailySoloEarned)
     delta = Math.min(baseReward, remaining)
@@ -575,7 +583,13 @@ export function settleMatchBeans(
   if (delta !== 0) {
     const modeLabel = params.isOnline ? '联机' : '单人'
     const resultLabel = params.outcome === 'win' ? '胜利' : params.outcome === 'loss' ? '失利' : '平局'
-    pushHistory(next, delta, `${modeLabel}${resultLabel}（${params.gameKey}）`, now)
+    const roleSuffix =
+      params.gameKey === 'doudizhu' && params.isOnline && params.role
+        ? params.role === 'landlord'
+          ? '·地主'
+          : '·农民'
+        : ''
+    pushHistory(next, delta, `${modeLabel}${resultLabel}（${params.gameKey}${roleSuffix}）`, now)
   }
 
   const unlockedAchievements = evaluateAchievements(next, now)

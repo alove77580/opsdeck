@@ -9,6 +9,24 @@ import EconomyUndoConfirm from './EconomyUndoConfirm.vue'
 import { type EconomyTab, type LoanDecisionDraft } from './economyPresentation'
 import { OFFLINE_PACKS, PACK_ID_BY_GAME_KEY, type OfflinePackId } from './packConfigs'
 import {
+  buildDdzEconomySnapshot,
+  buildDdzLeaderboard,
+  DDZ_DIFFICULTY_OPTIONS,
+  DDZ_MODE_OPTIONS,
+  getDdzDifficultyLabel,
+  getDdzModeLabel,
+  isDdzDifficulty,
+  isDdzMode,
+  loadDdzPrefs,
+  saveDdzPrefs,
+  type DdzControlState,
+  type DdzDifficulty,
+  type DdzInitPayload,
+  type DdzLanIncomingItem,
+  type DdzMode,
+  type DdzOnlineConfig
+} from './ddzBridge'
+import {
   BOSS_STEALTH_ACTION_TYPE,
   BossStealthTracker,
   MAX_CONTROL_SEQ
@@ -357,7 +375,24 @@ const pendingSwitchMode = ref<'ai' | 'local' | null>(null)
 const packsSupported = ref<boolean>(Boolean(window.opsdeckPlugin?.packs))
 const packFallbackFlags = ref<Partial<Record<OfflinePackId, boolean>>>({})
 const packStatuses = ref<Partial<Record<OfflinePackId, PackStatus | null>>>({})
+const packViewRef = ref<InstanceType<typeof PackGameView> | null>(null)
+const ddzPrefs = ref(loadDdzPrefs())
+const ddzIframeReady = ref(false)
+const ddzPackInstalled = computed(() => {
+  const s = packStatuses.value.ddz
+  return Boolean(s && (s.state === 'installed' || Boolean(s.installedVersion)))
+})
+const ddzModeLabel = computed(() => getDdzModeLabel(ddzPrefs.value.mode))
+const ddzDifficultyLabel = computed(() => getDdzDifficultyLabel(ddzPrefs.value.difficulty))
 let reconnectCountdownTimer: number | null = null
+let pendingDdzLanIncoming: DdzLanIncomingItem[] = []
+const ddzProcessedMatchKeys = new Set<string>()
+const ddzRoundFeatures = new Set<HelperFeature>()
+const ddzRoundFeatureKeys = new Map<HelperFeature, string>()
+let ddzLocalMatchId = crypto.randomUUID()
+let ddzMountIsOnline = false
+let ddzMountInitData: unknown = null
+let ddzMountRoomSnapshot: RoomSnapshot | null = null
 
 const playedAcceptedInviteIds = new Set<string>()
 const unsubscribers: Array<() => void> = []
@@ -515,14 +550,17 @@ const currentGamePackId = computed<OfflinePackId | null>(() =>
 )
 const activePackId = computed<OfflinePackId | null>(() => {
   const pid = currentGamePackId.value
-  if (!pid || !packsSupported.value || room.value) return null
-  if (packFallbackFlags.value[pid]) return null
+  if (!pid || !packsSupported.value) return null
+  const cfg = OFFLINE_PACKS[pid]
+  if (room.value && !cfg.supportsOnline) return null
+  if (cfg.allowFallbackClassic !== false && packFallbackFlags.value[pid]) return null
   return pid
 })
 const usePackView = computed(() => activePackId.value !== null)
 const currentPackFallbackConfig = computed(() => {
   const pid = currentGamePackId.value
   if (!pid || !packsSupported.value || room.value) return null
+  if (OFFLINE_PACKS[pid].allowFallbackClassic === false) return null
   if (!packFallbackFlags.value[pid]) return null
   return OFFLINE_PACKS[pid]
 })
@@ -976,8 +1014,9 @@ function isStealthNodeActive(node: StealthTreeNode): boolean {
 }
 
 function syncActiveGamePaused(): void {
-  if (!activeInstance) return
   const shouldPause = inRecoveredReplay || effectivePaused.value
+  pushDdzControl()
+  if (!activeInstance) return
   try {
     activeInstance.setPaused?.(shouldPause)
   } catch { /* ignore */ }
@@ -1142,7 +1181,7 @@ function finalizeRecoveredReplay(): void {
     !inRecoveredReplay ||
     !recoveredReplayMounted ||
     !recoveredSentinelArrived ||
-    !activeInstance ||
+    (!activeInstance && !(activePackId.value === 'ddz' && ddzIframeReady.value)) ||
     !room.value ||
     room.value.phase !== 'playing' ||
     room.value.roomId !== recoveredReplayRoomId ||
@@ -1173,6 +1212,10 @@ function finalizeRecoveredReplay(): void {
     applyCommittedHostBossPaused(bossTracker.isPaused, false)
   } else {
     syncActiveGamePaused()
+  }
+  if (activePackId.value === 'ddz' && ddzIframeReady.value) {
+    postToDdzIframe({ type: 'ddz:replay-done' })
+    pushDdzControl()
   }
   syncBodyFlags()
   syncProfileStatus(true)
@@ -2245,6 +2288,7 @@ function handleDailyCheckIn(): void {
   try {
     activeInstance?.onEconomyChange?.()
   } catch { /* ignore */ }
+  pushDdzEconomy()
 }
 
 function handleRedeemHelper(feature: HelperFeature, plan: RedeemPlan): void {
@@ -2265,6 +2309,7 @@ function handleRedeemHelper(feature: HelperFeature, plan: RedeemPlan): void {
   try {
     activeInstance?.onEconomyChange?.()
   } catch { /* ignore */ }
+  pushDdzEconomy()
 }
 
 function handleToggleAutoDeduct(): void {
@@ -2328,6 +2373,7 @@ function reconcileLoanBalances(ledger: EconomyLedgerSnapshot): void {
     try {
       activeInstance?.onEconomyChange?.()
     } catch { /* ignore */ }
+    pushDdzEconomy()
   }
 }
 
@@ -2562,6 +2608,7 @@ function reportResult(outcome: MatchOutcome, score = 0, settleBeans = true): voi
   try {
     activeInstance?.onEconomyChange?.()
   } catch { /* ignore */ }
+  pushDdzEconomy()
   maybeAutoDeductRepay(settled.delta)
 }
 
@@ -2590,12 +2637,531 @@ function saveNickname(): void {
   void syncProfilePatch({ nickname: clean })
 }
 
+function resetDdzSessionState(clearQueue = true): void {
+  ddzIframeReady.value = false
+  ddzProcessedMatchKeys.clear()
+  ddzRoundFeatures.clear()
+  ddzRoundFeatureKeys.clear()
+  ddzLocalMatchId = crypto.randomUUID()
+  if (clearQueue) {
+    pendingDdzLanIncoming = []
+  }
+}
+
+function getDdzControlState(): DdzControlState {
+  return {
+    paused: effectivePaused.value,
+    muted: muted.value,
+    stealth: stealthMode.value,
+    theme: currentTheme.value,
+    hasOverdueLoan: hasOverdueLoan.value
+  }
+}
+
+function buildCurrentDdzEconomySnapshot() {
+  const snap = buildDdzEconomySnapshot(economy.value, hasOverdueLoan.value, Date.now())
+  if (ddzRoundFeatures.has('doudizhu_tracker')) {
+    snap.tracker.active = true
+  }
+  return snap
+}
+
+function buildCurrentDdzLeaderboard() {
+  return buildDdzLeaderboard({
+    selfPeerId: selfPeerId.value,
+    selfName: nickname.value,
+    statsStore: statsStore.value,
+    economy: economy.value,
+    room: room.value,
+    peers: peers.value
+  })
+}
+
+function postToDdzIframe(msg: Record<string, unknown>): boolean {
+  if (activePackId.value !== 'ddz' || !packViewRef.value) return false
+  return packViewRef.value.postToIframe({ packId: 'ddz', ...msg })
+}
+
+function pushDdzControl(): void {
+  if (activePackId.value !== 'ddz' || !ddzIframeReady.value) return
+  postToDdzIframe({ type: 'ddz:control', control: getDdzControlState() })
+}
+
+function pushDdzEconomy(): void {
+  if (activePackId.value !== 'ddz' || !ddzIframeReady.value) return
+  postToDdzIframe({ type: 'ddz:economy-update', economy: buildCurrentDdzEconomySnapshot() })
+}
+
+function pushDdzLeaderboard(): void {
+  if (activePackId.value !== 'ddz' || !ddzIframeReady.value) return
+  postToDdzIframe({ type: 'ddz:leaderboard', entries: buildCurrentDdzLeaderboard() })
+}
+
+async function refreshDdzPackStatus(): Promise<PackStatus | null> {
+  const packsApi = window.opsdeckPlugin?.packs
+  if (!packsApi) return null
+  try {
+    const next = await packsApi.status('ddz')
+    packStatuses.value = { ...packStatuses.value, ddz: next }
+    return next
+  } catch {
+    return packStatuses.value.ddz ?? null
+  }
+}
+
+function onDdzModeChange(e: Event): void {
+  const raw = (e.target as HTMLSelectElement).value
+  if (!isDdzMode(raw)) return
+  ddzPrefs.value = saveDdzPrefs({ mode: raw })
+}
+
+function onDdzDifficultyChange(e: Event): void {
+  const raw = (e.target as HTMLSelectElement).value
+  if (!isDdzDifficulty(raw)) return
+  ddzPrefs.value = saveDdzPrefs({ difficulty: raw })
+}
+
+function parseDdzOnlineConfig(initData: unknown, onlineRoom: RoomSnapshot): DdzOnlineConfig {
+  const raw = initData && typeof initData === 'object' && !Array.isArray(initData)
+    ? (initData as Record<string, unknown>)
+    : {}
+  const mode: DdzMode = isDdzMode(raw.mode) ? raw.mode : ddzPrefs.value.mode
+  const difficulty: DdzDifficulty = isDdzDifficulty(raw.difficulty) ? raw.difficulty : ddzPrefs.value.difficulty
+  const hostSeat = typeof raw.hostSeat === 'number' && Number.isInteger(raw.hostSeat) && raw.hostSeat >= 0
+    ? raw.hostSeat
+    : 0
+  const seats = [...onlineRoom.members]
+    .sort((a, b) => a.seat - b.seat)
+    .map((m) => ({
+      seat: m.seat,
+      name: m.nickname,
+      role: m.role,
+      connected: m.connected !== false,
+      isAi: Boolean(m.isAi),
+      peerId: m.peerId
+    }))
+  return { mode, difficulty, hostSeat, seats }
+}
+
+function buildDdzInitPayload(): DdzInitPayload {
+  const selfStats = statsStore.value.byGame.doudizhu
+  const wins = selfStats?.wins ?? 0
+  const losses = selfStats?.losses ?? 0
+  const draws = selfStats?.draws ?? 0
+  const stats = {
+    gamesPlayed: wins + losses + draws,
+    wins,
+    losses,
+    draws,
+    bestScore: selfStats?.bestScore ?? 0,
+    lastPlayedAt: selfStats?.lastPlayedAt ?? 0
+  }
+  const onlineRoom = ddzMountIsOnline
+    ? normalizeRoomPerspective(room.value ?? ddzMountRoomSnapshot)
+    : null
+  if (onlineRoom) {
+    const isSpec = onlineRoom.myRole === 'spectator'
+    const initData = ddzMountInitData ?? lastOnlineInitData
+    const onlineConfig = parseDdzOnlineConfig(initData, onlineRoom)
+    return {
+      packId: 'ddz',
+      type: 'ddz:init',
+      mode: 'online',
+      myName: nickname.value,
+      selfPeerId: selfPeerId.value,
+      preferredMode: ddzPrefs.value.mode,
+      preferredDifficulty: ddzPrefs.value.difficulty,
+      roomId: onlineRoom.roomId,
+      roomCode: onlineRoom.roomCode,
+      roundId: onlineRoom.roundId ?? 0,
+      myRole: onlineRoom.myRole,
+      mySeat: onlineRoom.mySeat,
+      players: onlineConfig.seats,
+      isSpectator: isSpec,
+      inRecoveredReplay,
+      onlineConfig,
+      initData,
+      control: getDdzControlState(),
+      economy: buildCurrentDdzEconomySnapshot(),
+      stats,
+      leaderboard: buildCurrentDdzLeaderboard()
+    }
+  }
+  return {
+    packId: 'ddz',
+    type: 'ddz:init',
+    mode: 'solo',
+    myName: nickname.value,
+    selfPeerId: selfPeerId.value,
+    preferredMode: ddzPrefs.value.mode,
+    preferredDifficulty: ddzPrefs.value.difficulty,
+    roomId: null,
+    roomCode: null,
+    roundId: 0,
+    myRole: 'host',
+    mySeat: 0,
+    players: [],
+    isSpectator: false,
+    inRecoveredReplay: false,
+    onlineConfig: null,
+    initData: null,
+    control: getDdzControlState(),
+    economy: buildCurrentDdzEconomySnapshot(),
+    stats,
+    leaderboard: buildCurrentDdzLeaderboard()
+  }
+}
+
+function activateDdzRoundHelper(feature: HelperFeature): void {
+  if (feature !== 'doudizhu_tracker') return
+  const key = ddzRoundFeatureKeys.get(feature)
+  if (!key || isSpectator.value || ddzRoundFeatures.has(feature)) return
+  const status = getHelperStatus(economy.value, feature)
+  if (status.permanent || status.expiresAt > Date.now() || status.roundPasses <= 0) return
+  ddzRoundFeatures.add(feature)
+  const next = consumeHelperRoundPassIfNeeded(economy.value, feature)
+  economy.value = saveEconomyState({
+    ...next,
+    helperRoundSession: { ...next.helperRoundSession, [feature]: key }
+  })
+}
+
+function flushDdzLanIncoming(targetRoundId: number): void {
+  if (pendingDdzLanIncoming.length === 0) return
+  const queued = pendingDdzLanIncoming
+    .filter((item) => item.roundId === 0 || targetRoundId === 0 || item.roundId === targetRoundId)
+    .sort((a, b) => a.seq - b.seq)
+  pendingDdzLanIncoming = []
+  for (const item of queued) {
+    if (item.seq > 0 && item.seq <= appliedActionSeq) continue
+    const sent = postToDdzIframe({
+      type: 'ddz:lan-incoming',
+      ...item
+    })
+    if (!sent) {
+      if (pendingDdzLanIncoming.length < 512) {
+        pendingDdzLanIncoming.push(item)
+      }
+      continue
+    }
+    if (item.seq > appliedActionSeq) appliedActionSeq = item.seq
+    recordAppliedAction(item.roundId, item.seq, item.payload, item.actionType)
+  }
+}
+
+function finalizeDdzReady(): void {
+  if (activePackId.value !== 'ddz') return
+  ddzIframeReady.value = true
+  activateCurrentHelper = activateDdzRoundHelper
+
+  const onlineRoom = ddzMountIsOnline
+    ? normalizeRoomPerspective(room.value ?? ddzMountRoomSnapshot)
+    : null
+  const targetRoundId = onlineRoom?.roundId ?? 0
+  if (onlineRoom) {
+    ddzMountRoomSnapshot = onlineRoom
+    mountedOnlineMeta = {
+      roomId: onlineRoom.roomId,
+      gameKey: onlineRoom.gameKey,
+      role: onlineRoom.myRole,
+      seat: onlineRoom.mySeat,
+      roundId: targetRoundId
+    }
+    mountingOnlineRoundId = null
+    mountingOnlineMeta = null
+  }
+
+  postToDdzIframe(buildDdzInitPayload() as unknown as Record<string, unknown>)
+
+  if (onlineRoom) {
+    flushDdzLanIncoming(targetRoundId)
+    if (inRecoveredReplay) {
+      recoveredReplayMounted = true
+      if (recoveredSentinelArrived) {
+        finalizeRecoveredReplay()
+      }
+    } else {
+      syncActiveGamePaused()
+    }
+  } else {
+    syncActiveGamePaused()
+  }
+}
+
+function handlePackCustomMessage(msg: Record<string, unknown>): void {
+  if (msg.packId !== 'ddz' || activePackId.value !== 'ddz') return
+  const msgType = typeof msg.type === 'string' ? msg.type : ''
+  switch (msgType) {
+    case 'ddz:ready': {
+      finalizeDdzReady()
+      break
+    }
+    case 'ddz:pause-support': {
+      mountedGameSupportsPause.value = Boolean(msg.supported)
+      break
+    }
+    case 'ddz:match-start': {
+      if (isSpectator.value) return
+      const dealKey = typeof msg.dealKey === 'string' ? msg.dealKey : ''
+      ddzLocalMatchId = crypto.randomUUID()
+      const feature: HelperFeature = 'doudizhu_tracker'
+      ddzRoundFeatures.delete(feature)
+      const onlineRoom = ddzMountIsOnline ? (room.value ?? ddzMountRoomSnapshot) : null
+      const roundId = onlineRoom?.roundId ?? 0
+      const key = onlineRoom
+        ? `${onlineRoom.roomId}:${roundId}:${sha256Hex(dealKey)}`
+        : ddzLocalMatchId
+      ddzRoundFeatureKeys.set(feature, key)
+      if (economy.value.helperRoundSession?.[feature] === key) {
+        ddzRoundFeatures.add(feature)
+      } else if (!inRecoveredReplay && hasHelperFeature(economy.value, feature)) {
+        const status = getHelperStatus(economy.value, feature)
+        if (!status.permanent && status.expiresAt <= Date.now() && status.roundPasses > 0) {
+          ddzRoundFeatures.add(feature)
+        }
+        const next = consumeHelperRoundPassIfNeeded(economy.value, feature)
+        economy.value = ddzRoundFeatures.has(feature)
+          ? saveEconomyState({
+              ...next,
+              helperRoundSession: { ...next.helperRoundSession, [feature]: key }
+            })
+          : next
+      }
+      pushDdzEconomy()
+      break
+    }
+    case 'ddz:request-unlock-tracker': {
+      if (!isSpectator.value && !stealthMode.value) {
+        unlockFeatureModal.value = 'doudizhu_tracker'
+      }
+      break
+    }
+    case 'ddz:match-result': {
+      if (isSpectator.value || inRecoveredReplay) return
+      const onlineRoom = ddzMountIsOnline && room.value ? room.value : null
+      const isOnline = Boolean(onlineRoom)
+      const rawMatchKey = typeof msg.matchKey === 'string' ? msg.matchKey.trim() : ''
+      const matchKey = rawMatchKey || (onlineRoom ? `${onlineRoom.roomId}:${onlineRoom.roundId ?? 0}` : ddzLocalMatchId)
+      if (ddzProcessedMatchKeys.has(matchKey)) {
+        const snap = buildCurrentDdzEconomySnapshot()
+        postToDdzIframe({
+          type: 'ddz:match-result-ack',
+          matchKey,
+          ok: true,
+          duplicate: true,
+          beanDelta: 0,
+          balanceAfter: economy.value.balance,
+          unlockedAchievements: [],
+          newlyUnlockedFeatures: [],
+          dailySoloRemaining: snap.dailySoloRemaining,
+          role: msg.role === 'landlord' || msg.role === 'peasant' ? msg.role : 'peasant',
+          isOnline
+        })
+        return
+      }
+      const outcome = msg.outcome
+      if (outcome !== 'win' && outcome !== 'loss' && outcome !== 'draw') return
+      ddzProcessedMatchKeys.add(matchKey)
+      const rawScore = Number(msg.score)
+      const score = Number.isFinite(rawScore) && rawScore > 0 ? Math.trunc(rawScore) : 0
+      const rawDifficulty = msg.difficulty
+      const difficulty: 'casual' | 'standard' | 'challenge' | 'master' =
+        rawDifficulty === 'casual' || rawDifficulty === 'standard' || rawDifficulty === 'challenge' || rawDifficulty === 'master'
+          ? rawDifficulty
+          : 'standard'
+      const role: 'landlord' | 'peasant' | undefined =
+        msg.role === 'landlord' || msg.role === 'peasant' ? msg.role : undefined
+
+      statsStore.value = recordLocalMatch('doudizhu', '斗地主', outcome, score)
+      const settled = settleMatchBeans(economy.value, {
+        gameKey: 'doudizhu',
+        outcome,
+        isOnline,
+        score,
+        difficulty,
+        role
+      })
+      economy.value = settled.state
+      const matchId = onlineRoom ? `${onlineRoom.roomId}:${onlineRoom.roundId ?? 0}` : matchKey
+      void syncBalanceToLan(matchId).then(() => refreshLoanLedger())
+
+      const label = outcome === 'win' ? '胜利' : outcome === 'loss' ? '失利' : '平局'
+      const scorePart = score > 0 ? `（得分 ${score}）` : ''
+      const beanPart = settled.delta > 0 ? ` · +${settled.delta} 云豆` : settled.delta < 0 ? ` · ${settled.delta} 云豆` : ''
+      showToast(`已记录：斗地主 ${label}${scorePart}${beanPart}`, outcome === 'loss' ? 'info' : 'ok')
+      addLog(`stats.save -> doudizhu ${outcome}${scorePart}${beanPart}`, 'ok')
+      for (const ach of settled.unlockedAchievements) {
+        showToast(`达成成就「${ach.title}」+${ach.reward} 云豆`, 'ok')
+      }
+      for (const feat of settled.newlyUnlockedFeatures) {
+        showToast(`已永久解锁${helperLabel(feat)}！`, 'ok')
+      }
+      maybeAutoDeductRepay(settled.delta)
+
+      const ecoSnap = buildCurrentDdzEconomySnapshot()
+      postToDdzIframe({
+        type: 'ddz:match-result-ack',
+        matchKey,
+        ok: true,
+        outcome,
+        beanDelta: settled.delta,
+        balanceAfter: economy.value.balance,
+        unlockedAchievements: settled.unlockedAchievements,
+        newlyUnlockedFeatures: settled.newlyUnlockedFeatures,
+        dailySoloRemaining: ecoSnap.dailySoloRemaining,
+        role: role ?? 'peasant',
+        isOnline
+      })
+      pushDdzEconomy()
+      pushDdzLeaderboard()
+      break
+    }
+    case 'ddz:open-lan-lobby': {
+      const patch: Partial<{ mode: DdzMode; difficulty: DdzDifficulty }> = {}
+      if (isDdzMode(msg.preferredMode)) patch.mode = msg.preferredMode
+      if (isDdzDifficulty(msg.preferredDifficulty)) patch.difficulty = msg.preferredDifficulty
+      if (patch.mode || patch.difficulty) {
+        ddzPrefs.value = saveDdzPrefs(patch)
+      }
+      activeSide.value = 'online'
+      currentGameKey.value = 'doudizhu'
+      currentMode.value = 'online'
+      if (!room.value) {
+        personalStealth.value = false
+        statusBanner.value = '局域网联机 · 可创建斗地主房间或等待邀请'
+      }
+      void refreshDdzPackStatus()
+      break
+    }
+    case 'ddz:request-leaderboard': {
+      pushDdzLeaderboard()
+      break
+    }
+    case 'ddz:stats-update': {
+      // 战绩与云豆仅通过 ddz:match-result 统一结算，忽略直接改写胜场。
+      break
+    }
+    case 'ddz:lan-intent': {
+      const curRoom = room.value
+      if (
+        !ddzMountIsOnline ||
+        !curRoom ||
+        curRoom.phase !== 'playing' ||
+        isSpectator.value ||
+        effectivePaused.value ||
+        inRecoveredReplay
+      ) return
+      const activeRoundId = curRoom.roundId ?? 0
+      if (msg.roomId !== undefined && msg.roomId !== curRoom.roomId) return
+      if (msg.roundId !== undefined && Number(msg.roundId) !== activeRoundId) return
+      roundHasLocalAction = true
+      void onlineClient.sendAction('ddz_intent', msg.payload).catch(() => undefined)
+      break
+    }
+    case 'ddz:lan-event': {
+      const curRoom = room.value
+      if (
+        !ddzMountIsOnline ||
+        !curRoom ||
+        curRoom.phase !== 'playing' ||
+        !isHost.value ||
+        inRecoveredReplay
+      ) return
+      const activeRoundId = curRoom.roundId ?? 0
+      if (msg.roomId !== undefined && msg.roomId !== curRoom.roomId) return
+      if (msg.roundId !== undefined && Number(msg.roundId) !== activeRoundId) return
+      roundHasLocalAction = true
+      void onlineClient.sendAction('ddz_event', msg.payload).catch(() => undefined)
+      break
+    }
+    case 'ddz:lan-chat': {
+      const curRoom = room.value
+      if (!ddzMountIsOnline || !curRoom || curRoom.phase !== 'playing' || inRecoveredReplay) return
+      const activeRoundId = curRoom.roundId ?? 0
+      if (msg.roomId !== undefined && msg.roomId !== curRoom.roomId) return
+      if (msg.roundId !== undefined && Number(msg.roundId) !== activeRoundId) return
+      const voiceIndex = Number(msg.voiceIndex)
+      if (!Number.isFinite(voiceIndex)) return
+      void onlineClient.sendAction('ddz_chat', {
+        voiceIndex,
+        seat: curRoom.mySeat ?? 0
+      }).catch(() => undefined)
+      break
+    }
+    case 'ddz:leave-room': {
+      if (room.value) {
+        if (isHost.value && room.value.phase === 'playing') {
+          void handleEndGame()
+        } else {
+          void doLeaveRoom(false)
+        }
+      } else {
+        activeSide.value = 'explorer'
+        statusBanner.value = formatPackStatusBanner('ddz', packStatuses.value.ddz ?? null)
+      }
+      break
+    }
+    case 'ddz:restart-online': {
+      if (isHost.value && room.value?.phase === 'playing') {
+        void restartOnlineGame()
+      }
+      break
+    }
+    default:
+      break
+  }
+}
+
+watch(
+  [effectivePaused, muted, stealthMode, currentTheme, hasOverdueLoan],
+  () => {
+    pushDdzControl()
+  }
+)
+
+watch(
+  [economy, hasOverdueLoan],
+  () => {
+    pushDdzEconomy()
+  }
+)
+
+watch(
+  activePackId,
+  (next, prev) => {
+    if (prev === 'ddz' && next !== 'ddz') {
+      resetDdzSessionState(true)
+      ddzMountIsOnline = false
+      ddzMountInitData = null
+      ddzMountRoomSnapshot = null
+    }
+  }
+)
+
+watch(
+  () => room.value?.gameKey ?? null,
+  (gameKey) => {
+    if (gameKey === 'doudizhu' && packsSupported.value) {
+      void refreshDdzPackStatus()
+    }
+  }
+)
+
 function destroyActiveGame(cancelInFlight = true): void {
   activateCurrentHelper = null
   if (cancelInFlight) {
     mountSeq++
     mountingOnlineRoundId = null
     mountingOnlineMeta = null
+    resetDdzSessionState(true)
+    ddzMountIsOnline = false
+    ddzMountInitData = null
+    ddzMountRoomSnapshot = null
+  } else {
+    ddzIframeReady.value = false
+    ddzProcessedMatchKeys.clear()
+    ddzRoundFeatures.clear()
+    ddzRoundFeatureKeys.clear()
   }
   mountedGameSupportsPause.value = false
   if (activeInstance) {
@@ -2614,6 +3180,8 @@ async function mountGame(
   gameKey: string,
   options?: { mode?: GameMode; roomSnapshot?: RoomSnapshot | null; initData?: unknown }
 ): Promise<void> {
+  const prevDdzReady = Boolean(ddzIframeReady.value && activePackId.value === 'ddz' && packViewRef.value)
+  const prevOnlineMeta = mountedOnlineMeta ?? mountingOnlineMeta
   const seq = ++mountSeq
   destroyActiveGame(false)
 
@@ -2632,15 +3200,77 @@ async function mountGame(
   setExtraButton(null)
 
   const gamePackId = PACK_ID_BY_GAME_KEY[gameKey]
-  if (gamePackId && packsSupported.value && !packFallbackFlags.value[gamePackId] && options?.mode !== 'online' && !room.value) {
+  if (gamePackId && packsSupported.value) {
+    const packCfg = OFFLINE_PACKS[gamePackId]
+    const isOnlinePackMount = Boolean(packCfg.supportsOnline && (options?.mode === 'online' || room.value))
+    if (isOnlinePackMount) {
+      const onlineRoom = normalizeRoomPerspective(options?.roomSnapshot ?? room.value)
+      if (onlineRoom) {
+        room.value = onlineRoom
+        currentMode.value = 'online'
+        const targetRoundId = onlineRoom.roundId ?? 0
+        const isSameRoundRemount = Boolean(
+          prevOnlineMeta &&
+          prevOnlineMeta.roomId === onlineRoom.roomId &&
+          prevOnlineMeta.roundId === targetRoundId
+        )
+        const isSameRoomLive = Boolean(
+          prevDdzReady &&
+          prevOnlineMeta &&
+          prevOnlineMeta.roomId === onlineRoom.roomId
+        )
+        if (!isSameRoundRemount) {
+          pendingDdzLanIncoming = []
+        }
+        mountingOnlineRoundId = targetRoundId
+        mountingOnlineMeta = {
+          roomId: onlineRoom.roomId,
+          gameKey: onlineRoom.gameKey,
+          role: onlineRoom.myRole,
+          seat: onlineRoom.mySeat,
+          roundId: targetRoundId
+        }
+        ddzMountIsOnline = true
+        ddzMountRoomSnapshot = onlineRoom
+        if (options?.initData !== undefined) {
+          lastOnlineInitData = options.initData
+          ddzMountInitData = options.initData
+        } else {
+          ddzMountInitData = lastOnlineInitData
+        }
+        ddzLocalMatchId = crypto.randomUUID()
+        unloadOtherGames(null)
+        if (stageRef.value) stageRef.value.innerHTML = ''
+        statusBanner.value = formatPackStatusBanner(gamePackId, packStatuses.value[gamePackId] ?? null, true)
+        syncBodyFlags()
+        addLog(`module.pack -> ${gamePackId} (online round=${targetRoundId}, role=${onlineRoom.myRole})`, 'info')
+        void refreshDdzPackStatus()
+        if (isSameRoomLive) {
+          finalizeDdzReady()
+        }
+        return
+      }
+    }
+    const isSoloPackMount =
+      (packCfg.allowFallbackClassic === false || !packFallbackFlags.value[gamePackId]) &&
+      options?.mode !== 'online' &&
+      !room.value
+    if (isSoloPackMount) {
     currentMode.value = 'solo'
     resetOnlineRoundTracking()
+      ddzMountIsOnline = false
+      ddzMountInitData = null
+      ddzMountRoomSnapshot = null
+      if (gamePackId === 'ddz') {
+        resetDdzSessionState(true)
+      }
     unloadOtherGames(null)
     if (stageRef.value) stageRef.value.innerHTML = ''
     statusBanner.value = formatPackStatusBanner(gamePackId, packStatuses.value[gamePackId] ?? null, true)
     syncBodyFlags()
     addLog(`module.pack -> ${gamePackId} (offline pack view)`, 'info')
     return
+  }
   }
 
   unloadOtherGames(gameKey)
@@ -2687,6 +3317,9 @@ async function mountGame(
       : generateGameInitData(gameKey)
 
     stage.innerHTML = ''
+    if (!meta.factoryName) {
+      throw new Error(`该游戏由离线资源包提供（${meta.title}）`)
+    }
     const factory = window.Games?.[meta.factoryName]
     if (typeof factory !== 'function') {
       throw new Error(`游戏工厂函数缺失: ${meta.factoryName}`)
@@ -2869,7 +3502,7 @@ async function mountGame(
       syncActiveGamePaused()
     }
     syncBodyFlags()
-    addLog(`module.load -> ${meta.script} (${meta.title}) [${currentMode.value}]`, 'ok')
+    addLog(`module.load -> ${meta.script ?? gameKey} (${meta.title}) [${currentMode.value}]`, 'ok')
   } catch (err) {
     if (seq === mountSeq) {
       mountingOnlineRoundId = null
@@ -2957,6 +3590,7 @@ function formatPackStatusBanner(packId: OfflinePackId, next: PackStatus | null, 
 }
 
 function handlePackFallbackClassic(packId: OfflinePackId): void {
+  if (OFFLINE_PACKS[packId].allowFallbackClassic === false) return
   packFallbackFlags.value = { ...packFallbackFlags.value, [packId]: true }
   void mountGame(OFFLINE_PACKS[packId].gameKey, { mode: 'solo' })
 }
@@ -2968,6 +3602,9 @@ function handleUsePack(packId: OfflinePackId): void {
 
 function handlePackStatusChange(next: PackStatus | null, packId: OfflinePackId): void {
   packStatuses.value = { ...packStatuses.value, [packId]: next }
+  if (packId === 'ddz' && (!next || (next.state !== 'installed' && !next.installedVersion))) {
+    ddzIframeReady.value = false
+  }
   if (activePackId.value !== packId || !next) return
   statusBanner.value = formatPackStatusBanner(packId, next)
 }
@@ -3036,6 +3673,25 @@ function confirmPaidUndo(): void {
 }
 
 async function buildStartInitData(gameKey: string): Promise<unknown> {
+  if (gameKey === 'doudizhu') {
+    const prefs = ddzPrefs.value
+    const seats = sortedMembers.value.map((m) => ({
+      seat: m.seat,
+      name: m.nickname,
+      role: m.role,
+      connected: m.connected !== false,
+      isAi: Boolean(m.isAi),
+      peerId: m.peerId
+    }))
+    return {
+      engine: 'midnight-parlor',
+      v: 1,
+      mode: prefs.mode,
+      difficulty: prefs.difficulty,
+      hostSeat: 0,
+      seats
+    }
+  }
   try {
     await loadGameScript(gameKey)
     const generated = generateGameInitData(gameKey)
@@ -3526,6 +4182,26 @@ async function dispatchStartOnlineGame(allowRestart: boolean): Promise<void> {
   }
   roomBusy.value = true
   try {
+    if (room.value.gameKey === 'doudizhu') {
+      const packsApi = window.opsdeckPlugin?.packs
+      if (!packsApi) {
+        showToast('当前宿主不支持离线资源包，无法启动斗地主联机', 'warn')
+        return
+      }
+      let ddzStatus = packStatuses.value.ddz ?? null
+      if (!ddzStatus || (ddzStatus.state !== 'installed' && !ddzStatus.installedVersion)) {
+        try {
+          ddzStatus = await packsApi.status('ddz')
+          packStatuses.value = { ...packStatuses.value, ddz: ddzStatus }
+        } catch {
+          ddzStatus = null
+        }
+      }
+      if (!ddzStatus || (ddzStatus.state !== 'installed' && !ddzStatus.installedVersion)) {
+        showToast('请先在单机斗地主页面安装「斗地主 · 庭院小憩离线包」后再开始联机', 'warn')
+        return
+      }
+    }
     const initData = await buildStartInitData(room.value.gameKey)
     lastOnlineInitData = initData
     const res = await onlineClient.startGame(initData)
@@ -3979,6 +4655,57 @@ function registerLanEvents(): void {
         handleIncomingBossStealth(data)
         return
       }
+      const isDdzActionType =
+        data.actionType === 'ddz_intent' ||
+        data.actionType === 'ddz_event' ||
+        data.actionType === 'ddz_chat'
+      if ((activePackId.value === 'ddz' || currentGameKey.value === 'doudizhu') && isDdzActionType) {
+        if (!isSuppressingRecoveredReplay(Date.now()) && (data.seq ?? 0) > 0) {
+          updateHostClockOffset(data.ts, Date.now())
+        }
+        const isSelfEcho = Boolean(selfPeerId.value && data.fromPeerId === selfPeerId.value)
+        if (isSelfEcho && !(inRecoveredReplay && data.replayed)) return
+        const actionRoundId = data.roundId ?? 0
+        const actionSeq = data.seq ?? 0
+        const activeRoundId = mountedOnlineMeta?.roundId ?? mountingOnlineRoundId ?? room.value?.roundId ?? 0
+        if (actionRoundId > 0 && activeRoundId > 0 && actionRoundId < activeRoundId) return
+        if (actionRoundId === activeRoundId && actionSeq > 0 && actionSeq <= appliedActionSeq) return
+        const item: DdzLanIncomingItem = {
+          actionType: data.actionType as 'ddz_intent' | 'ddz_event' | 'ddz_chat',
+          payload: data.payload,
+          fromPeerId: data.fromPeerId,
+          fromSeat: data.fromSeat,
+          roundId: actionRoundId,
+          seq: actionSeq,
+          ts: data.ts ?? Date.now(),
+          replayed: Boolean(data.replayed || inRecoveredReplay)
+        }
+        if (!ddzIframeReady.value || activePackId.value !== 'ddz') {
+          if (
+            mountingOnlineRoundId !== null ||
+            (room.value?.phase === 'playing' &&
+              (actionRoundId === 0 || actionRoundId === (room.value?.roundId ?? 0)))
+          ) {
+            if (pendingDdzLanIncoming.length < 512) {
+              pendingDdzLanIncoming.push(item)
+            }
+          }
+          return
+        }
+        const sent = postToDdzIframe({
+          type: 'ddz:lan-incoming',
+          ...item
+        })
+        if (sent) {
+          if (actionRoundId === 0 || activeRoundId === 0 || actionRoundId === activeRoundId) {
+            if (actionSeq > appliedActionSeq) appliedActionSeq = actionSeq
+            recordAppliedAction(actionRoundId, actionSeq, data.payload, data.actionType)
+          }
+        } else if (pendingDdzLanIncoming.length < 512) {
+          pendingDdzLanIncoming.push(item)
+        }
+        return
+      }
       if (!isSuppressingRecoveredReplay(Date.now()) && (data.seq ?? 0) > 0) {
         updateHostClockOffset(data.ts, Date.now())
       }
@@ -4252,7 +4979,10 @@ onMounted(() => {
       expiry !== undefined && expiry > previousEconomyTick && expiry <= now
     )
     previousEconomyTick = now
-    if (expired) activeInstance?.onEconomyChange?.()
+    if (expired) {
+      activeInstance?.onEconomyChange?.()
+      pushDdzEconomy()
+    }
   }, 1000)
   syncBodyFlags()
   window.addEventListener('keydown', onKeydown)
@@ -5471,6 +6201,40 @@ onBeforeUnmount(() => {
                       </div>
                     </div>
 
+                    <div v-if="room.gameKey === 'doudizhu'" class="ddz-lobby-config-strip">
+                      <label class="ddz-lobby-field">
+                        <span>玩法模式</span>
+                        <select
+                          v-if="isHost"
+                          :value="ddzPrefs.mode"
+                          class="ide-input mini-select"
+                          @change="onDdzModeChange"
+                        >
+                          <option v-for="opt in DDZ_MODE_OPTIONS" :key="opt.value" :value="opt.value">
+                            {{ opt.label }}
+                          </option>
+                        </select>
+                        <strong v-else class="ddz-lobby-readonly">{{ ddzModeLabel }}</strong>
+                      </label>
+                      <label class="ddz-lobby-field">
+                        <span>AI 难度</span>
+                        <select
+                          v-if="isHost"
+                          :value="ddzPrefs.difficulty"
+                          class="ide-input mini-select"
+                          @change="onDdzDifficultyChange"
+                        >
+                          <option v-for="opt in DDZ_DIFFICULTY_OPTIONS" :key="opt.value" :value="opt.value">
+                            {{ opt.label }}
+                          </option>
+                        </select>
+                        <strong v-else class="ddz-lobby-readonly">{{ ddzDifficultyLabel }}</strong>
+                      </label>
+                      <span v-if="packsSupported && !ddzPackInstalled" class="ddz-lobby-pack-warn">
+                        未安装斗地主离线包
+                      </span>
+                    </div>
+
                     <div class="lobby-stage-footer">
                       <template v-if="isHost">
                         <button
@@ -5506,6 +6270,7 @@ onBeforeUnmount(() => {
 
                 <PackGameView
                   v-if="!isRoomLobbyView && activePackId"
+                  ref="packViewRef"
                   :key="activePackId"
                   :pack-id="activePackId"
                   :paused="effectivePaused"
@@ -5514,6 +6279,7 @@ onBeforeUnmount(() => {
                   @fallback-classic="handlePackFallbackClassic"
                   @status-change="handlePackStatusChange"
                   @toggle-stealth="toggleStealth"
+                  @custom-message="handlePackCustomMessage"
                 />
                 <div v-show="!isRoomLobbyView && !usePackView" ref="stageRef" class="stage-container" id="stage-container" @pointerdown="markSoloActive"></div>
 
@@ -5829,3 +6595,36 @@ onBeforeUnmount(() => {
     </div>
   </div>
 </template>
+
+<style scoped>
+.ddz-lobby-config-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  margin-top: 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+}
+
+.ddz-lobby-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.ddz-lobby-readonly {
+  color: var(--text-main);
+  font-weight: 600;
+}
+
+.ddz-lobby-pack-warn {
+  margin-left: auto;
+  font-size: 11px;
+  color: #f59e0b;
+}
+</style>

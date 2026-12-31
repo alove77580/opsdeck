@@ -68,7 +68,12 @@ export function loadGameScript(gameKey: string): Promise<GameManifestItem> {
   if (!meta) {
     return Promise.reject(new Error(`Unknown game: ${gameKey}`));
   }
+  if (meta.packOnly || !meta.script || !meta.factoryName) {
+    return Promise.reject(new Error(`该游戏由离线资源包提供（${meta.title}）`));
+  }
 
+  const factoryName = meta.factoryName;
+  const scriptFile = meta.script;
   window.Games = window.Games || {};
 
   // 公共音效模块允许失败降级，不阻断任何游戏加载（不打 gameKey 标签，保持全局共享）
@@ -76,13 +81,13 @@ export function loadGameScript(gameKey: string): Promise<GameManifestItem> {
   const styleReady = meta.style ? loadStyleOnce(`./games/styles/${meta.style}`, gameKey) : Promise.resolve();
 
   const gameReady =
-    typeof window.Games[meta.factoryName] === "function"
+    typeof window.Games[factoryName] === "function"
       ? Promise.resolve()
-      : loadScriptOnce(`./games/${meta.script}`, "加载游戏模块失败", gameKey);
+      : loadScriptOnce(`./games/${scriptFile}`, "加载游戏模块失败", gameKey);
 
   return Promise.all([sfxReady, styleReady, gameReady]).then(() => {
-    if (typeof window.Games?.[meta.factoryName] !== "function") {
-      throw new Error(`游戏工厂函数缺失: window.Games.${meta.factoryName}`);
+    if (typeof window.Games?.[factoryName] !== "function") {
+      throw new Error(`游戏工厂函数缺失: window.Games.${factoryName}`);
     }
     return meta;
   });
@@ -99,13 +104,17 @@ export function unloadGame(gameKey: string): void {
     }
   }
 
-  loadedScripts.delete(`./games/${meta.script}`);
+  if (meta.script) {
+    loadedScripts.delete(`./games/${meta.script}`);
+  }
   if (meta.style) {
     loadedStyles.delete(`./games/styles/${meta.style}`);
   }
 
   if (window.Games) {
-    delete window.Games[meta.factoryName];
+    if (meta.factoryName) {
+      delete window.Games[meta.factoryName];
+    }
     if (meta.initGenerator) {
       delete window.Games[meta.initGenerator];
     }
@@ -116,10 +125,12 @@ export function unloadOtherGames(keepKey: string | null): void {
   for (const gameKey of Object.keys(GAMES_BY_KEY)) {
     if (gameKey === keepKey) continue;
     const meta = GAMES_BY_KEY[gameKey];
-    const hasScript = loadedScripts.has(`./games/${meta.script}`);
+    const hasScript = meta.script ? loadedScripts.has(`./games/${meta.script}`) : false;
     const hasStyle = meta.style ? loadedStyles.has(`./games/styles/${meta.style}`) : false;
     const hasFactory = Boolean(
-      window.Games && (meta.factoryName in window.Games || (meta.initGenerator && meta.initGenerator in window.Games))
+      window.Games &&
+        ((meta.factoryName && meta.factoryName in window.Games) ||
+          (meta.initGenerator && meta.initGenerator in window.Games))
     );
     if (hasScript || hasStyle || hasFactory) {
       unloadGame(gameKey);

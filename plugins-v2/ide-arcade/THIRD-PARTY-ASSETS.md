@@ -99,3 +99,20 @@
 | `public/assets/sfx/` | 2 | 12.6 KB | CC0-1.0 |
 | `public/assets/manifest.json` | 1 | 31.2 KB | — |
 | **合计** | **162** | **2.40 MiB (2.51 MB)** | — |
+
+---
+
+## 外部离线资源包说明（不随插件仓库提交）
+
+以下资源不属于 `public/assets/` 目录，**不计入上方目录体积统计**，亦不随本插件仓库提交或打入 `.opsp` 安装包。
+
+### 斗地主（`ddz`）离线资源包 — Midnight-Parlor
+- **来源仓库**：https://github.com/Forever-XK/Midnight-Parlor （`main` 分支，V2.0.0）
+- **许可证**：[Mozilla Public License 2.0 (MPL-2.0)](https://www.mozilla.org/en-US/MPL/2.0/)（上游仓库 `README.md` 另附非商业学习提示：`仅供学习交流，请勿用于商业用途`）
+- **隔离边界与体积**：
+  - `plugins-v2/ide-arcade` 的 `.opsp` 插件包硬上限为 `32 MiB`，而上游 `public/` + `Sound/` 静态资源共约 **87.47 MB / 537 个文件**（含 4 套未压缩 WAV BGM、语音、透明 WebM 特效、字体、角色立绘与牌面）。
+  - 本仓库与 `.opsp` 包内 **零提交、零打包** 任何来自 `Midnight-Parlor` 的音画素材或构建产物。
+  - 资源包通过 `scripts/build-ddz-pack.mjs` 在本机从上游仓库构建（1:1 原样保留原始文件，不做转码压缩），生成无压缩 STORED ZIP 与 `manifest.json`（`schemaVersion: 1`, `packId: "ddz"`），独立挂载至飞牛静态目录 `/plugin-packs/ddz/`，由桌面端宿主按需下载、校验并隔离托管至 `/packs/ddz/`。
+- **界面改动与署名保留说明**：
+  - 构建适配层在 UI 样式覆写中移除了牌桌中央半透明水印（`src/dph.css` 中 `.dph-table-surface::after` 的 `Github@Forever_XK 仅供学习交流`）；
+  - 上游 `LICENSE`（MPL-2.0）文件与本开源署名说明完整保留，未移除上游版权许可文件。

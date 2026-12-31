@@ -1,8 +1,8 @@
-export type OfflinePackId = 'pvz1' | 'xxl'
+export type OfflinePackId = 'pvz1' | 'xxl' | 'ddz'
 
 export interface OfflinePackConfig {
   packId: OfflinePackId
-  gameKey: 'pvz' | 'match3'
+  gameKey: 'pvz' | 'match3' | 'doudizhu'
   saveStorageKey: string
   saveIncludePrefixes?: readonly string[]
   saveExcludePrefixes: readonly string[]
@@ -11,6 +11,8 @@ export interface OfflinePackConfig {
   iframeTitle: string
   fallbackLabel: string
   usePackLabel: string
+  allowFallbackClassic?: boolean
+  supportsOnline?: boolean
   placeholderUrl: string
   exportPrefix: string
   selfHostScript: string
@@ -48,12 +50,30 @@ export const OFFLINE_PACKS: Record<OfflinePackId, OfflinePackConfig> = {
     exportPrefix: 'xxl-save',
     selfHostScript: 'scripts/build-xxl-pack.mjs',
     selfHostPath: '/plugin-packs/xxl'
+  },
+  ddz: {
+    packId: 'ddz',
+    gameKey: 'doudizhu',
+    saveStorageKey: 'pack_save_ddz',
+    saveExcludePrefixes: ['ide_'],
+    gameName: '斗地主',
+    title: '斗地主 · 庭院小憩离线包',
+    iframeTitle: '斗地主离线版',
+    fallbackLabel: '',
+    usePackLabel: '切换离线包',
+    allowFallbackClassic: false,
+    supportsOnline: true,
+    placeholderUrl: 'http://服务器地址/plugin-packs/ddz',
+    exportPrefix: 'ddz-save',
+    selfHostScript: 'scripts/build-ddz-pack.mjs',
+    selfHostPath: '/plugin-packs/ddz'
   }
 }
 
 export const PACK_ID_BY_GAME_KEY: Partial<Record<string, OfflinePackId>> = {
   pvz: 'pvz1',
-  match3: 'xxl'
+  match3: 'xxl',
+  doudizhu: 'ddz'
 }
 
 export function isPackSaveKey(packId: OfflinePackId, key: string): boolean {

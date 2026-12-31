@@ -3,10 +3,12 @@ export type MatchOutcome = "win" | "loss" | "draw";
 
 export interface GameManifestItem {
   key: string;
-  script: string;
+  script?: string;
   style?: string;
-  factoryName: string;
+  factoryName?: string;
   initGenerator?: string;
+  packOnly?: boolean;
+  packId?: string;
   title: string;
   short: string;
   soloOnly?: boolean;
@@ -65,10 +67,8 @@ export const GAMES_MANIFEST: readonly GameManifestItem[] = [
   },
   {
     key: "doudizhu",
-    script: "doudizhu.js",
-    style: "doudizhu.css",
-    factoryName: "createDoudizhu",
-    initGenerator: "generateDoudizhuDeal",
+    packOnly: true,
+    packId: "ddz",
     title: "斗地主",
     short: "斗地主",
     maxPlayers: 3,
