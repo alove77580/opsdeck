@@ -1033,6 +1033,10 @@ body[data-theme="idea"] .arcade-root .terminal-panel {
   border-top: 1px solid #393b40;
 }
 
+body[data-theme="idea"] .arcade-root .terminal-panel.is-collapsed {
+  height: 26px;
+}
+
 body.stealth-mode[data-theme="idea"] .arcade-root .terminal-panel {
   height: 156px;
 }
@@ -1385,6 +1389,10 @@ body[data-theme="vscode"] .arcade-root .editor-tab.active {
 body[data-theme="vscode"] .arcade-root .terminal-panel {
   background: #181818;
   border-top: 1px solid #2b2b2b;
+}
+
+body[data-theme="vscode"] .arcade-root .terminal-panel.is-collapsed {
+  height: 32px;
 }
 
 body[data-theme="vscode"] .arcade-root .terminal-tabs {

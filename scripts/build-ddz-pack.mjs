@@ -24,6 +24,7 @@ const DEFAULT_REPO = 'https://github.com/Forever-XK/Midnight-Parlor.git';
 const DEFAULT_REF = '7aad597';
 const DEFAULT_MIRROR = 'https://gh-proxy.com/';
 const DEFAULT_PACK_ID = 'ddz';
+const PACK_PATCH_REV = 'r2';
 const TEXT_EXT_RE = /\.(?:cjs|mjs|js|json|css|html|svg|txt|ts|map)$/i;
 const ZIP32_MAX_ENTRIES = 0xffff;
 const ZIP32_MAX_OFFSET = 0xffffffff;
@@ -248,10 +249,10 @@ function deriveVersion(sourceDir, explicitVersion) {
   const res = run('git', ['-C', sourceDir, 'rev-parse', '--short=7', 'HEAD'], { capture: true, allowFail: true });
   if (res.status === 0) {
     const sha = (res.stdout || '').trim();
-    if (sha) return sanitizeId(`${baseVersion}-${sha}`, 'version');
+    if (sha) return sanitizeId(`${baseVersion}-${sha}-${PACK_PATCH_REV}`, 'version');
   }
   const dateTag = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-  return sanitizeId(`${baseVersion}-${dateTag}`, 'version');
+  return sanitizeId(`${baseVersion}-${dateTag}-${PACK_PATCH_REV}`, 'version');
 }
 
 function shouldSkipSourcePath(relPosix) {
@@ -1847,18 +1848,118 @@ export default defineConfig({
   indexHtml = indexHtml.replace(/src="\/src\/main\.tsx"/g, 'src="./src/main.tsx"');
   writeStageFile(stageDir, 'index.html', indexHtml);
 
-  // 6. 移除 src/index.css 顶部 Google Fonts 外网 @import（离线包严格 CSP）。
+  // 6. 移除 src/index.css 顶部 Google Fonts 外网 @import（离线包严格 CSP），并保证根节点高 100%。
   let indexCss = readStageFile(stageDir, 'src/index.css');
   indexCss = indexCss.replace(/^@import url\(['"]https:\/\/fonts\.googleapis\.com\/[^)]+\);\r?\n?/m, '');
+  indexCss += `\n/* OpsDeck：确保 iframe 视口高度精确匹配，避免半像素溢出滚动条。 */\nhtml, body, #root { height: 100%; }\n`;
   writeStageFile(stageDir, 'src/index.css', indexCss);
 
-  // 7. 移除 src/dph.css 牌桌中央水印规则（保留 LICENSE-Midnight-Parlor.txt 遵守 MPL-2.0）。
+  // 7. 移除 src/dph.css 牌桌中央水印规则（保留 LICENSE-Midnight-Parlor.txt 遵守 MPL-2.0），并注入一屏紧凑布局与固定操作槽位样式。
   let dphCss = readStageFile(stageDir, 'src/dph.css');
   const watermarkRuleRe = /\.dph-table-surface::after\s*\{[^}]*Forever_XK[^}]*\}/;
   if (!watermarkRuleRe.test(dphCss)) {
     throw new Error('补丁定位失败（src/dph.css）：未找到牌桌水印规则 .dph-table-surface::after');
   }
   dphCss = dphCss.replace(watermarkRuleRe, '');
+  dphCss += `
+/* OpsDeck 一屏紧凑适配：消除首页与牌桌竖向滚动条，并固定对局操作槽位防止手牌跳动。 */
+@media(min-width:761px){
+  .dph-home{height:100vh;height:100dvh;min-height:0;display:flex;flex-direction:column;overflow:hidden;}
+  .dph-header{width:100%;max-width:1440px;margin:0 auto;padding:12px 4%;flex-shrink:0;}
+  .dph-main{flex:1;min-height:0;width:min(1180px,92%);margin:0 auto;align-items:center;gap:clamp(20px,3vw,48px);padding:4px 0 8px;}
+  .dph-welcome{min-height:0;height:100%;display:flex;flex-direction:column;justify-content:center;padding:8px 0 24px 8px;}
+  .dph-host-wrap{height:min(420px,calc(100% - 10px));width:min(350px,62%);right:-12px;}
+  .dph-scene-caption{bottom:4px;}
+  .dph-play-panel{max-height:100%;overflow-y:auto;padding:20px 24px 16px;}
+  .dph-footer{flex-shrink:0;margin:0 auto;padding:10px 0;}
+}
+@media(max-height:760px) and (min-width:761px){
+  .dph-header{padding:9px 4%;}
+  .dph-brand{font-size:22px;}
+  .dph-brand>span{width:38px;height:40px;font-size:27px;}
+  .dph-profile img{width:36px;height:36px;}
+  .dph-icon{width:34px;height:34px;}
+  .dph-main{grid-template-columns:1fr 410px;gap:24px;}
+  .dph-welcome{padding-bottom:18px;}
+  .dph-welcome h1{font-size:clamp(38px,6.4vh,52px);margin:14px 0 10px;line-height:1.18;}
+  .dph-welcome>p{line-height:1.75;max-width:240px;}
+  .dph-host-wrap{height:min(360px,calc(100% - 4px));width:min(300px,60%);right:-10px;}
+  .dph-host-note{bottom:32px;left:-28px;padding:9px 14px;}
+  .dph-play-panel{padding:14px 18px 12px;border-radius:18px;}
+  .dph-panel-heading{margin-bottom:10px;}
+  .dph-panel-heading h2{font-size:18px;margin-top:4px;}
+  .dph-stamp{padding:3px 6px;font-size:10px;}
+  .dph-modes{gap:7px;}
+  .dph-mode{min-height:46px;padding:6px 9px;gap:8px;}
+  .dph-mode-symbol{width:30px;height:30px;font-size:21px;}
+  .dph-mode-name{font-size:12px;}
+  .dph-mode-name small{margin-top:2px;}
+  .dph-mode-description{min-height:0;padding:6px 0;font-size:10px;line-height:1.45;}
+  .dph-difficulty-label{padding-bottom:6px;}
+  .dph-difficulties{gap:6px;margin-bottom:10px;}
+  .dph-difficulties button{padding:6px 8px;font-size:11.5px;}
+  .dph-difficulties button small{margin-top:2px;}
+  .dph-start{padding:9px 16px;font-size:17px;}
+  .dph-start small{margin-top:2px;}
+  .dph-online{padding:9px 4px 0;font-size:11.5px;}
+  .dph-footer{padding:7px 0;}
+}
+@media(max-height:580px) and (min-width:761px){
+  .dph-header{padding:6px 3.5%;}
+  .dph-brand{font-size:19px;}
+  .dph-brand>span{width:32px;height:34px;font-size:23px;}
+  .dph-brand small{display:none;}
+  .dph-main{grid-template-columns:1fr 395px;gap:18px;padding:2px 0 4px;}
+  .dph-welcome h1{font-size:34px;margin:8px 0 6px;}
+  .dph-welcome>p{font-size:11px;line-height:1.5;}
+  .dph-host-note,.dph-scene-caption{display:none;}
+  .dph-host-wrap{height:min(300px,calc(100% + 4px));width:250px;right:-6px;}
+  .dph-play-panel{padding:11px 16px 9px;}
+  .dph-panel-heading{margin-bottom:7px;}
+  .dph-panel-heading .dph-eyebrow{display:none;}
+  .dph-panel-heading h2{font-size:16px;margin:0;}
+  .dph-mode{min-height:40px;padding:5px 8px;}
+  .dph-mode-symbol{width:26px;height:26px;font-size:18px;}
+  .dph-mode-description{padding:4px 0;font-size:9.5px;}
+  .dph-difficulty-label{padding-bottom:4px;font-size:10.5px;}
+  .dph-difficulties{margin-bottom:7px;}
+  .dph-difficulties button{padding:4px 6px;}
+  .dph-difficulties button small{display:none;}
+  .dph-start{padding:7px 14px;font-size:15.5px;}
+  .dph-online{padding:6px 2px 0;}
+  .dph-online small{display:none;}
+  .dph-footer{padding:5px 0;}
+}
+.dph-table{height:100vh;height:100dvh;min-height:0;max-height:100dvh;overflow:hidden;}
+.ddz-fit .dph-table,.ddz-rotate-root .dph-table{height:100%!important;max-height:100%!important;}
+.dph-table>.dph-table-toolbar{padding:4px 14px;gap:8px;flex-wrap:nowrap;flex-shrink:0;}
+.dph-table>.dph-table-toolbar .ddz-table-tool{padding:6px 10px;white-space:nowrap;}
+.dph-table>.dph-table-toolbar>div:nth-child(2){padding:4px 12px;gap:8px;border-radius:12px;}
+.dph-table>.dph-table-toolbar>div:nth-child(2) .text-2xl{font-size:1.15rem;line-height:1.2;}
+.dph-table>.dph-table-toolbar>div:nth-child(2) .text-lg{font-size:0.95rem;line-height:1.15;}
+.dph-table .ddz-bottom-row{flex-shrink:0;}
+.dph-table .dph-table-surface{flex:1;min-height:0;overflow:hidden;}
+.dph-table .ddz-top-seats{flex-shrink:0;padding-top:8px;padding-bottom:0;}
+.dph-table .ddz-top-seats .dph-seat-avatar{width:48px;height:48px;}
+.dph-table .ddz-top-seats>div{gap:4px;}
+.dph-table .ddz-top-seats [data-seat-hand]{height:52px;display:flex;align-items:flex-start;justify-content:center;}
+.dph-table .ddz-top-seats [data-seat-hand]>*{scale:.76;transform-origin:top center;}
+.dph-table .ddz-top-seats [data-play-area-seat]{min-height:68px;}
+.dph-table .ddz-top-seats>div:first-child [data-play-area-seat]{align-self:flex-start;}
+.dph-table .ddz-top-seats>div:last-child [data-play-area-seat]{align-self:flex-end;}
+.dph-table .dph-table-surface>.flex-1{min-height:0;overflow:hidden;}
+.dph-table .ddz-player-zone{position:relative;flex-shrink:0;height:146px;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:4px;padding-bottom:8px;z-index:30;}
+.dph-table .ddz-player-play-slot{height:84px;width:100%;display:flex;align-items:center;justify-content:center;flex-shrink:0;}
+.dph-table .ddz-player-play-slot [data-play-area-seat]{min-height:72px;height:100%;}
+.dph-table .ddz-player-action-slot{position:relative;height:48px;width:100%;display:flex;align-items:flex-end;justify-content:center;flex-shrink:0;overflow:visible;}
+.dph-table .ddz-player-action-slot :is(.btn-gold,.btn-red,.btn-ghost){padding:7px 18px!important;font-size:15px!important;line-height:1.25;}
+.dph-table .ddz-bid-overlay{position:absolute;bottom:0;left:50%;transform:translateX(-50%);z-index:40;white-space:nowrap;}
+.dph-table .ddz-bid-overlay>div{gap:8px;}
+.dph-table .ddz-choice-overlay{position:absolute;bottom:54px;left:50%;transform:translateX(-50%);z-index:45;max-width:min(760px,94%);width:max-content;}
+.dph-table .dph-hand-tray{flex-shrink:0;padding:4px 14px;}
+.dph-table .dph-hand-tray .ddz-hand-header{margin-bottom:2px;}
+.dph-table .dph-hand-tray>div:last-child{min-height:104px;padding-bottom:2px;}
+`;
   writeStageFile(stageDir, 'src/dph.css', dphCss);
 
   // 8. 写入纯前端桥接与本地战绩模块。
@@ -3423,6 +3524,161 @@ import { currentUsername } from '@/store/userStore';`,
         blocked={specialPlays.some(effect => effect.key.startsWith(\`\${state.gameId}:\`))}
         onRevealSeat={revealRemainingSeat} />}`,
     'src/pages/Game.tsx (RoundConclusion replay guard)',
+  );
+  // 21b. 一屏锁死 + 桌面矮视口等比缩放 + 固定操作槽位（杜绝出牌/叫分/多牌型选择顶下手牌）
+  gamePage = replaceExact(
+    gamePage,
+    `  const coarse = useDeviceStore((s) => s.coarse);
+  const availW = useDeviceStore((s) => s.availW);
+  const availH = useDeviceStore((s) => s.availH);
+  const compact = coarse && availH < 560;
+  let fitScale = 1;
+  let fitX = 0;
+  let fitY = 0;
+  if (compact) {
+    fitScale = Math.min(availW / GAME_DESIGN_W, availH / GAME_DESIGN_H);
+    fitX = Math.max(0, (availW - GAME_DESIGN_W * fitScale) / 2);
+    fitY = Math.max(0, (availH - GAME_DESIGN_H * fitScale) / 2);
+  }`,
+    `  const DESKTOP_MIN_W = 960;
+  const DESKTOP_MIN_H = 640;
+  const coarse = useDeviceStore((s) => s.coarse);
+  const availW = useDeviceStore((s) => s.availW);
+  const availH = useDeviceStore((s) => s.availH);
+  const mobileCompact = coarse && availH < 560;
+  const desktopCompact = !mobileCompact && availW > 0 && availH > 0 && (availH < DESKTOP_MIN_H || availW < DESKTOP_MIN_W);
+  const compact = mobileCompact || desktopCompact;
+  let fitScale = 1;
+  let fitW = GAME_DESIGN_W;
+  let fitH = GAME_DESIGN_H;
+  let fitX = 0;
+  let fitY = 0;
+  if (mobileCompact) {
+    fitScale = Math.min(availW / GAME_DESIGN_W, availH / GAME_DESIGN_H);
+    fitX = Math.max(0, (availW - GAME_DESIGN_W * fitScale) / 2);
+    fitY = Math.max(0, (availH - GAME_DESIGN_H * fitScale) / 2);
+  } else if (desktopCompact) {
+    fitScale = Math.min(1, availH / DESKTOP_MIN_H, availW / DESKTOP_MIN_W);
+    fitW = availW / fitScale;
+    fitH = availH / fitScale;
+  }`,
+    'src/pages/Game.tsx (desktop fit scale)',
+  );
+  gamePage = replaceExact(
+    gamePage,
+    `      'dph-table min-h-screen flex flex-col relative overflow-hidden',`,
+    `      'dph-table h-screen flex flex-col relative overflow-hidden',`,
+    'src/pages/Game.tsx (table h-screen)',
+  );
+  gamePage = replaceExact(
+    gamePage,
+    `        {/* AI 座位区 + 出牌区 */}
+        <div className="flex justify-between items-start px-8 pt-4 z-10">`,
+    `        {/* AI 座位区 + 出牌区 */}
+        <div className="ddz-top-seats flex justify-between items-start px-6 pt-2 z-10 shrink-0">`,
+    'src/pages/Game.tsx (top seats class)',
+  );
+  gamePage = replaceExact(
+    gamePage,
+    `        {/* 玩家出牌区 + 操作区 */}
+        <div className="flex flex-col items-center gap-2 pb-2 z-30 min-h-[60px]">
+          <SeatPlayArea
+            gameId={state.gameId} seat={mySeat}
+            suspended={suspendTablePlays}
+            bidResult={bidResult(mySeat)}
+            onPlayStart={handlePlayStart}
+            remainingHand={hasRevealedHand(mySeat) ? player.hand : undefined} laiziRanks={laiziRanks}
+            play={state.seatLastPlays[mySeat] ?? null}
+            isPassing={seatIsPassing(mySeat)}
+            position="bottom"
+          />
+          {state.phase === 'menzhuaChoice' && isPlayerTurn && <MenzhuaChoicePanel />}
+          {state.phase === 'bidding' && isPlayerTurn && <BidPanel />}
+          {/* 癞子多解：选牌可构成多种牌型时显示牌型选择栏（观战隐藏） */}
+          {state.phase === 'playing' && !ops.isSpectator && <PlayChoiceBar />}
+          {state.phase === 'playing' && isPlayerTurn && <ActionBar />}
+          {isPlayingSnapshots && (
+            <div className={cn(
+              'text-sm font-body animate-pulse',
+              isLight ? 'text-amber-100' : 'text-gold-400/60',
+            )}>
+              {state.phase === 'menzhuaChoice' ? 'AI 正在选择...' : state.phase === 'bidding' ? 'AI 正在叫分...' : 'AI 正在出牌...'}
+            </div>
+          )}
+        </div>`,
+    `        {/* 玩家出牌区 + 固定高度操作槽位（避免到我回合/叫分/多牌型选择顶动底部手牌） */}
+        <div className="ddz-player-zone">
+          <div className="ddz-player-play-slot">
+            <SeatPlayArea
+              gameId={state.gameId} seat={mySeat}
+              suspended={suspendTablePlays}
+              bidResult={bidResult(mySeat)}
+              onPlayStart={handlePlayStart}
+              remainingHand={hasRevealedHand(mySeat) ? player.hand : undefined} laiziRanks={laiziRanks}
+              play={state.seatLastPlays[mySeat] ?? null}
+              isPassing={seatIsPassing(mySeat)}
+              position="bottom"
+            />
+          </div>
+          <div className="ddz-player-action-slot">
+            {state.phase === 'menzhuaChoice' && isPlayerTurn && <div className="ddz-bid-overlay"><MenzhuaChoicePanel /></div>}
+            {state.phase === 'bidding' && isPlayerTurn && <div className="ddz-bid-overlay"><BidPanel /></div>}
+            {/* 癞子多解：悬浮于操作栏上方，避免出现/消失时产生位移 */}
+            {state.phase === 'playing' && !ops.isSpectator && <div className="ddz-choice-overlay"><PlayChoiceBar /></div>}
+            {state.phase === 'playing' && isPlayerTurn && <ActionBar />}
+            {isPlayingSnapshots && (
+              <div className={cn(
+                'text-sm font-body animate-pulse pb-2',
+                isLight ? 'text-amber-100' : 'text-gold-400/60',
+              )}>
+                {state.phase === 'menzhuaChoice' ? 'AI 正在选择...' : state.phase === 'bidding' ? 'AI 正在叫分...' : 'AI 正在出牌...'}
+              </div>
+            )}
+          </div>
+        </div>`,
+    'src/pages/Game.tsx (fixed player zone)',
+  );
+  gamePage = replaceExact(
+    gamePage,
+    `        <div className="flex items-center justify-between mb-1">`,
+    `        <div className="ddz-hand-header flex items-center justify-between mb-1">`,
+    'src/pages/Game.tsx (hand header class)',
+  );
+  gamePage = replaceExact(
+    gamePage,
+    `  return (
+    <div
+      className={cn('relative w-full h-full overflow-hidden', isLight ? 'bg-[#f5ecd7]' : 'bg-ink-900')}
+      style={{ width: availW, height: availH }}
+    >
+      <div
+        className="ddz-fit absolute overflow-hidden"
+        style={{
+          width: GAME_DESIGN_W,
+          height: GAME_DESIGN_H,
+          left: fitX,
+          top: fitY,
+          transform: \`scale(\${fitScale})\`,
+          transformOrigin: 'top left',
+        }}
+      >`,
+    `  return (
+    <div
+      className={cn('relative w-full h-full overflow-hidden', isLight ? 'bg-[#f5ecd7]' : 'bg-ink-900')}
+      style={mobileCompact ? { width: availW, height: availH } : { width: '100%', height: '100%' }}
+    >
+      <div
+        className="ddz-fit absolute overflow-hidden"
+        style={{
+          width: fitW,
+          height: fitH,
+          left: fitX,
+          top: fitY,
+          transform: \`scale(\${fitScale})\`,
+          transformOrigin: 'top left',
+        }}
+      >`,
+    'src/pages/Game.tsx (desktop fit container)',
   );
   writeStageFile(stageDir, 'src/pages/Game.tsx', gamePage);
 

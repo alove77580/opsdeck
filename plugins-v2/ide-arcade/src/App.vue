@@ -377,7 +377,34 @@ const pendingSwitchMode = ref<'ai' | 'local' | null>(null)
 const packsSupported = ref<boolean>(Boolean(window.opsdeckPlugin?.packs))
 const packFallbackFlags = ref<Partial<Record<OfflinePackId, boolean>>>({})
 const packStatuses = ref<Partial<Record<OfflinePackId, PackStatus | null>>>({})
+const packDrawerOpen = ref(false)
+const terminalExpanded = ref(false)
 const packViewRef = ref<InstanceType<typeof PackGameView> | null>(null)
+const activePackStatus = computed(() => (activePackId.value ? (packStatuses.value[activePackId.value] ?? null) : null))
+const activePackConfig = computed(() => (activePackId.value ? OFFLINE_PACKS[activePackId.value] : null))
+const activePackToolbarFolded = computed(() => {
+  const s = activePackStatus.value
+  if (!activePackId.value || !s || !s.entryUrl) return false
+  const installed = s.state === 'installed' || Boolean(s.installedVersion)
+  const busy = s.state === 'downloading' || s.state === 'verifying' || s.state === 'extracting'
+  return installed && !busy && s.state !== 'error' && !packDrawerOpen.value
+})
+const activePackHasUpdate = computed(() => {
+  const s = activePackStatus.value
+  return Boolean(s?.availableVersion && s.availableVersion !== s.installedVersion)
+})
+const activePackManageTitle = computed(() => {
+  const s = activePackStatus.value
+  if (!s) return '资源管理'
+  const parts: string[] = ['资源管理']
+  if (s.installedVersion) parts.push(`v${s.installedVersion}`)
+  if (s.installedBytes > 0) parts.push(`${(s.installedBytes / (1024 * 1024)).toFixed(2)} MB`)
+  if (s.availableVersion && s.availableVersion !== s.installedVersion) {
+    parts.push(`可用更新 v${s.availableVersion}`)
+  }
+  return parts.join(' · ')
+})
+const terminalCollapsed = computed(() => !stealthMode.value && usePackView.value && !terminalExpanded.value)
 const ddzPrefs = ref(loadDdzPrefs())
 const ddzIframeReady = ref(false)
 const ddzPackInstalled = computed(() => {
@@ -3661,6 +3688,24 @@ function handlePackStatusChange(next: PackStatus | null, packId: OfflinePackId):
   statusBanner.value = formatPackStatusBanner(packId, next)
 }
 
+function handlePackDrawerChange(open: boolean, packId: OfflinePackId): void {
+  if (activePackId.value !== packId) return
+  packDrawerOpen.value = open
+}
+
+function togglePackDrawerFromToolbar(): void {
+  packViewRef.value?.toggleDrawer()
+}
+
+function onTerminalTabsClick(): void {
+  if (!usePackView.value || stealthMode.value) return
+  terminalExpanded.value = !terminalExpanded.value
+}
+
+watch(activePackId, () => {
+  packDrawerOpen.value = false
+})
+
 function selectGame(gameKey: string): void {
   unlockAudio()
   if (gameKey === currentGameKey.value && !stealthMode.value) return
@@ -6106,6 +6151,23 @@ onBeforeUnmount(() => {
                     @toast="showToast"
                   />
                   <button
+                    v-if="activePackToolbarFolded && !isLoungeRoom && activePackConfig && activePackConfig.allowFallbackClassic !== false"
+                    type="button"
+                    class="ide-btn"
+                    @click="handlePackFallbackClassic(activePackConfig.packId)"
+                  >
+                    {{ activePackConfig.fallbackLabel }}
+                  </button>
+                  <button
+                    v-if="activePackToolbarFolded && !isLoungeRoom"
+                    type="button"
+                    class="ide-btn pack-manage-btn"
+                    :title="activePackManageTitle"
+                    @click="togglePackDrawerFromToolbar"
+                  >
+                    资源管理<i v-if="activePackHasUpdate" class="pack-update-dot" aria-hidden="true"></i>
+                  </button>
+                  <button
                     v-if="currentPackFallbackConfig"
                     type="button"
                     class="ide-btn"
@@ -6365,6 +6427,7 @@ onBeforeUnmount(() => {
                   :stealth="stealthMode"
                   @fallback-classic="handlePackFallbackClassic"
                   @status-change="handlePackStatusChange"
+                  @drawer-change="handlePackDrawerChange"
                   @toggle-stealth="toggleStealth"
                   @custom-message="handlePackCustomMessage"
                 />
@@ -6423,14 +6486,20 @@ onBeforeUnmount(() => {
               />
             </main>
 
-            <!-- 底部终端 / Run 面板（Figma 与即时设计下由 skins.css 自动隐藏） -->
-            <section class="terminal-panel">
-              <div class="terminal-tabs">
+            <!-- 底部终端 / Run 面板（Figma 与即时设计下由 skins.css 自动隐藏；离线包游玩时默认折叠释放高度） -->
+            <section class="terminal-panel" :class="{ 'is-collapsed': terminalCollapsed }">
+              <div
+                class="terminal-tabs"
+                :class="{ 'is-toggleable': usePackView && !stealthMode }"
+                :title="usePackView && !stealthMode ? (terminalExpanded ? '点击折叠底部面板' : '点击展开底部面板') : undefined"
+                @click="onTerminalTabsClick"
+              >
                 <span class="term-tab active">{{ brand.term1 }}</span>
                 <span class="term-tab">{{ brand.term2 }}</span>
                 <span class="term-tab only-idea">SERVICES</span>
                 <span class="term-right" id="term-conn-info">
                   {{ lanSupported ? (lanWsConnected ? `lan · ${onlinePeerCount} peers online` : 'lan · connecting…') : `local · ${GAMES_MANIFEST.length} games ready` }}
+                  <span v-if="usePackView && !stealthMode" class="term-toggle-chevron" aria-hidden="true">{{ terminalExpanded ? '▾' : '▴' }}</span>
                 </span>
               </div>
               <div ref="terminalLogRef" class="terminal-body" id="terminal-log">

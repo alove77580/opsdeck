@@ -529,6 +529,16 @@ body.solo-only-game #mode-sidebar-section {
 .ide-btn:hover { background: #3a3d41; }
 .ide-btn-primary { background: #0e639c; border-color: #1177bb; color: #fff; }
 .ide-btn-primary:hover { background: #1177bb; }
+.pack-manage-btn { position: relative; }
+.pack-update-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 5px;
+  border-radius: 50%;
+  background: #facc15;
+  vertical-align: middle;
+}
 
 /* ================= 棋盘画布容器 ================= */
 .stage-container {
@@ -704,6 +714,12 @@ body.solo-only-game #mode-sidebar-section {
   flex-direction: column;
   flex-shrink: 0;
 }
+.terminal-panel.is-collapsed {
+  height: 26px;
+}
+.terminal-panel.is-collapsed .terminal-body {
+  display: none;
+}
 .terminal-tabs {
   height: 26px;
   padding: 0 12px;
@@ -714,6 +730,19 @@ body.solo-only-game #mode-sidebar-section {
   font-family: "Segoe UI", sans-serif;
   font-size: 11px;
   color: #858585;
+  flex-shrink: 0;
+}
+.terminal-tabs.is-toggleable {
+  cursor: pointer;
+  user-select: none;
+}
+.terminal-tabs.is-toggleable:hover {
+  color: #d4d4d4;
+}
+.term-toggle-chevron {
+  margin-left: 8px;
+  font-size: 11px;
+  opacity: 0.8;
 }
 .term-tab.active { color: #e7e7e7; border-bottom: 1px solid #e7e7e7; padding-bottom: 3px; }
 .term-right { margin-left: auto; font-family: Consolas, monospace; }

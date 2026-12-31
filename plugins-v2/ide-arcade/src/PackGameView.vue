@@ -17,6 +17,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   'fallback-classic': [packId: OfflinePackId]
   'status-change': [status: PackStatus | null, packId: OfflinePackId]
+  'drawer-change': [open: boolean, packId: OfflinePackId]
   'toggle-stealth': []
   'custom-message': [msg: Record<string, unknown>]
 }>()
@@ -78,6 +79,9 @@ const iframeSrc = computed(() => {
 })
 
 const showManagerPanel = computed(() => !canPlayInstalled.value || drawerOpen.value)
+const toolbarFolded = computed(() => (
+  canPlayInstalled.value && !drawerOpen.value && !isBusyState.value && status.value?.state !== 'error'
+))
 
 const downloadPercent = computed(() => {
   const s = status.value
@@ -590,7 +594,12 @@ function postToIframe(payload: Record<string, unknown>): boolean {
   }
 }
 
-defineExpose({ postToIframe })
+function toggleDrawer(): void {
+  if (!canPlayInstalled.value) return
+  drawerOpen.value = !drawerOpen.value
+}
+
+defineExpose({ postToIframe, toggleDrawer })
 
 function onWindowMessage(e: MessageEvent): void {
   if (disposed) return
@@ -659,6 +668,10 @@ watch(
   }
 )
 
+watch(drawerOpen, (open) => {
+  emit('drawer-change', open, currentPackId)
+})
+
 watch(
   () => [props.paused, props.stealth],
   () => syncIframeControls()
@@ -694,8 +707,8 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="pack-root">
-    <!-- 顶部紧凑工具条 -->
-    <div class="pack-toolbar">
+    <!-- 顶部紧凑工具条（已安装就绪且未打开抽屉时收起，释放游戏视口高度） -->
+    <div v-if="!toolbarFolded" class="pack-toolbar">
       <div class="pack-toolbar-left">
         <span class="pack-badge" :class="`state-${status?.state || 'not_installed'}`">
           {{ stateLabel }}
