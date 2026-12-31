@@ -100,7 +100,7 @@ const tabOptions = computed<Array<{ value: 'market' | 'installed'; label: string
 ])
 const channelOptions: Array<{ value: 'stable' | 'beta'; label: string }> = [
   { value: 'stable', label: '稳定版' },
-  { value: 'beta', label: '测试版' }
+  { value: 'beta', label: '抢先版' }
 ]
 const filterOptions = computed<Array<{ value: 'all' | 'updates'; label: string }>>(() => [
   { value: 'all', label: '全部' },
@@ -642,7 +642,7 @@ onUnmounted(() => {
           </span>
           <div class="pm-hero-copy">
             <strong>{{ updatesCount > 0 ? `有 ${updatesCount} 个插件可升级` : '签名插件生态 · 独立更新' }}</strong>
-            <small>{{ updatesCount > 0 ? '点击右侧查看待更新列表，升级过程保留原有配置与密钥。' : `当前 ${center.channel === 'beta' ? '测试版' : '稳定版'}通道 · 已收录 ${totalCount} 款签名插件（本机已安装 ${marketInstalledCount} 款），按需启动更省内存。` }}</small>
+            <small>{{ updatesCount > 0 ? '点击右侧查看待更新列表，升级过程保留原有配置与密钥。' : `当前 ${center.channel === 'beta' ? '抢先版' : '稳定版'}通道 · 已收录 ${totalCount} 款签名插件（本机已安装 ${marketInstalledCount} 款），按需启动更省内存。` }}</small>
           </div>
         </div>
         <div v-if="updatesCount > 0" class="pm-hero-actions" style="display:flex;gap:8px;align-items:center;flex-shrink:0;">
@@ -869,7 +869,7 @@ onUnmounted(() => {
 
               <dl class="pm-meta-grid">
                 <div><dt>插件编号</dt><dd>{{ detailItem.id }}</dd></div>
-                <div><dt>发布通道</dt><dd>{{ center.channel === 'beta' ? '测试版' : '稳定版' }}</dd></div>
+                <div><dt>发布通道</dt><dd>{{ center.channel === 'beta' ? '抢先版' : '稳定版' }}</dd></div>
                 <div v-if="detailItem.installDir" class="full">
                   <dt>安装目录</dt>
                   <dd class="pm-path-dd">

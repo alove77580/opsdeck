@@ -501,68 +501,6 @@
       }
     }
 
-    function isAudioSuppressed() {
-      if (destroyed || paused) return true;
-      try {
-        if (typeof ctx.isMuted === "function" ? ctx.isMuted() : Boolean(ctx.isMuted)) return true;
-        if (typeof ctx.isStealth === "function" ? ctx.isStealth() : Boolean(ctx.isStealth)) return true;
-      } catch {
-        // 静默忽略静音状态读取异常
-      }
-      return false;
-    }
-
-    function getSeatGender(seat) {
-      try {
-        const pref = window.GameAudio?.getPrefs?.()?.ddzVoiceGender;
-        if (pref === "m" || pref === "f") return pref;
-      } catch {
-        // 静默忽略音频偏好读取异常
-      }
-      const peerId = getPlayerBySeat(seat)?.peerId;
-      if (typeof peerId === "string" && peerId.length > 0) {
-        let hash = 0;
-        for (let i = 0; i < peerId.length; i++) {
-          hash = (hash * 31 + peerId.charCodeAt(i)) >>> 0;
-        }
-        return hash % 2 === 1 ? "f" : "m";
-      }
-      return seat % 2 === 1 ? "f" : "m";
-    }
-
-    function playMjVoice(eventId, seat, priority = 1) {
-      if (isAudioSuppressed()) return;
-      try {
-        window.GameAudio?.playVoice?.(eventId, {
-          gender: getSeatGender(seat),
-          priority,
-          channel: "voice",
-          isMuted: ctx.isMuted,
-          isStealth: ctx.isStealth,
-        });
-      } catch {
-        // 静默忽略语音异常
-      }
-    }
-
-    function startMjBgm(fadeMs = 400) {
-      if (destroyed || paused) return;
-      try {
-        window.GameAudio?.setBgm?.("mj_bgm", { fadeMs });
-      } catch {
-        // 静默忽略背景音乐启动异常
-      }
-    }
-
-    function stopMjBgm(fadeMs = 350) {
-      if (destroyed) return;
-      try {
-        window.GameAudio?.stopBgm?.({ fadeMs });
-      } catch {
-        // 静默忽略背景音乐停止异常
-      }
-    }
-
     function safeSendAction(payload, actionType) {
       if (isSpectator || paused || destroyed || typeof ctx.sendAction !== "function") return;
       ctx.sendAction(payload, actionType);
@@ -846,10 +784,6 @@
       } else if (outcome === "loss") {
         playSfx("lose");
       }
-      if (!wonSeats.some((w) => Boolean(w))) {
-        playMjVoice("mj_liuju", 0, 1);
-      }
-      stopMjBgm(350);
       render();
     }
 
@@ -942,7 +876,6 @@
       );
 
       showBanner(isGangHua ? "杠上花!" : isZimo ? "自摸!" : "胡!", "win", 1450);
-      playMjVoice(isGangHua ? "mj_ganghua" : isZimo ? "mj_zimo" : "mj_hu", winnerSeat, 0);
       if (winnerSeat === mySeat && !playedMyWinSfx) {
         playedMyWinSfx = true;
         playSfx("win");
@@ -1048,7 +981,6 @@
         justGanged = true;
         selectedHandIndex = null;
         playSfx("mjClaim");
-        playMjVoice("mj_angang", act.seat, 1);
         showBanner("暗杠!", "gang", 1100);
         ctx.log(`mahjong.angang(${seatName(act.seat)}) -> 暗杠 ${mjTileLabel(act.tile)} (下雨+分)`, "ok");
         if (!fromRemote && ctx.mode === "online") safeSendAction(act, "move");
@@ -1077,7 +1009,6 @@
           lastDrawnTile = null;
           justGanged = false;
           playSfx("mjClaim");
-          playMjVoice("mj_peng", act.seat, 1);
           showBanner("碰!", "peng", 1050);
           ctx.log(`mahjong.peng(${seatName(act.seat)}) -> 碰 ${mjTileLabel(tile)}`, "ok");
           render();
@@ -1095,7 +1026,6 @@
           scores[act.seat] += 2;
           justGanged = true;
           playSfx("mjClaim");
-          playMjVoice("mj_gang", act.seat, 1);
           showBanner("杠!", "gang", 1100);
           ctx.log(`mahjong.gang(${seatName(act.seat)}) -> 明杠 ${mjTileLabel(tile)} (刮风+2分)`, "ok");
           if (!fromRemote && ctx.mode === "online") safeSendAction(act, "move");
@@ -1115,7 +1045,6 @@
           lastDrawnTile = null;
           justGanged = false;
           playSfx("mjClaim");
-          playMjVoice("mj_chi", act.seat, 1);
           showBanner("吃!", "chi", 1050);
           ctx.log(`mahjong.chi(${seatName(act.seat)}) -> 吃 ${seq.map(mjTileLabel).join("")}`, "ok");
           render();
@@ -1301,7 +1230,6 @@
       safeStorageSet(MJ_RULE_STORAGE_KEY, nextRule);
       const nextDeal = generateMahjongDeal(nextRule);
       initFromDeal(nextDeal, false);
-      startMjBgm(400);
       notifyEconomyMatchStart();
       render();
       scheduleAiIfNeeded();
@@ -1742,7 +1670,6 @@
           const nextDeal = payload.initData || payload;
           if (nextDeal && Array.isArray(nextDeal.wall) && nextDeal.wall.length >= 53) {
             initFromDeal(nextDeal, false);
-            startMjBgm(400);
             notifyEconomyMatchStart();
             render();
             scheduleAiIfNeeded();

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 作者：Lethe；创建日期：2026-12-18（2026-12-31 升级为双标签市场窗口：插件市场 | 外观市场）。
-import { defineAsyncComponent, onMounted, onUnmounted, ref } from 'vue'
+import { defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue'
 import DesktopPlugins from './DesktopPlugins.vue'
 import DesktopDialogHost from './DesktopDialogHost.vue'
 import DesktopSelectHost from './DesktopSelectHost.vue'
@@ -91,6 +91,15 @@ function handleSystemChange() {
   isDark.value = resolveDark('system')
   document.documentElement.dataset.rustTheme = isDark.value ? 'dark' : 'light'
 }
+function marketWindowTitle(tab: 'plugins' | 'themes') {
+  return tab === 'themes' ? '云舵 · 外观市场' : '云舵 · 插件市场'
+}
+async function syncMarketWindowTitle(tab: 'plugins' | 'themes') {
+  document.title = marketWindowTitle(tab)
+  if (!native.value) return
+  try { await desktopRequest('window/market/title', { tab }) } catch { /* 忽略标题同步瞬态异常。 */ }
+}
+watch(activeTab, tab => { void syncMarketWindowTitle(tab) })
 async function windowAction(action: string) {
   if (!native.value) return
   try { await desktopRequest('window/market/' + action, {}) } catch (error) { failure.value = (error as Error).message }
@@ -105,10 +114,12 @@ onMounted(async () => {
     skinId.value = document.documentElement.dataset.rustSkin
   }
   isDark.value = document.documentElement.dataset.rustTheme !== 'light'
+  document.title = marketWindowTitle(activeTab.value)
   try {
     const status = await desktopRequest('status')
     native.value = status.native
     applyTheme(status.config)
+    void syncMarketWindowTitle(activeTab.value)
     await syncActiveThemePacks()
   } catch {
     try { applyTheme(JSON.parse(localStorage.getItem('opsdeck-rust-appearance') || '{}')) } catch { /* 外观记录损坏时使用默认配色。 */ }

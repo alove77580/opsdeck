@@ -975,6 +975,14 @@ fn bring_window_to_front(window: &tauri::WebviewWindow) -> Result<(), String> {
     focus_result
 }
 
+fn market_window_title(tab: Option<&str>) -> &'static str {
+    if tab == Some("themes") {
+        "云舵 · 外观市场"
+    } else {
+        "云舵 · 插件市场"
+    }
+}
+
 fn open_plugin_market_with_target(
     app: &tauri::AppHandle,
     plugin_id: Option<&str>,
@@ -996,6 +1004,7 @@ fn open_plugin_market_with_target(
     if let Some(window) = app.get_webview_window("plugin-market") {
         let _ = window.eval(&crate::gateway::appearance_sync_script());
         if let Some(t) = tab {
+            let _ = window.set_title(market_window_title(Some(t)));
             let payload = json!({ "tab": t });
             let _ = window.eval(format!(
                 "window.dispatchEvent(new CustomEvent('yunduo:market-tab', {{ detail: {} }}))",
@@ -1050,7 +1059,7 @@ fn open_plugin_market_with_target(
         "plugin-market",
         WebviewUrl::External(entry.parse().map_err(|_| "插件市场地址无效")?),
     )
-    .title("云舵 · 插件市场")
+    .title(market_window_title(tab))
     .inner_size(1080.0, 760.0)
     .min_inner_size(760.0, 540.0)
     .center()

@@ -111,7 +111,9 @@ function isItemMutating(id: string): boolean {
 
 function itemTier(item: ThemePackItem): ThemePerformanceTier {
   const raw = item.performanceTier || item.installedManifest?.performanceTier || item.manifest?.performanceTier
-  if (raw === 'high' || raw === 'medium' || raw === 'light') return raw
+  if (raw === 'high' || raw === 'high-gpu') return 'high'
+  if (raw === 'medium' || raw === 'medium-gpu') return 'medium'
+  if (raw === 'light') return 'light'
   const caps = themePackCapabilitiesOf(item)
   if (caps.includes('liquid-glass-v1')) return 'high'
   if (caps.includes('seasonal-fx-v2') || caps.includes('ui-effects-v2')) return 'medium'

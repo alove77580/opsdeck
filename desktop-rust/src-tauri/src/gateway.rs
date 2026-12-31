@@ -1878,6 +1878,28 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
             Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "无法打开插件市场"),
         };
     }
+    if path == "/_desktop/window/market/title" {
+        let bytes = match axum::body::to_bytes(request.into_body(), 1024).await {
+            Ok(b) => b,
+            Err(_) => return error(StatusCode::BAD_REQUEST, "窗口标题参数过大"),
+        };
+        let parsed: serde_json::Value = match serde_json::from_slice(&bytes) {
+            Ok(v) => v,
+            Err(_) => return error(StatusCode::BAD_REQUEST, "窗口标题参数格式无效"),
+        };
+        let title = match parsed.get("tab").and_then(|v| v.as_str()) {
+            Some("themes") => "云舵 · 外观市场",
+            Some("plugins") => "云舵 · 插件市场",
+            _ => return error(StatusCode::BAD_REQUEST, "市场页签参数无效"),
+        };
+        let Some(window) = state.app.get_webview_window("plugin-market") else {
+            return error(StatusCode::SERVICE_UNAVAILABLE, "窗口尚未就绪");
+        };
+        return match window.set_title(title) {
+            Ok(()) => axum::Json(serde_json::json!({ "ok": true })).into_response(),
+            Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "窗口标题未更新"),
+        };
+    }
     let market_window = path.starts_with("/_desktop/window/market/");
     let label = if market_window {
         "plugin-market"

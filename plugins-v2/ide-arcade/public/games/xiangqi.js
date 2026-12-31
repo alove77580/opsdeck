@@ -452,7 +452,6 @@ window.Games.createXiangqi = function (ctx) {
   // 动画状态（将军脉动 + 提子飞跃过渡 + 落子波纹 + 浮动提示）
   let pulseRaf = null;
   let bannerTimer = null;
-  let pendingAudioTimers = [];
   let moveAnim = null;
   let landRipple = null;
 
@@ -513,25 +512,8 @@ window.Games.createXiangqi = function (ctx) {
     if (allowBanner && anim.banner) {
       showBanner(anim.banner.text, anim.banner.tone, anim.banner.durationMs);
     }
-    if (isAudioBlocked()) return;
-    if (anim.stopBgm) {
-      stopBgm(350);
-    }
     if (anim.sfx) {
       playSfx(anim.sfx);
-    }
-    if (anim.voiceItems && anim.voiceItems.length > 0) {
-      playVoiceChain(anim.voiceItems);
-    }
-    if (anim.endSfx) {
-      const delayMs = Math.max(0, Number(anim.sfxDelayMs) || 0);
-      if (delayMs > 0) {
-        scheduleAudioTimer(() => {
-          if (!isCtxSilent()) playSfx(anim.endSfx);
-        }, delayMs);
-      } else if (!isCtxSilent()) {
-        playSfx(anim.endSfx);
-      }
     }
   }
 
@@ -566,10 +548,6 @@ window.Games.createXiangqi = function (ctx) {
       peakLift: Math.min(28, 17 + dist * 1.4 + jumpBonus),
       sfx: opts.sfx || null,
       banner: opts.banner || null,
-      voiceItems: opts.voiceItems || null,
-      endSfx: opts.endSfx || null,
-      sfxDelayMs: Number(opts.sfxDelayMs) || 0,
-      stopBgm: Boolean(opts.stopBgm),
       feedbackFired: false,
     };
     landRipple = null;
@@ -640,7 +618,6 @@ window.Games.createXiangqi = function (ctx) {
   }
 
   function resetPositionTracking() {
-    clearPendingAudioTimers();
     positionCounts = new Map();
     const k = boardToCanonicalKey(board, turn);
     positionCounts.set(k, 1);
@@ -657,82 +634,11 @@ window.Games.createXiangqi = function (ctx) {
   resetPositionTracking();
 
   // ==================== 音效与联机封装 ====================
-  function isAudioBlocked() {
-    return destroyed || paused || sandboxMode || viewIndex !== null;
-  }
-
-  function isCtxSilent() {
-    try {
-      const muted = typeof ctx.isMuted === "function" ? ctx.isMuted() : Boolean(ctx.isMuted);
-      const stealth = typeof ctx.isStealth === "function" ? ctx.isStealth() : Boolean(ctx.isStealth);
-      return Boolean(muted || stealth);
-    } catch {
-      return false;
-    }
-  }
-
-  function scheduleAudioTimer(fn, delayMs) {
-    const id = setTimeout(() => {
-      pendingAudioTimers = pendingAudioTimers.filter((t) => t !== id);
-      if (isAudioBlocked()) return;
-      fn();
-    }, delayMs);
-    pendingAudioTimers.push(id);
-    return id;
-  }
-
-  function clearPendingAudioTimers() {
-    while (pendingAudioTimers.length > 0) {
-      clearTimeout(pendingAudioTimers.pop());
-    }
-  }
-
   function playSfx(name) {
     try {
       window.GameSfx?.play(name, { isMuted: ctx.isMuted, isStealth: ctx.isStealth });
     } catch {
       // 忽略音效失败
-    }
-  }
-
-  function playVoiceChain(items) {
-    if (!items || items.length === 0 || isAudioBlocked()) return;
-    try {
-      window.GameAudio?.playVoiceChain?.(items, {
-        channel: "voice",
-        isMuted: ctx.isMuted,
-        isStealth: ctx.isStealth,
-      });
-    } catch {
-      // 忽略语音失败
-    }
-  }
-
-  function stopBgm(fadeMs = 350) {
-    try {
-      window.GameAudio?.stopBgm?.({ fadeMs });
-    } catch {
-      // 忽略背景音乐停止失败
-    }
-  }
-
-  function canPlayVoiceEvent(eventId) {
-    try {
-      const audio = window.GameAudio;
-      if (!audio || typeof audio.hasEvent !== "function") return false;
-      const prefs = typeof audio.getPrefs === "function" ? audio.getPrefs() : null;
-      if (prefs && prefs.voiceEnabled === false) return false;
-      return Boolean(audio.hasEvent(eventId));
-    } catch {
-      return false;
-    }
-  }
-
-  function getXqComboMode() {
-    try {
-      return window.GameAudio?.getPrefs?.()?.xqComboMode === "check_only" ? "check_only" : "chain";
-    } catch {
-      return "chain";
     }
   }
 
@@ -1463,7 +1369,6 @@ window.Games.createXiangqi = function (ctx) {
       resetTurnTimer();
       hideBanner();
     } else {
-      clearPendingAudioTimers();
       clearMoveEffects();
       hideBanner();
       setViewIndex(null);
@@ -2289,10 +2194,6 @@ window.Games.createXiangqi = function (ctx) {
     );
 
     let moveSfx = null;
-    let moveEndSfx = null;
-    let moveSfxDelayMs = 0;
-    let moveVoiceItems = null;
-    let moveStopBgm = false;
     let moveBanner = null;
     const nextMoves = allSideMoves(board, turn);
     if (nextMoves.length === 0) {
@@ -2302,22 +2203,13 @@ window.Games.createXiangqi = function (ctx) {
       ctx.log(`xiangqi.end -> ${winner === "R" ? "红方" : "黑方"} ${endReason}获胜！`, "ok");
 
       if (ctx.mode === "ai") {
-        moveEndSfx = winner === "R" ? "win" : "lose";
+        moveSfx = winner === "R" ? "win" : "lose";
         reportGameFinish(winner === "R" ? "win" : "loss", history.length);
       } else if (ctx.mode === "online") {
-        moveEndSfx = winner === mySide ? "win" : "lose";
+        moveSfx = winner === mySide ? "win" : "lose";
         reportGameFinish(winner === mySide ? "win" : "loss", history.length);
       } else {
-        moveEndSfx = "win";
-      }
-
-      const endVoiceId = givingCheck ? "xq_checkmate" : "xq_stalemate";
-      const hasEndVoice = canPlayVoiceEvent(endVoiceId);
-      moveSfx = captured ? "chessCapture" : null;
-      moveStopBgm = true;
-      if (hasEndVoice) {
-        moveVoiceItems = [{ eventId: endVoiceId, delayMs: 0, priority: 0 }];
-        moveSfxDelayMs = 420;
+        moveSfx = "win";
       }
     } else if (nextCount >= 3 && repetitionWarnedKey !== boardKey) {
       repetitionWarnedKey = boardKey;
@@ -2327,38 +2219,19 @@ window.Games.createXiangqi = function (ctx) {
         moveBanner = { text: `${label}长将警告`, tone: "warn", durationMs: 2600 };
         ctx.log(`xiangqi.rule -> 三次重复局面：检测到${label}连续长将，请变着！`, "warn");
         moveSfx = "chessCheck";
-        moveVoiceItems = [{ eventId: "xq_perpetual", delayMs: 40, priority: 0 }];
       } else {
         winner = "DRAW";
         endReason = "三次重复";
         moveBanner = { text: "和棋 · 三次重复", tone: "draw", durationMs: 3200 };
         ctx.log("xiangqi.draw -> 出现三次重复局面，判为和棋。", "warn");
         moveSfx = captured ? "chessCapture" : "chessMove";
-        moveVoiceItems = [{ eventId: "xq_draw", delayMs: 50, priority: 0 }];
-        moveStopBgm = true;
         reportGameFinish("draw", history.length);
       }
     } else if (givingCheck) {
       moveBanner = { text: "将军！", tone: "check", durationMs: 1250 };
-      if (captured) {
-        moveSfx = "chessCapture";
-        if (getXqComboMode() === "check_only") {
-          moveVoiceItems = [{ eventId: "xq_check", delayMs: 40, priority: 0 }];
-        } else {
-          moveVoiceItems = [
-            { eventId: "xq_capture", delayMs: 50, priority: 1 },
-            { eventId: "xq_check", delayMs: 360, priority: 0 },
-          ];
-        }
-      } else {
-        moveSfx = "chessCheck";
-        moveVoiceItems = [{ eventId: "xq_check", delayMs: 40, priority: 0 }];
-      }
-    } else if (captured) {
-      moveSfx = "chessCapture";
-      moveVoiceItems = [{ eventId: "xq_capture", delayMs: 50, priority: 1 }];
+      moveSfx = "chessCheck";
     } else {
-      moveSfx = "chessMove";
+      moveSfx = captured ? "chessCapture" : "chessMove";
     }
 
     const shouldAnimate =
@@ -2378,25 +2251,11 @@ window.Games.createXiangqi = function (ctx) {
         fromSelected,
         sfx: moveSfx,
         banner: moveBanner,
-        voiceItems: moveVoiceItems,
-        endSfx: moveEndSfx,
-        sfxDelayMs: moveSfxDelayMs,
-        stopBgm: moveStopBgm,
       });
     } else {
       clearMoveEffects();
-      fireLandingFeedback(
-        {
-          sfx: moveSfx,
-          banner: moveBanner,
-          voiceItems: moveVoiceItems,
-          endSfx: moveEndSfx,
-          sfxDelayMs: moveSfxDelayMs,
-          stopBgm: moveStopBgm,
-          feedbackFired: false,
-        },
-        !paused && !sandboxMode && viewIndex === null
-      );
+      if (moveBanner) showBanner(moveBanner.text, moveBanner.tone, moveBanner.durationMs);
+      if (moveSfx) playSfx(moveSfx);
     }
 
     draw();
@@ -2494,7 +2353,6 @@ window.Games.createXiangqi = function (ctx) {
         if (!allowed) return;
       }
       terminateWorker();
-      clearPendingAudioTimers();
       clearMoveEffects();
       const steps = ctx.mode === "ai" && history.length >= 2 && turn === "R" ? 2 : 1;
       for (let i = 0; i < steps; i++) {
@@ -2563,7 +2421,6 @@ window.Games.createXiangqi = function (ctx) {
       paused = next;
       if (paused) {
         terminateWorker();
-        clearPendingAudioTimers();
         finishMoveAnim(false);
         landRipple = null;
         draw();
@@ -2578,7 +2435,6 @@ window.Games.createXiangqi = function (ctx) {
     destroy() {
       destroyed = true;
       terminateWorker();
-      clearPendingAudioTimers();
       clearMoveEffects();
       stopTimer();
       hideBanner();
