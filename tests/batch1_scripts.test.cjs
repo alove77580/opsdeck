@@ -67,7 +67,7 @@ test('beta 子集插件发布自动沿用上一版测试包并阻止意外丢包
   try {
     fs.mkdirSync(path.join(sandbox, 'scripts'), { recursive: true });
     fs.mkdirSync(path.join(sandbox, '.local/plugin-signing'), { recursive: true });
-    for (const file of ['publish-github-release.cjs', 'plugin-format-v2.cjs', 'plugin-tools-v2.cjs', 'update-security.cjs', 'desktop-release-notes.cjs']) {
+    for (const file of ['publish-github-release.cjs', 'plugin-format-v2.cjs', 'theme-format-v2.cjs', 'plugin-tools-v2.cjs', 'update-security.cjs', 'desktop-release-notes.cjs']) {
       fs.copyFileSync(path.join(__dirname, '..', 'scripts', file), path.join(sandbox, 'scripts', file));
     }
     const pair = crypto.generateKeyPairSync('ed25519');

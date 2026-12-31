@@ -1,5 +1,36 @@
 [
   {
+    "version": "0.2.50",
+    "date": "2026-12-31",
+    "summary": [
+      "还原清爽默认主题并上线外观市场，支持验签安装纯静态主题扩展包（.ostp）",
+      "修复观战恢复超时误触发及断线自动重连 403 退出问题，断线后自动重签凭证",
+      "联动插件/外观市场窗口标题、统一抢先版文案并补齐主题性能档位识别"
+    ],
+    "items": [
+      {
+        "category": "feature",
+        "title": "还原默认主题并新增外观市场与纯静态主题扩展体系",
+        "description": "默认回归清爽经典主题，将原 marry 视觉扩展拆分为 themes-v2 独立主题包（流光液态玻璃、十三组渐变背景、节日粒子重绘版）；themes.rs 与 DesktopThemes.vue 支持从 GitHub Releases 验签安装、启用、切换与卸载 .ostp 主题扩展包。"
+      },
+      {
+        "category": "feature",
+        "title": "保留 UI 重构渲染引擎并维持 30 FPS 节日画布帧率预算",
+        "description": "合入 marry 分支 UI 重构与环境配置优化（含曲面液态玻璃折射、十三组边缘渐变色板、发布趋势星空柱图与重绘版七大节日粒子），同时保留 30 FPS 与像素上限预算控制。"
+      },
+      {
+        "category": "fix",
+        "title": "修复观战断线重连 403 退出与恢复超时误触发",
+        "description": "lan_arcade.rs 新增观战凭证重签（reissue_spectator_token）与优雅退观（leave_spectator_best_effort），修复观战恢复超时误触发与重连 403 退出问题；断线自动重连时重签凭证并重置同局重放序号，房间关闭观战后自动终止重连。"
+      },
+      {
+        "category": "fix",
+        "title": "联动市场窗口标题、统一抢先版文案并补齐性能档位映射",
+        "description": "在插件市场与外观市场页签间切换时同步更新窗口标题（云舵 · 插件市场 / 云舵 · 外观市场），将测试版通道文案统一为抢先版，并补齐 DesktopThemes.vue 对 high-gpu / medium-gpu 性能档位的识别。"
+      }
+    ]
+  },
+  {
     "version": "0.2.49",
     "date": "2026-12-31",
     "summary": [
