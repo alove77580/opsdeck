@@ -3803,6 +3803,14 @@ impl LanArcade {
                 end_payload: Value,
                 packet: DiscoveryPacket,
             },
+            SpectatorReconnect {
+                host_ip: String,
+                host_port: u16,
+                room_id: String,
+                peer_id: String,
+                nickname: String,
+                device_name: String,
+            },
             GuestReconnect {
                 host_ip: String,
                 host_port: u16,
@@ -3819,6 +3827,11 @@ impl LanArcade {
             let my_id = st.profile.peer_id.clone();
             let my_nick = st.profile.nickname.clone();
             let my_device = st.device_name.clone();
+            let peer_host_opt = st.room.as_ref().and_then(|r| {
+                st.peers
+                    .get(&r.snapshot.host_peer_id)
+                    .map(|p| (p.ip.clone(), p.signal_port))
+            });
             let room = st
                 .room
                 .as_mut()
@@ -3828,6 +3841,12 @@ impl LanArcade {
             }
             if room.snapshot.phase != "playing" || room.snapshot.game_key == "lounge" {
                 return Err("当前不处于可恢复的对局中".to_owned());
+            }
+            if let Some((new_ip, new_port)) = peer_host_opt {
+                if !new_ip.is_empty() && new_port > 0 {
+                    room.snapshot.host_ip = new_ip;
+                    room.snapshot.host_port = new_port;
+                }
             }
             if room.snapshot.my_role == "host" {
                 // 若房主刚重开插件窗口恢复对局，顺便把房主自身标记回已连接并刷新等待态。
@@ -3878,6 +3897,18 @@ impl LanArcade {
                         packet: build_self_packet(&st, "announce"),
                     }
                 }
+            } else if room.snapshot.my_role == "spectator" {
+                room.force_full_resync = true;
+                room.last_received_seq = 0;
+                room.abort_guest();
+                ResyncPlan::SpectatorReconnect {
+                    host_ip: room.snapshot.host_ip.clone(),
+                    host_port: room.snapshot.host_port,
+                    room_id: room.snapshot.room_id.clone(),
+                    peer_id: my_id,
+                    nickname: my_nick,
+                    device_name: my_device,
+                }
             } else {
                 room.force_full_resync = true;
                 room.last_received_seq = 0;
@@ -3917,6 +3948,103 @@ impl LanArcade {
                 self.emit("room_state", json!({ "room": room_snap }));
                 self.notify_tray_changed();
                 Ok(json!({ "ok": false, "mode": "aborted", "reason": "resync_failed" }))
+            }
+            ResyncPlan::SpectatorReconnect {
+                host_ip,
+                host_port,
+                room_id,
+                peer_id,
+                nickname,
+                device_name,
+            } => {
+                // 兼容旧版宿主（旧 WS 关闭时会删除 spectator_auth），先断开旧连接并重新签发观战凭证再重连。
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let req_url = format_http_url(&host_ip, host_port, "/lan/spectate");
+                let resp = self
+                    .0
+                    .http_client
+                    .post(req_url)
+                    .json(&json!({
+                        "peerId": peer_id,
+                        "nickname": nickname,
+                        "deviceName": device_name,
+                        "roomId": room_id,
+                    }))
+                    .send()
+                    .await
+                    .map_err(|e| format!("重新连接房主观战接口失败：{e}"))?;
+                let status = resp.status();
+                let body: Value = resp
+                    .json()
+                    .await
+                    .map_err(|_| "观战重连响应解析失败".to_owned())?;
+                if !status.is_success() || !body.get("ok").and_then(Value::as_bool).unwrap_or(false) {
+                    if matches!(status.as_u16(), 403 | 404) {
+                        self.finalize_guest_room_closed(
+                            &room_id,
+                            &format!("rejected_{}", status.as_u16()),
+                        )
+                        .await;
+                        return Ok(json!({
+                            "ok": false,
+                            "mode": "aborted",
+                            "reason": "spectate_rejected"
+                        }));
+                    }
+                    let err = body
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("房主拒绝观战重连");
+                    return Err(err.to_owned());
+                }
+                let new_token = body
+                    .get("roomToken")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "观战重连响应缺少凭证".to_owned())?
+                    .to_owned();
+                let still_valid = {
+                    let mut st = self.0.state.lock().await;
+                    if let Some(room) = st.room.as_mut() {
+                        if room.snapshot.room_id == req_room_id
+                            && room.round_id == req_round_id
+                            && room.snapshot.my_role == "spectator"
+                        {
+                            room.snapshot.room_token = new_token.clone();
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                };
+                if !still_valid {
+                    let leave_url = format_http_url(&host_ip, host_port, "/lan/spectate-leave");
+                    let _ = self
+                        .0
+                        .http_client
+                        .post(leave_url)
+                        .json(&json!({
+                            "roomId": room_id,
+                            "peerId": peer_id,
+                            "token": new_token,
+                        }))
+                        .send()
+                        .await;
+                    return Err("房间或回合上下文已变更，忽略过期重同步请求".to_owned());
+                }
+                self.start_guest_ws_client(
+                    host_ip,
+                    host_port,
+                    room_id,
+                    new_token,
+                    peer_id,
+                    nickname,
+                    device_name,
+                )
+                .await;
+                Ok(json!({ "ok": true, "mode": "spectator_reconnect" }))
             }
             ResyncPlan::GuestReconnect {
                 host_ip,
@@ -4706,6 +4834,11 @@ impl LanArcade {
             st.room = Some(RoomState::new_spectator(snapshot.clone()));
         }
 
+        self.emit("room_state", json!({ "room": snapshot }));
+        let full = self.snapshot().await;
+        self.emit("state", full);
+        self.notify_tray_changed();
+
         self.start_guest_ws_client(
             ip.to_string(),
             host_port,
@@ -4717,10 +4850,6 @@ impl LanArcade {
         )
         .await;
 
-        self.emit("room_state", json!({ "room": snapshot }));
-        let full = self.snapshot().await;
-        self.emit("state", full);
-        self.notify_tray_changed();
         Ok(json!({ "room": snapshot }))
     }
 
@@ -5146,6 +5275,12 @@ async fn http_lan_spectate(
         }
         let token = Uuid::new_v4().simple().to_string();
         let bound_ip = addr.ip().to_canonical().to_string();
+        // 观战重签凭证时先作废旧连接代际并通知旧 WS 退出，防止旧连接收尾误删新凭证。
+        room.spectator_senders.remove(&peer_id);
+        room.spectator_conn_gen.remove(&peer_id);
+        if let Some(dtx) = room.spectator_disconnect.remove(&peer_id) {
+            let _ = dtx.send(());
+        }
         room.spectator_auth.insert(
             peer_id.clone(),
             MemberAuth {
@@ -6207,8 +6342,12 @@ async fn http_lan_room_ws(
             let gen = room.next_conn_gen;
             room.next_conn_gen += 1;
             room.spectator_senders.insert(query.peer_id.clone(), tx);
-            room.spectator_disconnect
-                .insert(query.peer_id.clone(), disconnect_tx);
+            if let Some(old_dtx) = room
+                .spectator_disconnect
+                .insert(query.peer_id.clone(), disconnect_tx)
+            {
+                let _ = old_dtx.send(());
+            }
             room.spectator_conn_gen.insert(query.peer_id.clone(), gen);
 
             let mut initial_messages: Vec<String> = Vec::new();
@@ -9750,6 +9889,189 @@ mod tests {
         .await;
         let seq_after = host.0.state.lock().await.room.as_ref().unwrap().next_action_seq;
         assert_eq!(seq_before, seq_after, "spectator WS action must be dropped");
+
+        // 退出观战后房主 spectators 列表清空
+        viewer.handle_host_call("lan.leaveRoom", &json!({}), false).await.unwrap();
+        let wait_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while tokio::time::Instant::now() < wait_deadline {
+            let cnt = host
+                .0
+                .state
+                .lock()
+                .await
+                .room
+                .as_ref()
+                .unwrap()
+                .snapshot
+                .spectators
+                .len();
+            if cnt == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        assert_eq!(
+            host.0.state.lock().await.room.as_ref().unwrap().snapshot.spectators.len(),
+            0
+        );
+
+        let _ = fs::remove_dir_all(dir_h);
+        let _ = fs::remove_dir_all(dir_s);
+    }
+
+    #[tokio::test]
+    async fn test_spectator_resync_reconnect_no_403_and_receives_live_updates() {
+        let dir_h = temp_dir("spec-resync-host");
+        let dir_s = temp_dir("spec-resync-viewer");
+        let host = LanArcade::new_for_test(dir_h.clone(), "房主");
+        let viewer = LanArcade::new_for_test(dir_s.clone(), "观众乙");
+
+        let host_port = bind_http_only(&host).await;
+        let created = host
+            .handle_host_call(
+                "lan.createRoom",
+                &json!({ "gameKey": "xiangqi", "gameTitle": "中国象棋", "maxPlayers": 2 }),
+                false,
+            )
+            .await
+            .unwrap();
+        let room_id = created["room"]["roomId"].as_str().unwrap().to_owned();
+        host.handle_host_call("lan.fillWithAi", &json!({ "fill": true }), false)
+            .await
+            .unwrap();
+        let started = host
+            .handle_host_call("lan.startGame", &json!({ "initData": { "seed": 99 } }), false)
+            .await
+            .unwrap();
+        let round_id = started["room"]["roundId"].as_u64().unwrap();
+        host.handle_host_call(
+            "lan.sendAction",
+            &json!({ "actionType": "move", "payload": { "fr": 6, "fc": 0, "tr": 5, "tc": 0 } }),
+            false,
+        )
+        .await
+        .unwrap();
+
+        let mut viewer_events = viewer.subscribe();
+        let spec_res = viewer
+            .handle_host_call(
+                "lan.spectateRoom",
+                &json!({ "host": "127.0.0.1", "port": host_port, "roomId": room_id }),
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(spec_res["room"]["myRole"], "spectator");
+        let old_token = viewer
+            .0
+            .state
+            .lock()
+            .await
+            .room
+            .as_ref()
+            .unwrap()
+            .snapshot
+            .room_token
+            .clone();
+
+        // 等待首次观战重放结束（含 game_start 与尾部哨兵 room_state）
+        let mut init_start = false;
+        let mut init_move = false;
+        let init_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while tokio::time::Instant::now() < init_deadline && (!init_start || !init_move) {
+            if let Ok(Ok(ev)) =
+                tokio::time::timeout(Duration::from_millis(300), viewer_events.recv()).await
+            {
+                if ev["event"] == "game_start" && ev["data"]["recovered"] == true {
+                    init_start = true;
+                }
+                if ev["event"] == "game_action" && ev["data"]["replayed"] == true {
+                    init_move = true;
+                }
+            }
+        }
+        assert!(init_start && init_move, "initial spectator replay must succeed");
+
+        // 触发观战端重同步：必须走 spectator_reconnect 并重新签发凭证，绝不能触发 rejected_403。
+        let resync = viewer
+            .handle_host_call(
+                "lan.resyncRound",
+                &json!({ "roomId": room_id, "roundId": round_id }),
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(resync["ok"], true);
+        assert_eq!(resync["mode"], "spectator_reconnect");
+        let new_token = viewer
+            .0
+            .state
+            .lock()
+            .await
+            .room
+            .as_ref()
+            .unwrap()
+            .snapshot
+            .room_token
+            .clone();
+        assert_ne!(old_token, new_token, "spectator reconnect must rotate token");
+
+        let mut saw_resync_start = false;
+        let mut saw_resync_move = false;
+        let mut saw_room_closed = false;
+        let resync_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while tokio::time::Instant::now() < resync_deadline
+            && (!saw_resync_start || !saw_resync_move)
+        {
+            if let Ok(Ok(ev)) =
+                tokio::time::timeout(Duration::from_millis(300), viewer_events.recv()).await
+            {
+                if ev["event"] == "room_closed" {
+                    saw_room_closed = true;
+                    break;
+                }
+                if ev["event"] == "game_start" && ev["data"]["recovered"] == true {
+                    saw_resync_start = true;
+                }
+                if ev["event"] == "game_action"
+                    && ev["data"]["actionType"] == "move"
+                    && ev["data"]["replayed"] == true
+                {
+                    saw_resync_move = true;
+                }
+            }
+        }
+        assert!(!saw_room_closed, "spectator resync must not close room with 403");
+        assert!(saw_resync_start && saw_resync_move, "spectator must receive replayed state after resync");
+
+        // 重连后房主继续落子，观战端应实时收到非重放动作。
+        host.handle_host_call(
+            "lan.sendAction",
+            &json!({ "actionType": "move", "payload": { "fr": 6, "fc": 2, "tr": 5, "tc": 2 } }),
+            false,
+        )
+        .await
+        .unwrap();
+        let mut saw_live_move = false;
+        let live_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while tokio::time::Instant::now() < live_deadline && !saw_live_move {
+            if let Ok(Ok(ev)) =
+                tokio::time::timeout(Duration::from_millis(300), viewer_events.recv()).await
+            {
+                if ev["event"] == "room_closed" {
+                    saw_room_closed = true;
+                    break;
+                }
+                if ev["event"] == "game_action"
+                    && ev["data"]["actionType"] == "move"
+                    && ev["data"]["payload"]["fc"] == 2
+                {
+                    saw_live_move = true;
+                }
+            }
+        }
+        assert!(!saw_room_closed, "spectator must stay connected after live move");
+        assert!(saw_live_move, "spectator must receive live move after resync");
 
         // 退出观战后房主 spectators 列表清空
         viewer.handle_host_call("lan.leaveRoom", &json!({}), false).await.unwrap();

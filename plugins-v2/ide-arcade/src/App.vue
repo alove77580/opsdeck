@@ -1035,6 +1035,8 @@ function reconcileBossControlFromRoom(r: RoomSnapshot | null, deferCommit = fals
 
 function abortRecoveredReplay(): void {
   clearRecoveredReplaySuppression()
+  recoveredReplayRoomId = null
+  recoveredReplayRoundId = null
   inRecoveredReplay = false
   recoveredReplayMounted = false
   recoveredSentinelArrived = false
@@ -1150,6 +1152,9 @@ function finalizeRecoveredReplay(): void {
     return
   }
   const toastText = recoveredPendingToastText
+  clearRecoveredReplaySuppression()
+  recoveredReplayRoomId = null
+  recoveredReplayRoundId = null
   inRecoveredReplay = false
   recoveredReplayMounted = false
   recoveredSentinelArrived = false
@@ -1811,8 +1816,6 @@ function appendChatMessage(msg: ChatMessage): void {
 }
 
 function clearRecoveredReplaySuppression(): void {
-  recoveredReplayRoomId = null
-  recoveredReplayRoundId = null
   recoveredRoomStatesLeft = 0
   suppressReplayChatUntilMs = 0
 }
@@ -3326,14 +3329,20 @@ async function handleSpectatePeer(peer: PeerInfo): Promise<void> {
       showToast(res.error || '无法观战该房间', 'warn')
       return
     }
-    joinEpoch++
-    resetOnlineRoundTracking()
-    room.value = normalizeRoomPerspective(res.room)
-    currentGameKey.value = res.room.gameKey
+    const currentRoomAfterAwait = room.value as RoomSnapshot | null
+    const alreadyActive = currentRoomAfterAwait?.roomId === res.room.roomId
+    if (!alreadyActive) {
+      joinEpoch++
+      resetOnlineRoundTracking()
+      room.value = normalizeRoomPerspective(res.room)
+    }
+    currentGameKey.value = (room.value as RoomSnapshot | null)?.gameKey ?? res.room.gameKey
     currentMode.value = 'online'
     activeSide.value = 'online'
     soloGameActive.value = false
-    statusBanner.value = `观战房间 #${res.room.roomCode} · 正在同步牌局…`
+    if (!alreadyActive || (!activeInstance && mountingOnlineRoundId === null && !inRecoveredReplay)) {
+      statusBanner.value = `观战房间 #${res.room.roomCode} · 正在同步牌局…`
+    }
     syncProfileStatus()
     ensureReconnectTicker()
     showToast(`已进入 ${peer.nickname} 的房间观战（只读）`, 'ok')

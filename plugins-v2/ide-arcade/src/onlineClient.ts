@@ -596,14 +596,14 @@ export class OnlineLanClient {
   async resyncRound(
     roomId: string,
     roundId: number
-  ): Promise<{ ok: boolean; mode?: 'host_emit' | 'guest_reconnect' | 'aborted'; reason?: string }> {
+  ): Promise<{ ok: boolean; mode?: 'host_emit' | 'guest_reconnect' | 'spectator_reconnect' | 'aborted'; reason?: string }> {
     const lan = this.requireLan()
     if (typeof lan.resyncRound !== 'function') {
       return { ok: false, reason: 'unsupported' }
     }
     return (await lan.resyncRound({ roomId, roundId })) as {
       ok: boolean
-      mode?: 'host_emit' | 'guest_reconnect' | 'aborted'
+      mode?: 'host_emit' | 'guest_reconnect' | 'spectator_reconnect' | 'aborted'
       reason?: string
     }
   }
