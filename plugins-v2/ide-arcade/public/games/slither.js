@@ -24,7 +24,7 @@ window.Games.createSlither = function (ctx) {
     ["#4ade80", "#15803d"], ["#f472b6", "#be185d"], ["#facc15", "#ca8a04"], ["#2dd4bf", "#0f766e"],
   ];
   let me = null, aiSnakes = [], remoteSnakes = new Map(), orbs = [];
-  let mouseX = W / 2, mouseY = H / 2, boosting = false, dead = false, kills = 0;
+  let mouseX = W / 2, mouseY = H / 2, boosting = false, dead = false, kills = 0, resultReported = false;
   let rafId = null, lastTs = 0, syncTimer = null;
   let paused = false, destroyed = false, pausedAtMs = 0;
   let syncBusy = false, lastSentKey = "", lastSentAt = 0;
@@ -67,7 +67,7 @@ window.Games.createSlither = function (ctx) {
   }
 
   function initArena() {
-    dead = false; kills = 0;
+    dead = false; kills = 0; resultReported = false;
     me = makeSnake(myName, SKINS[0], true);
     aiSnakes = [];
     const botNames = ["闪电蛇", "摸鱼王", "熬夜龙", "老六蛇", "冲刺手", "吃货蛇", "贪心怪", "大蟒蛇"];
@@ -84,7 +84,15 @@ window.Games.createSlither = function (ctx) {
       spawnOrb(s.segs[i].x + (Math.random() - 0.5) * 14, s.segs[i].y + (Math.random() - 0.5) * 14, 3, s.skin[0]);
     }
     if (killer === me) { kills++; ctx.log(`slither -> 💥 截杀 ${s.name}！`, "ok"); }
-    if (s === me) { dead = true; ctx.log("slither -> 撞车了！点「重新复活」再来！", "warn"); }
+    if (s === me) {
+      dead = true;
+      ctx.log("slither -> 撞车了！点「重新复活」再来！", "warn");
+      if (!resultReported && typeof ctx.reportResult === "function") {
+        resultReported = true;
+        const finalScore = Math.max(0, Math.round(me.score || 0));
+        ctx.reportResult(finalScore >= 50 ? "win" : "loss", finalScore);
+      }
+    }
   }
 
   function stepSnake(s, dt) {
@@ -314,6 +322,7 @@ window.Games.createSlither = function (ctx) {
   document.getElementById("sl-restart").addEventListener("click", () => {
     if (paused || destroyed) return;
     dead = false;
+    resultReported = false;
     me = makeSnake(myName, SKINS[0], true);
     lastSentKey = "";
     startLoop();

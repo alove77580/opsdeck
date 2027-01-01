@@ -152,6 +152,7 @@ impl Manifest {
                     "localSystem",
                     "lan",
                     "packs",
+                    "cloud",
                 ]
                 .contains(&p.as_str())
             })

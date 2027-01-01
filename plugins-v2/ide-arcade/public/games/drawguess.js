@@ -187,8 +187,16 @@ window.Games.createDrawGuess = function (ctx) {
   let lastPt = null;
   let managedTimers = []; // 统一管理 AI 绘图与回合切换定时器：{ id, kind, fn, remainingMs, startedAt }
   let roundAdvanced = false;
+  let resultReported = false;
   let paused = false;
   let destroyed = false;
+
+  function reportRoundResult(outcome, score) {
+    if (!resultReported && typeof ctx.reportResult === "function") {
+      resultReported = true;
+      ctx.reportResult(outcome, Math.max(0, Math.round(score || 0)));
+    }
+  }
 
   const myRole = ctx.myRole || ctx.role || (ctx.seat === 0 ? "host" : "guest");
   const isHost = myRole === "host";
@@ -425,6 +433,7 @@ window.Games.createDrawGuess = function (ctx) {
   function startAiRound() {
     clearAiTimers();
     clearCanvas();
+    resultReported = false;
     aiSketchIdx = (aiSketchIdx + 1) % AI_SKETCHES.length;
     const sketch = AI_SKETCHES[aiSketchIdx];
     currentWord = sketch.word;
@@ -470,6 +479,7 @@ window.Games.createDrawGuess = function (ctx) {
   function applyRemoteRound(p) {
     clearNextRoundTimers();
     roundAdvanced = false;
+    resultReported = false;
     round = Number.isInteger(p.round) ? p.round : round + 1;
     drawerSeat = Number.isInteger(p.drawerSeat) ? p.drawerSeat : 0;
     currentWord = p.word;
@@ -611,6 +621,7 @@ window.Games.createDrawGuess = function (ctx) {
         myScore += pts;
         addChat("🎉 猜对了", `${myName} 猜中【${currentWord}】(+${pts}分)！`, "ok");
         ctx.log(`drawguess.hit -> 猜中【${currentWord}】(+${pts}分)`, "ok");
+        reportRoundResult("win", myScore);
         round += 1;
         updatePromptUi();
         scheduleManagedTimer("ai", () => startAiRound(), 1100);
@@ -645,6 +656,7 @@ window.Games.createDrawGuess = function (ctx) {
     if (val === currentWord) {
       myScore += 10;
       addChat("🎉 猜对了", `${myName} 猜中【${currentWord}】！(+10分)`, "ok");
+      reportRoundResult("win", myScore);
       safeSendAction({ type: "correct", name: myName, word: currentWord }, "move");
       updatePromptUi();
     } else {
@@ -695,6 +707,7 @@ window.Games.createDrawGuess = function (ctx) {
       } else if (payload.type === "correct" && typeof payload.name === "string") {
         scoreBoard[payload.name] = (scoreBoard[payload.name] || 0) + 10;
         if (isDrawer()) myScore += 5;
+        reportRoundResult(isDrawer() ? "win" : "loss", myScore);
         addChat("🎉 猜对了", `${payload.name} 猜中了【${payload.word || currentWord}】！`, "ok");
         updatePromptUi();
         if (isHost && !roundAdvanced) {

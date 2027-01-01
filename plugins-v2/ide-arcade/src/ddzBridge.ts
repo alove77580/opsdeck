@@ -232,6 +232,21 @@ export function buildDdzEconomySnapshot(
   }
 }
 
+export interface CloudDdzLeaderboardInput {
+  userId: string
+  username: string
+  displayName: string
+  avatar?: string
+  isSelf: boolean
+  wins: number
+  losses: number
+  draws: number
+  gamesPlayed: number
+  winRate: number
+  bestScore: number
+  balance: number
+}
+
 export function buildDdzLeaderboard(params: {
   selfPeerId: string
   selfName: string
@@ -239,14 +254,81 @@ export function buildDdzLeaderboard(params: {
   economy: EconomyState
   room: RoomSnapshot | null
   peers: PeerInfo[]
+  cloudEntries?: CloudDdzLeaderboardInput[]
 }): DdzLeaderboardEntry[] {
-  const { selfPeerId, selfName, statsStore, economy, room, peers } = params
+  const { selfPeerId, selfName, statsStore, economy, room, peers, cloudEntries } = params
   const selfStats = statsStore.byGame.doudizhu
   const entries: DdzLeaderboardEntry[] = []
-  const seenPeerIds = new Set<string>()
+  const seenIds = new Set<string>()
+  const seenNames = new Set<string>()
+
+  // 云端模式优先渲染同服务器真实账号排行（不再使用 null 占位行）。
+  if (cloudEntries && cloudEntries.length > 0) {
+    const roomMembers = room ? [...room.members].sort((a, b) => a.seat - b.seat) : []
+    for (const row of cloudEntries) {
+      if (!row.userId || seenIds.has(row.userId)) continue
+      seenIds.add(row.userId)
+      const display = row.displayName || row.username || (row.isSelf ? (selfName || '我') : '同服玩家')
+      seenNames.add(display)
+      const matchedMember = roomMembers.find((m) =>
+        row.isSelf
+          ? (selfPeerId ? m.peerId === selfPeerId : m.role === room?.myRole)
+          : (!m.isAi && m.nickname === display)
+      )
+      if (matchedMember?.peerId) seenIds.add(matchedMember.peerId)
+      const normalizedWinRate =
+        row.gamesPlayed > 0
+          ? (row.winRate > 1 ? Math.round(row.winRate) : Math.round(row.winRate * 100))
+          : 0
+      entries.push({
+        id: row.userId,
+        name: display,
+        source: row.isSelf ? 'self' : (matchedMember ? 'lan_room' : 'lan_peer'),
+        sourceLabel: row.isSelf ? '本机' : (matchedMember ? '同房玩家' : '同服排行'),
+        isSelf: row.isSelf,
+        wins: row.wins,
+        losses: row.losses,
+        draws: row.draws,
+        gamesPlayed: row.gamesPlayed,
+        winRate: normalizedWinRate,
+        bestScore: row.bestScore,
+        balance: row.balance,
+        online: matchedMember ? matchedMember.connected !== false : true,
+        ...(matchedMember ? { seat: matchedMember.seat, role: matchedMember.role, isAi: Boolean(matchedMember.isAi) } : {})
+      })
+    }
+
+    // 保留同房间的 AI 或未映射到本地云端账号的访客成员，便于对局内展示座位。
+    for (const member of roomMembers) {
+      if (!member.isAi && selfPeerId && member.peerId === selfPeerId) continue
+      if (seenIds.has(member.peerId)) continue
+      if (!member.isAi && seenNames.has(member.nickname)) continue
+      seenIds.add(member.peerId)
+      entries.push({
+        id: member.peerId,
+        name: member.nickname,
+        source: 'lan_room',
+        sourceLabel: member.isAi ? '房间 AI' : '同房访客',
+        ...(member.connected === false ? { statusLabel: '重连中' } : {}),
+        isSelf: false,
+        wins: null,
+        losses: null,
+        draws: null,
+        gamesPlayed: null,
+        winRate: null,
+        bestScore: null,
+        balance: null,
+        online: member.connected !== false,
+        seat: member.seat,
+        role: member.role,
+        isAi: Boolean(member.isAi)
+      })
+    }
+    return entries
+  }
 
   const selfId = selfPeerId || 'self'
-  if (selfPeerId) seenPeerIds.add(selfPeerId)
+  if (selfPeerId) seenIds.add(selfPeerId)
 
   const selfWins = selfStats?.wins ?? 0
   const selfLosses = selfStats?.losses ?? 0
@@ -275,8 +357,8 @@ export function buildDdzLeaderboard(params: {
     const members = [...room.members].sort((a, b) => a.seat - b.seat)
     for (const member of members) {
       if (!member.isAi && selfPeerId && member.peerId === selfPeerId) continue
-      if (seenPeerIds.has(member.peerId)) continue
-      seenPeerIds.add(member.peerId)
+      if (seenIds.has(member.peerId)) continue
+      seenIds.add(member.peerId)
       const label = member.isAi ? '房间 AI' : '同房玩家'
       entries.push({
         id: member.peerId,
@@ -301,11 +383,11 @@ export function buildDdzLeaderboard(params: {
   }
 
   const remotePeers = [...peers]
-    .filter((p) => p.peerId && !seenPeerIds.has(p.peerId))
+    .filter((p) => p.peerId && !seenIds.has(p.peerId))
     .sort((a, b) => a.nickname.localeCompare(b.nickname, 'zh-CN'))
 
   for (const peer of remotePeers) {
-    seenPeerIds.add(peer.peerId)
+    seenIds.add(peer.peerId)
     const label = peer.manual ? '局域网玩家(手动)' : '局域网在线'
     entries.push({
       id: peer.peerId,

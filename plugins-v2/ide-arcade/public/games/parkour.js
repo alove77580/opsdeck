@@ -27,6 +27,15 @@ window.Games.createParkour = function (ctx) {
   let best = Number(localStorage.getItem(BEST_KEY) || 0);
   let running = true;
   let gameOver = false;
+  let resultReported = false;
+
+  function reportRoundResult(finalScore) {
+    if (!resultReported && typeof ctx.reportResult === "function") {
+      resultReported = true;
+      const clamped = Math.max(0, Math.round(finalScore || 0));
+      ctx.reportResult(clamped >= 500 ? "win" : "loss", clamped);
+    }
+  }
   let distance = 0;
   let perfScore = 0; // 表现分（金币+飞星+撞碎障碍）
   let totalScore = 0;
@@ -290,6 +299,7 @@ window.Games.createParkour = function (ctx) {
         } else {
           gameOver = true;
           ctx.log(`parkour.fall -> 掉入悬崖！总分 ${totalScore} (${Math.floor(distance)}m)`, "warn");
+          reportRoundResult(totalScore);
         }
       }
     }
@@ -363,6 +373,7 @@ window.Games.createParkour = function (ctx) {
           gameOver = true;
           spawnParticles(player.x + 18, player.y - 20, "#ef4444", 18);
           ctx.log(`parkour.end -> 撞到障碍！总分 ${totalScore} (${Math.floor(distance)}m)`, "warn");
+          reportRoundResult(totalScore);
         }
       }
     }
@@ -390,6 +401,7 @@ window.Games.createParkour = function (ctx) {
           } else {
             gameOver = true;
             ctx.log(`parkour.missile -> 被导弹击中！总分 ${totalScore}`, "warn");
+            reportRoundResult(totalScore);
           }
         }
       }

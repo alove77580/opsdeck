@@ -81,7 +81,7 @@ window.Games.createFireIce = function (ctx) {
     },
   ];
 
-  let lvIdx = 0, lv = LEVELS[0], gems = [], gateY = 0, won = false, deadMsg = "";
+  let lvIdx = 0, lv = LEVELS[0], gems = [], gateY = 0, won = false, deadMsg = "", resultReported = false;
   let fire = null, ice = null, animT = 0;
   const keys = {};
   let rafId = null, lastTs = 0, syncTimer = null, levelTimer = null;
@@ -138,8 +138,15 @@ window.Games.createFireIce = function (ctx) {
     fire = { x: lv.fireStart[0], y: lv.fireStart[1], vx: 0, vy: 0, w: 24, h: 36, onGround: false, coyote: 0, facing: 1, runT: 0 };
     ice  = { x: lv.iceStart[0],  y: lv.iceStart[1],  vx: 0, vy: 0, w: 24, h: 36, onGround: false, coyote: 0, facing: -1, runT: 0 };
     gems = lv.gems.map((gm) => ({ ...gm, taken: false }));
-    gateY = lv.gate.y; won = false; deadMsg = "";
+    gateY = lv.gate.y; won = false; deadMsg = ""; resultReported = false;
     updateHud();
+  }
+
+  function reportRoundResult(outcome, score) {
+    if (!resultReported && typeof ctx.reportResult === "function") {
+      resultReported = true;
+      ctx.reportResult(outcome, Math.max(0, Math.round(score || 0)));
+    }
   }
 
   function overlap(a, b) {
@@ -199,10 +206,12 @@ window.Games.createFireIce = function (ctx) {
       const hBox = { x: hz.x + 6, y: hz.y + 3, w: Math.max(16, hz.w - 12), h: hz.h };
       if (overlap(fire, hBox) && (hz.kind === "water" || hz.kind === "acid")) {
         deadMsg = "🔥 火娃掉进了水/毒池！1.2秒后重试...";
+        reportRoundResult("loss", gems.filter((gm) => gm.taken).length);
         scheduleLevelAdvance(lvIdx, 1200);
       }
       if (overlap(ice, hBox) && (hz.kind === "lava" || hz.kind === "acid")) {
         deadMsg = "🧊 冰娃掉进了岩浆/毒池！1.2秒后重试...";
+        reportRoundResult("loss", gems.filter((gm) => gm.taken).length);
         scheduleLevelAdvance(lvIdx, 1200);
       }
     }
@@ -212,6 +221,7 @@ window.Games.createFireIce = function (ctx) {
     if (fIn && iIn) {
       won = true;
       ctx.log(`fireice -> 🎉 通关 ${lv.name}！`, "ok");
+      reportRoundResult("win", gems.filter((gm) => gm.taken).length);
       scheduleLevelAdvance(lvIdx + 1, 1600);
     }
     updateHud();

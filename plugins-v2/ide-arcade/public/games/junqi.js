@@ -68,6 +68,7 @@ window.Games.createJunqi = function (ctx) {
   let selected = null;
   let legalTargets = [];
   let winner = null;
+  let resultReported = false;
   let aiThinking = false;
   let aiTimer = null;
   let pendingAi = null; // 待执行的 AI 行动：{ fn, remainingMs, startedAt }
@@ -316,6 +317,20 @@ window.Games.createJunqi = function (ctx) {
       turnIdx = 1 - turnIdx;
     } else {
       ctx.log(`junqi.victory -> ${winner === "R" ? "红方" : "蓝方"} 获胜！`, "ok");
+      if (!resultReported && typeof ctx.reportResult === "function" && (ctx.mode === "ai" || ctx.mode === "online")) {
+        resultReported = true;
+        const mySide = playerSides[myIdx];
+        const outcome = !mySide ? "draw" : winner === mySide ? "win" : "loss";
+        let piecesLeft = 0;
+        if (mySide) {
+          for (let r = 0; r < ROWS; r++) {
+            for (let c = 0; c < COLS; c++) {
+              if (grid[r][c] && grid[r][c].side === mySide) piecesLeft++;
+            }
+          }
+        }
+        ctx.reportResult(outcome, Math.max(0, Math.round(piecesLeft || 0)));
+      }
     }
 
     render();

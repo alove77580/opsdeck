@@ -34,6 +34,14 @@ window.Games.createMinesweeper = function (ctx) {
   let started = false;
   let finished = false;
   let won = false;
+  let resultReported = false;
+
+  function reportRoundResult(outcome, score) {
+    if (!resultReported && typeof ctx.reportResult === "function") {
+      resultReported = true;
+      ctx.reportResult(outcome, Math.max(0, Math.round(score || 0)));
+    }
+  }
   let flagMode = false;
   let elapsed = 0;
   let timerId = null;
@@ -97,6 +105,7 @@ window.Games.createMinesweeper = function (ctx) {
     started = false;
     finished = false;
     won = false;
+    resultReported = false;
     elapsed = 0;
     oppProgress = { opened: 0, totalSafe: cfg.rows * cfg.cols - cfg.mines, state: "playing", time: 0 };
 
@@ -186,6 +195,7 @@ window.Games.createMinesweeper = function (ctx) {
         }
       }
       ctx.log(`minesweeper.boom -> 踩雷了！用时 ${elapsed}s`, "err");
+      reportRoundResult("loss", countOpenedSafe());
       syncOnlineProgress("boom");
       render();
       return;
@@ -215,6 +225,7 @@ window.Games.createMinesweeper = function (ctx) {
       const prevBest = Number(localStorage.getItem(bKey) || 0);
       if (!prevBest || elapsed < prevBest) localStorage.setItem(bKey, String(elapsed));
       ctx.log(`minesweeper.win -> ${cfg.name} 清雷成功！用时 ${elapsed}s`, "ok");
+      reportRoundResult("win", totalSafe);
       syncOnlineProgress("won");
     } else {
       syncOnlineProgress("playing");
@@ -390,11 +401,13 @@ window.Games.createMinesweeper = function (ctx) {
         won = false;
         stopTimer();
         ctx.log(`minesweeper.online -> 对手率先清雷通关 (${oppProgress.time}s)！`, "warn");
+        reportRoundResult("loss", countOpenedSafe());
       } else if (!finished && oppProgress.state === "boom") {
         finished = true;
         won = true;
         stopTimer();
         ctx.log(`minesweeper.online -> 对手踩雷了，你赢得本局竞速！`, "ok");
+        reportRoundResult("win", countOpenedSafe());
       }
       render();
     },

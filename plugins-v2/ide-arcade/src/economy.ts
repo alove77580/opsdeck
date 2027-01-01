@@ -777,3 +777,58 @@ export function purchaseBoardUndo(
   pushHistory(next, -cost, '购买棋类悔棋', now)
   return { ok: true, state: saveEconomyState(next) }
 }
+
+/**
+ * Builds an in-memory EconomyState from authoritative cloud server wallet + history payloads.
+ * Accepts both frontend (`winStreak`, `helperExpiresAt`) and Go backend (`currentStreak`, `tempFeatures`)
+ * field names, and populates `winsByGame` from `stats.byGame` when provided.
+ * Does NOT write to localStorage so cloud mode never mutates legacy global `arcade_state`.
+ */
+export function hydrateEconomyFromCloud(
+  wallet: unknown,
+  history: unknown,
+  now = Date.now(),
+  statsByGame?: Record<string, { wins?: number }> | null
+): EconomyState {
+  const w = wallet && typeof wallet === 'object' && !Array.isArray(wallet)
+    ? (wallet as Record<string, unknown>)
+    : {}
+  const derivedWinsByGame: Record<string, number> = {}
+  if (statsByGame && typeof statsByGame === 'object') {
+    for (const [key, val] of Object.entries(statsByGame)) {
+      const wins = toNonNegInt(val?.wins, 0)
+      if (wins > 0) derivedWinsByGame[key] = wins
+    }
+  }
+  const merged: Record<string, unknown> = {
+    ...w,
+    winStreak: w.winStreak ?? w.currentStreak,
+    maxWinStreak: w.maxWinStreak ?? w.bestStreak,
+    onTimeRepays: w.onTimeRepays ?? w.repaidOnTimeCount,
+    helperExpiresAt: w.helperExpiresAt ?? w.tempFeatures,
+    helperRoundPass: w.helperRoundPass ?? w.roundFeatures,
+    winsByGame: w.winsByGame && typeof w.winsByGame === 'object' ? w.winsByGame : derivedWinsByGame,
+    history: Array.isArray(history) ? history : (Array.isArray(w.history) ? w.history : []),
+  }
+  const sanitized = sanitizeLoaded(merged, now)
+  const serverToday = (() => {
+    try {
+      return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date(now))
+    } catch {
+      return todayKey(now)
+    }
+  })()
+  if (typeof w.dailySoloDate === 'string' && (w.dailySoloDate === todayKey(now) || w.dailySoloDate === serverToday)) {
+    sanitized.dailySoloEarned = Math.min(SOLO_DAILY_CAP, toNonNegInt(w.dailySoloEarned, 0))
+    sanitized.dailySoloDate = todayKey(now)
+  }
+  return withChecksum(sanitized)
+}
+
+/**
+ * Creates a clean empty EconomyState with zero balance (used temporarily during account switch
+ * before the new account's server bootstrap finishes).
+ */
+export function createEmptyEconomyState(now = Date.now()): EconomyState {
+  return createBaseState(now)
+}

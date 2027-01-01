@@ -286,6 +286,8 @@ func (a *App) newHandler() http.Handler {
 	a.registerDesktopAuth(m)
 	a.registerServerUpdates(m)
 	a.registerAnnouncementsAndRelayPing(m)
+	a.registerPluginSaves(m)
+	a.registerArcadeCloud(m)
 	rt("GET /api/my-notifications", "", a.listMyNotifications)
 	rt("POST /api/my-notifications", "", a.updateMyNotifications)
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {

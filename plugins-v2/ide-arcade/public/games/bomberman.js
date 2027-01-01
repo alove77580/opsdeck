@@ -24,7 +24,7 @@ window.Games.createBomberman = function (ctx) {
   ];
 
   let grid = [], items = [], bombs = [], flames = [], pops = [], players = [];
-  let gameOver = false, banner = "";
+  let gameOver = false, banner = "", resultReported = false;
   const keys = {};
   let rafId = null, lastTs = 0, syncTimer = null;
   let paused = false, destroyed = false;
@@ -57,7 +57,7 @@ window.Games.createBomberman = function (ctx) {
   function initArena(seed = Date.now()) {
     const rng = mulberry32(seed);
     grid = Array.from({ length: ROWS }, () => Array(COLS).fill(0));
-    items = []; bombs = []; flames = []; pops = []; gameOver = false; banner = "";
+    items = []; bombs = []; flames = []; pops = []; gameOver = false; banner = ""; resultReported = false;
 
     const safe = new Set(["1,1","1,2","2,1", "1,11","1,10","2,11", "9,1","8,1","9,2", "9,11","8,11","9,10"]);
     for (let r = 0; r < ROWS; r++) {
@@ -311,6 +311,12 @@ window.Games.createBomberman = function (ctx) {
       gameOver = true;
       banner = alive.length === 1 ? `🏆 ${alive[0].name} 获胜！` : "💥 同归于尽！";
       ctx.log(`bomberman -> ${banner}`, "ok");
+      if (!isLocal && !resultReported && typeof ctx.reportResult === "function") {
+        resultReported = true;
+        const outcome = alive.length === 0 ? (players.length > 1 ? "draw" : "loss") : alive[0].idx === mySeat ? "win" : "loss";
+        const score = (outcome === "win" ? 100 : 0) + (me ? (me.maxBombs - 1) * 10 + (me.range - 2) * 10 + Math.round((me.speed - 3.9) / 0.55) * 10 : 0);
+        ctx.reportResult(outcome, Math.max(0, Math.round(score || 0)));
+      }
     }
     updateHud();
   }

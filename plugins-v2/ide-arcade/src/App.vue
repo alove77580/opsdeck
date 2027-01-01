@@ -8,6 +8,33 @@ import PackGameView from './PackGameView.vue'
 import HomeView from './HomeView.vue'
 import EconomyCenter from './EconomyCenter.vue'
 import EconomyUndoConfirm from './EconomyUndoConfirm.vue'
+import CloudGateOverlay from './CloudGateOverlay.vue'
+import CloudConflictModal from './CloudConflictModal.vue'
+import CloudSyncPill from './CloudSyncPill.vue'
+import LeaderboardPanel from './LeaderboardPanel.vue'
+import {
+  bootCloudSync,
+  classifyCloudError,
+  cloudCheckIn,
+  cloudCoopStage,
+  cloudDecideLoan,
+  cloudExtendLoan,
+  cloudForgiveLoan,
+  cloudMatchSettle,
+  cloudMatchStart,
+  cloudRedeemHelper,
+  cloudRepayLoan,
+  cloudRequestLoan,
+  cloudState,
+  cloudUndo,
+  disposeCloudSync,
+  refreshCloudDirectory,
+  refreshCloudLeaderboard,
+  refreshCloudLoans,
+  refreshDdzCloudLeaderboard,
+  registerSlotHydrateListener,
+  type CloudBootstrapPayload
+} from './cloudSync'
 import { type EconomyTab, type LoanDecisionDraft } from './economyPresentation'
 import { OFFLINE_PACKS, PACK_ID_BY_GAME_KEY, type OfflinePackId } from './packConfigs'
 import {
@@ -118,9 +145,11 @@ import {
   applyLoanBalanceDelta,
   canCheckInToday,
   consumeHelperRoundPassIfNeeded,
+  createEmptyEconomyState,
   getHelperStatus,
   grantCoopStageBeans,
   hasHelperFeature,
+  hydrateEconomyFromCloud,
   loadEconomyState,
   performDailyCheckIn,
   purchaseBoardUndo,
@@ -354,12 +383,20 @@ function isLoanOverdue(loan: LoanRecord, now = Date.now()): boolean {
   return false
 }
 
+const isCloudMode = computed(() => cloudState.mode === 'cloud')
+const isOfflineDegraded = computed(() => cloudState.mode === 'offline_degraded')
+const effectiveSelfId = computed(() => (isCloudMode.value && cloudState.user ? cloudState.user.id : selfPeerId.value))
+const activeMatchIds = new Map<string, string>()
+const statsTab = ref<'leaderboard' | 'mine'>('mine')
+
 const overdueBorrowedLoans = computed(() =>
-  loanLedger.value.loans.filter((l) => l.borrowerPeerId === selfPeerId.value && isLoanOverdue(l, nowTickMs.value))
+  loanLedger.value.loans.filter((l) => l.borrowerPeerId === effectiveSelfId.value && isLoanOverdue(l, nowTickMs.value))
 )
-const hasOverdueLoan = computed(() => overdueBorrowedLoans.value.length > 0)
+const hasOverdueLoan = computed(() =>
+  isCloudMode.value ? (cloudState.cloudHasOverdueLoan || overdueBorrowedLoans.value.length > 0) : overdueBorrowedLoans.value.length > 0
+)
 const pendingIncomingLoans = computed(() =>
-  loanLedger.value.loans.filter((l) => l.status === 'pending' && l.lenderPeerId === selfPeerId.value)
+  loanLedger.value.loans.filter((l) => l.status === 'pending' && l.lenderPeerId === effectiveSelfId.value)
 )
 const displayLoans = computed(() =>
   [...loanLedger.value.loans].sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0))
@@ -2432,8 +2469,36 @@ function closeEconomyCenter(): void {
   unlockFeatureModal.value = null
 }
 
-function handleDailyCheckIn(): void {
+async function handleDailyCheckIn(): Promise<void> {
   unlockAudio()
+  if (isCloudMode.value) {
+    if (loanBusy.value) return
+    loanBusy.value = true
+    try {
+      const res = await cloudCheckIn()
+      if (!res.ok) {
+        showToast(res.error || '今日已签到', 'info')
+        return
+      }
+      if (res.economy) economy.value = res.economy
+      const extra = res.grantedTracker ? ' + 记牌器 24 小时券' : ''
+      showToast(`第 ${res.day} 天签到成功：+${res.beans} 云豆${extra}`, 'ok')
+      addLog(`cloud.checkin -> day ${res.day} +${res.beans}${extra}`, 'ok')
+      void refreshCloudLeaderboard()
+      void refreshDdzCloudLeaderboard()
+      try { activeInstance?.onEconomyChange?.() } catch { /* ignore */ }
+      pushDdzEconomy()
+    } catch (err) {
+      showToast(classifyCloudError(err), 'warn')
+    } finally {
+      loanBusy.value = false
+    }
+    return
+  }
+  if (isOfflineDegraded.value) {
+    showToast('当前处于离线只读模式，无法签到或上传云端', 'warn')
+    return
+  }
   const res = performDailyCheckIn(economy.value)
   if (!res.ok) {
     showToast(res.reason || '今日已签到', 'info')
@@ -2451,9 +2516,37 @@ function handleDailyCheckIn(): void {
   pushDdzEconomy()
 }
 
-function handleRedeemHelper(feature: HelperFeature, plan: RedeemPlan): void {
+async function handleRedeemHelper(feature: HelperFeature, plan: RedeemPlan): Promise<void> {
   if (loanBusy.value) return
   unlockAudio()
+  if (isCloudMode.value) {
+    loanBusy.value = true
+    try {
+      const matchKey = feature === 'doudizhu_tracker' ? ddzRoundFeatureKeys.get(feature) : undefined
+      const res = await cloudRedeemHelper({ feature, plan, matchKey })
+      if (!res.ok) {
+        showToast(res.error || '兑换失败', 'warn')
+        return
+      }
+      if (res.economy) economy.value = res.economy
+      const planName = plan === 'round' ? '单局体验' : plan === 'day' ? '24小时' : '7天'
+      if (plan === 'round') activateCurrentHelper?.(feature)
+      showToast(`已兑换${helperLabel(feature)}（${planName}）`, 'ok')
+      addLog(`cloud.redeem -> ${feature}:${plan}`, 'ok')
+      unlockFeatureModal.value = null
+      try { activeInstance?.onEconomyChange?.() } catch { /* ignore */ }
+      pushDdzEconomy()
+    } catch (err) {
+      showToast(classifyCloudError(err), 'warn')
+    } finally {
+      loanBusy.value = false
+    }
+    return
+  }
+  if (isOfflineDegraded.value) {
+    showToast('当前处于离线只读模式，暂不可兑换辅助权益', 'warn')
+    return
+  }
   const res = redeemHelper(economy.value, feature, plan, hasOverdueLoan.value)
   if (!res.ok) {
     showToast(res.reason || '兑换失败', 'warn')
@@ -2473,6 +2566,11 @@ function handleRedeemHelper(feature: HelperFeature, plan: RedeemPlan): void {
 }
 
 function handleToggleAutoDeduct(): void {
+  if (isCloudMode.value || isOfflineDegraded.value) {
+    economy.value = { ...economy.value, autoDeductRepay: !economy.value.autoDeductRepay }
+    showToast(economy.value.autoDeductRepay ? '已开启本地提示：奖励自动还款偏好' : '已关闭自动还款偏好', 'info')
+    return
+  }
   const next: EconomyState = {
     ...economy.value,
     autoDeductRepay: !economy.value.autoDeductRepay
@@ -2539,6 +2637,24 @@ function reconcileLoanBalances(ledger: EconomyLedgerSnapshot): void {
 
 let ledgerRefreshSeq = 0
 async function refreshLoanLedger(): Promise<void> {
+  if (isCloudMode.value) {
+    const seq = ++ledgerRefreshSeq
+    loanLedgerState.value = 'loading'
+    try {
+      const [res] = await Promise.all([refreshCloudLoans(), refreshCloudDirectory()])
+      if (seq !== ledgerRefreshSeq) return
+      loanLedger.value = {
+        balance: economy.value.balance,
+        loans: res.loans,
+        overdueCount: res.loans.filter((l) => l.borrowerPeerId === effectiveSelfId.value && isLoanOverdue(l)).length,
+        hasOverdue: res.hasOverdueLoan
+      }
+      loanLedgerState.value = 'ready'
+    } catch {
+      if (seq === ledgerRefreshSeq) loanLedgerState.value = 'error'
+    }
+    return
+  }
   if (!onlineClient.supported || !onlineClient.supportsLoans || !lanWsConnected.value) {
     loanLedgerState.value = 'idle'
     return
@@ -2626,6 +2742,24 @@ async function submitLoanRequest(): Promise<void> {
   }
 }
 
+async function handleRequestCloudLoan(lenderUserId: string, amount: number, note: string): Promise<void> {
+  if (!isCloudMode.value || loanBusy.value) return
+  loanBusy.value = true
+  try {
+    const res = await cloudRequestLoan({ lenderUserId, amount, note: note || undefined })
+    if (res && res.ok === false) {
+      showToast(res.error || '发送借款申请失败', 'warn')
+      return
+    }
+    showToast(`已发送 ${amount} 云豆借款申请`, 'ok')
+    await refreshLoanLedger()
+  } catch (err) {
+    showToast(classifyCloudError(err), 'warn')
+  } finally {
+    loanBusy.value = false
+  }
+}
+
 async function handleDecideLoan(loan: LoanRecord, decision: 'approve' | 'reject'): Promise<void> {
   if (loanBusy.value) return
   if (decision === 'approve' && economy.value.balance < loan.principal) {
@@ -2638,6 +2772,29 @@ async function handleDecideLoan(loan: LoanRecord, decision: 'approve' | 'reject'
   const rate = (decideRateDraft.value[loan.loanId] ?? 0) as 0 | 5 | 10
   loanBusy.value = true
   try {
+    if (isCloudMode.value) {
+      const res = await cloudDecideLoan({
+        loanId: loan.loanId,
+        decision,
+        amount: loan.principal,
+        repayMode: mode,
+        repayDays: mode === 'days' ? days : undefined,
+        repayRounds: mode === 'rounds' ? rounds : undefined,
+        interestRate: rate
+      })
+      if (res && res.ok === false) {
+        showToast(res.error || '审批操作失败', 'warn')
+        return
+      }
+      showToast(
+        decision === 'approve'
+          ? `已同意放贷 ${loan.principal} 云豆给 ${loan.borrowerName}`
+          : `已拒绝 ${loan.borrowerName} 的借款申请`,
+        decision === 'approve' ? 'ok' : 'info'
+      )
+      await Promise.all([refreshLoanLedger(), cloudSyncNowSafe()])
+      return
+    }
     await syncBalanceToLan()
     const res = await onlineClient.decideLoan({
       loanId: loan.loanId,
@@ -2659,6 +2816,8 @@ async function handleDecideLoan(loan: LoanRecord, decision: 'approve' | 'reject'
       decision === 'approve' ? 'ok' : 'info'
     )
     await refreshLoanLedger()
+  } catch (err) {
+    showToast(classifyCloudError(err), 'warn')
   } finally {
     loanBusy.value = false
   }
@@ -2678,6 +2837,16 @@ async function handleRepayLoan(loan: LoanRecord, amountOverride?: number, reward
   }
   loanBusy.value = true
   try {
+    if (isCloudMode.value) {
+      const res = await cloudRepayLoan({ loanId: loan.loanId, amount: amt })
+      if (res && res.ok === false) {
+        showToast(res.error || '还款失败', 'warn')
+        return
+      }
+      showToast(`已还款 ${amt} 云豆`, 'ok')
+      await Promise.all([refreshLoanLedger(), cloudSyncNowSafe()])
+      return
+    }
     await syncBalanceToLan()
     const res = await onlineClient.repayLoan({ loanId: loan.loanId, amount: amt })
     if (!res.ok) {
@@ -2689,6 +2858,8 @@ async function handleRepayLoan(loan: LoanRecord, amountOverride?: number, reward
       : `已还款 ${amt} 云豆`
     showToast(`${summary}${res.synced ? '' : '（待对方上线同步）'}`, 'ok')
     await refreshLoanLedger()
+  } catch (err) {
+    showToast(classifyCloudError(err), 'warn')
   } finally {
     loanBusy.value = false
   }
@@ -2698,6 +2869,16 @@ async function handleForgiveLoan(loan: LoanRecord): Promise<void> {
   if (loanBusy.value) return
   loanBusy.value = true
   try {
+    if (isCloudMode.value) {
+      const res = await cloudForgiveLoan(loan.loanId)
+      if (res && res.ok === false) {
+        showToast(res.error || '免除失败', 'warn')
+        return
+      }
+      showToast(`已免除 ${loan.borrowerName} 剩余 ${loan.remaining} 云豆债务`, 'info')
+      await Promise.all([refreshLoanLedger(), cloudSyncNowSafe()])
+      return
+    }
     const res = await onlineClient.forgiveLoan(loan.loanId)
     if (!res.ok) {
       showToast(res.error || '免除失败', 'warn')
@@ -2705,6 +2886,8 @@ async function handleForgiveLoan(loan: LoanRecord): Promise<void> {
     }
     showToast(`已免除 ${loan.borrowerName} 剩余 ${loan.remaining} 云豆债务`, 'info')
     await refreshLoanLedger()
+  } catch (err) {
+    showToast(classifyCloudError(err), 'warn')
   } finally {
     loanBusy.value = false
   }
@@ -2714,6 +2897,20 @@ async function handleExtendLoan(loan: LoanRecord): Promise<void> {
   if (loanBusy.value) return
   loanBusy.value = true
   try {
+    if (isCloudMode.value) {
+      const res = await cloudExtendLoan(
+        loan.repayMode === 'rounds'
+          ? { loanId: loan.loanId, extraRounds: 5 }
+          : { loanId: loan.loanId, extraDays: 3 }
+      )
+      if (res && res.ok === false) {
+        showToast(res.error || '展期失败', 'warn')
+        return
+      }
+      showToast(loan.repayMode === 'rounds' ? '已为对方展期 +5 局' : '已为对方展期 +3 天', 'ok')
+      await refreshLoanLedger()
+      return
+    }
     const res = await onlineClient.extendLoan(
       loan.repayMode === 'rounds'
         ? { loanId: loan.loanId, extraRounds: 5 }
@@ -2725,9 +2922,24 @@ async function handleExtendLoan(loan: LoanRecord): Promise<void> {
     }
     showToast(loan.repayMode === 'rounds' ? '已为对方展期 +5 局' : '已为对方展期 +3 天', 'ok')
     await refreshLoanLedger()
+  } catch (err) {
+    showToast(classifyCloudError(err), 'warn')
   } finally {
     loanBusy.value = false
   }
+}
+
+async function cloudSyncNowSafe(): Promise<void> {
+  const api = window.opsdeckPlugin?.cloud
+  if (!api || !isCloudMode.value) return
+  try {
+    const bootData = await api.arcade('bootstrap')
+    if (bootData?.wallet) {
+      economy.value = hydrateEconomyFromCloud(bootData.wallet, bootData.history)
+      try { activeInstance?.onEconomyChange?.() } catch { /* ignore */ }
+      pushDdzEconomy()
+    }
+  } catch { /* non-fatal */ }
 }
 
 function maybeAutoDeductRepay(delta: number, source = '胜利'): void {
@@ -2740,13 +2952,105 @@ function maybeAutoDeductRepay(delta: number, source = '胜利'): void {
   }
 }
 
+async function startCloudMatchKey(
+  key: string,
+  payload: { gameKey: string; mode: string; difficulty?: string; roomRef?: string; feature?: string }
+): Promise<string | null> {
+  if (!isCloudMode.value) return null
+  const matchId = await cloudMatchStart(payload)
+  if (matchId) activeMatchIds.set(key, matchId)
+  return matchId
+}
+
+async function ensureAndSettleCloudMatch(params: {
+  key: string
+  gameKey: string
+  mode: string
+  difficulty?: string
+  roomRef?: string
+  outcome: MatchOutcome
+  score: number
+  isLandlord?: boolean
+  coop?: boolean
+}) {
+  let matchId = activeMatchIds.get(params.key) ?? null
+  activeMatchIds.delete(params.key)
+  if (!matchId) {
+    matchId = await cloudMatchStart({
+      gameKey: params.gameKey,
+      mode: params.mode,
+      difficulty: params.difficulty,
+      roomRef: params.roomRef
+    })
+  }
+  if (!matchId) throw new Error('未能创建云端对局记录')
+  const res = await cloudMatchSettle({
+    matchId,
+    outcome: params.outcome,
+    score: params.score,
+    isLandlord: params.isLandlord,
+    coop: params.coop
+  })
+  if (res.economy) economy.value = res.economy
+  if (res.stats) statsStore.value = res.stats
+  void refreshCloudLeaderboard()
+  void refreshDdzCloudLeaderboard()
+  return res
+}
+
 function reportResult(outcome: MatchOutcome, score = 0, settleBeans = true): void {
   if (isSpectator.value || inRecoveredReplay) return
   const meta = currentMeta.value
-  statsStore.value = recordLocalMatch(meta.key, meta.short, outcome, score)
-  if (!settleBeans) { showToast("已保存手动战绩", "info"); return }
+  if (!settleBeans) {
+    if (isCloudMode.value) {
+      const label = outcome === 'win' ? '胜利' : outcome === 'loss' ? '失利' : '平局'
+      showToast(`已记录本地备注：${meta.short} ${label}（不计入云端榜与云豆）`, 'info')
+      addLog(`note.local -> ${meta.key} ${outcome} (not synced)`, 'info')
+      return
+    }
+    statsStore.value = recordLocalMatch(meta.key, meta.short, outcome, score)
+    showToast('已保存手动战绩', 'info')
+    return
+  }
+  if (isOfflineDegraded.value) {
+    showToast('离线只读模式：本局结果仅临时展示，未同步至云端', 'info')
+    return
+  }
   const label = outcome === 'win' ? '胜利' : outcome === 'loss' ? '失利' : '平局'
   const scorePart = score > 0 ? `（得分 ${score}）` : ''
+  if (isCloudMode.value) {
+    const isOnline = currentMode.value === 'online' && Boolean(room.value)
+    void ensureAndSettleCloudMatch({
+      key: meta.key,
+      gameKey: meta.key,
+      mode: isOnline ? 'online' : 'solo',
+      difficulty: 'standard',
+      roomRef: isOnline && room.value ? `${room.value.roomId}:${room.value.roundId ?? 0}` : undefined,
+      outcome,
+      score
+    })
+      .then((res) => {
+        const beanPart = res.delta > 0 ? ` · +${res.delta} 云豆` : res.delta < 0 ? ` · ${res.delta} 云豆` : ''
+        showToast(`已记录：${meta.short} ${label}${scorePart}${beanPart}`, outcome === 'loss' ? 'info' : 'ok')
+        addLog(`cloud.settle -> ${meta.key} ${outcome}${scorePart}${beanPart}`, 'ok')
+        for (const ach of res.unlockedAchievements) {
+          const title = typeof ach === 'string' ? ach : (ach?.title ?? '')
+          const reward = typeof ach === 'object' && ach?.reward ? `+${ach.reward} 云豆` : ''
+          if (title) showToast(`达成成就「${title}」${reward}`, 'ok')
+        }
+        for (const feat of res.newlyUnlockedFeatures) {
+          showToast(`已永久解锁${helperLabel(feat)}！`, 'ok')
+        }
+        try { activeInstance?.onEconomyChange?.() } catch { /* ignore */ }
+        pushDdzEconomy()
+        pushDdzLeaderboard()
+      })
+      .catch((err) => {
+        showToast(classifyCloudError(err), 'warn')
+      })
+    return
+  }
+  statsStore.value = recordLocalMatch(meta.key, meta.short, outcome, score)
   const settled = settleMatchBeans(economy.value, {
     gameKey: meta.key,
     outcome,
@@ -2843,7 +3147,10 @@ function buildCurrentDdzLeaderboard() {
     statsStore: statsStore.value,
     economy: economy.value,
     room: room.value,
-    peers: peers.value
+    peers: peers.value,
+    cloudEntries: isCloudMode.value && cloudState.ddzLeaderboard.length > 0
+      ? cloudState.ddzLeaderboard
+      : undefined
   })
 }
 
@@ -3031,6 +3338,11 @@ function activateDdzRoundHelper(feature: HelperFeature): void {
   if (feature !== 'doudizhu_tracker') return
   const key = ddzRoundFeatureKeys.get(feature)
   if (!key || isSpectator.value || ddzRoundFeatures.has(feature)) return
+  if (isCloudMode.value || isOfflineDegraded.value) {
+    ddzRoundFeatures.add(feature)
+    pushDdzEconomy()
+    return
+  }
   const status = getHelperStatus(economy.value, feature)
   if (status.permanent || status.expiresAt > Date.now() || status.roundPasses <= 0) return
   ddzRoundFeatures.add(feature)
@@ -3141,6 +3453,16 @@ function settleTankEvent(payload: Record<string, unknown>): void {
     const key = `${matchKey}:${stage}`
     if (tankProcessedStageKeys.has(key)) return
     tankProcessedStageKeys.add(key)
+    if (isCloudMode.value) {
+      void cloudCoopStage(stage)
+        .then((res) => {
+          if (res.economy) economy.value = res.economy
+          if (res.delta > 0) showToast(`第 ${stage} 关守鹰成功 · +${res.delta} 云豆`, 'ok')
+        })
+        .catch((err) => { showToast(classifyCloudError(err), 'warn') })
+      return
+    }
+    if (isOfflineDegraded.value) return
     const settled = grantCoopStageBeans(economy.value, stage)
     economy.value = settled.state
     if (settled.delta > 0) {
@@ -3156,6 +3478,26 @@ function settleTankEvent(payload: Record<string, unknown>): void {
   const score = Array.isArray(payload.scores)
     ? Number(payload.scores[currentRoom?.mySeat ?? 0]) || 0
     : 0
+  if (isCloudMode.value) {
+    void ensureAndSettleCloudMatch({
+      key: `tankbattle:${matchKey}`,
+      gameKey: 'tankbattle',
+      mode: currentRoom ? 'online' : 'solo',
+      roomRef: currentRoom ? `${currentRoom.roomId}:${currentRoom.roundId ?? 0}` : undefined,
+      outcome,
+      score: Math.max(0, Math.trunc(score)),
+      coop: true
+    })
+      .then(() => {
+        showToast(outcome === 'win' ? '坦克大战守鹰成功' : '坦克大战对局结束', outcome === 'win' ? 'ok' : 'info')
+      })
+      .catch((err) => { showToast(classifyCloudError(err), 'warn') })
+    return
+  }
+  if (isOfflineDegraded.value) {
+    showToast(outcome === 'win' ? '离线试玩：守鹰成功（未同步云端）' : '离线试玩：对局结束（未同步云端）', 'info')
+    return
+  }
   statsStore.value = recordLocalMatch('tankbattle', '坦克大战', outcome, Math.max(0, Math.trunc(score)))
   economy.value = recordCoopMatch(economy.value, outcome, Boolean(currentRoom))
   void syncBalanceToLan(matchKey)
@@ -3352,6 +3694,19 @@ function handlePackCustomMessage(msg: Record<string, unknown>): void {
         ? `${onlineRoom.roomId}:${roundId}:${sha256Hex(dealKey)}`
         : ddzLocalMatchId
       ddzRoundFeatureKeys.set(feature, key)
+      if (isCloudMode.value) {
+        if (!inRecoveredReplay) {
+          void startCloudMatchKey('doudizhu', {
+            gameKey: 'doudizhu',
+            mode: onlineRoom ? 'online' : 'solo',
+            difficulty: ddzPrefs.value.difficulty,
+            roomRef: onlineRoom ? `${onlineRoom.roomId}:${roundId}` : undefined,
+            feature: hasHelperFeature(economy.value, feature) ? feature : undefined
+          })
+        }
+        pushDdzEconomy()
+        break
+      }
       if (economy.value.helperRoundSession?.[feature] === key) {
         ddzRoundFeatures.add(feature)
       } else if (!inRecoveredReplay && hasHelperFeature(economy.value, feature)) {
@@ -3411,6 +3766,81 @@ function handlePackCustomMessage(msg: Record<string, unknown>): void {
           : 'standard'
       const role: 'landlord' | 'peasant' | undefined =
         msg.role === 'landlord' || msg.role === 'peasant' ? msg.role : undefined
+
+      if (isCloudMode.value) {
+        void ensureAndSettleCloudMatch({
+          key: 'doudizhu',
+          gameKey: 'doudizhu',
+          mode: isOnline ? 'online' : 'solo',
+          difficulty,
+          roomRef: onlineRoom ? `${onlineRoom.roomId}:${onlineRoom.roundId ?? 0}` : undefined,
+          outcome,
+          score,
+          isLandlord: role === 'landlord'
+        })
+          .then((res) => {
+            const label = outcome === 'win' ? '胜利' : outcome === 'loss' ? '失利' : '平局'
+            const scorePart = score > 0 ? `（得分 ${score}）` : ''
+            const beanPart = res.delta > 0 ? ` · +${res.delta} 云豆` : res.delta < 0 ? ` · ${res.delta} 云豆` : ''
+            showToast(`已记录：斗地主 ${label}${scorePart}${beanPart}`, outcome === 'loss' ? 'info' : 'ok')
+            addLog(`cloud.settle -> doudizhu ${outcome}${scorePart}${beanPart}`, 'ok')
+            for (const ach of res.unlockedAchievements) {
+              const title = typeof ach === 'string' ? ach : (ach?.title ?? '')
+              const reward = typeof ach === 'object' && ach?.reward ? `+${ach.reward} 云豆` : ''
+              if (title) showToast(`达成成就「${title}」${reward}`, 'ok')
+            }
+            for (const feat of res.newlyUnlockedFeatures) {
+              showToast(`已永久解锁${helperLabel(feat)}！`, 'ok')
+            }
+            const ecoSnap = buildCurrentDdzEconomySnapshot()
+            postToDdzIframe({
+              type: 'ddz:match-result-ack',
+              matchKey,
+              ok: true,
+              outcome,
+              beanDelta: res.delta,
+              balanceAfter: economy.value.balance,
+              unlockedAchievements: res.unlockedAchievements,
+              newlyUnlockedFeatures: res.newlyUnlockedFeatures,
+              dailySoloRemaining: ecoSnap.dailySoloRemaining,
+              role: role ?? 'peasant',
+              isOnline
+            })
+            pushDdzEconomy()
+            pushDdzLeaderboard()
+          })
+          .catch((err) => {
+            showToast(classifyCloudError(err), 'warn')
+            postToDdzIframe({
+              type: 'ddz:match-result-ack',
+              matchKey,
+              ok: false,
+              error: classifyCloudError(err),
+              role: role ?? 'peasant',
+              isOnline
+            })
+          })
+        break
+      }
+
+      if (isOfflineDegraded.value) {
+        const ecoSnap = buildCurrentDdzEconomySnapshot()
+        postToDdzIframe({
+          type: 'ddz:match-result-ack',
+          matchKey,
+          ok: true,
+          outcome,
+          beanDelta: 0,
+          balanceAfter: economy.value.balance,
+          unlockedAchievements: [],
+          newlyUnlockedFeatures: [],
+          dailySoloRemaining: ecoSnap.dailySoloRemaining,
+          role: role ?? 'peasant',
+          isOnline
+        })
+        showToast('离线只读模式：本局结果仅临时展示，未同步至云端', 'info')
+        break
+      }
 
       statsStore.value = recordLocalMatch('doudizhu', '斗地主', outcome, score)
       const settled = settleMatchBeans(economy.value, {
@@ -3822,7 +4252,25 @@ async function mountGame(
     let localMatchId = crypto.randomUUID()
     const roundFeatures = new Set<HelperFeature>()
     const roundFeatureKeys = new Map<HelperFeature, string>()
-    const notifyLocalMatchStart = () => { resultReported = false; localMatchId = crypto.randomUUID() }
+    const notifyLocalMatchStart = () => {
+      resultReported = false
+      localMatchId = crypto.randomUUID()
+      if (isCloudMode.value && !isOnlineMatch && !inRecoveredReplay) {
+        void startCloudMatchKey(gameKey, {
+          gameKey,
+          mode: 'solo',
+          difficulty: 'standard'
+        })
+      }
+    }
+    if (isCloudMode.value && !inRecoveredReplay && !(isOnlineMatch && onlineRoom?.myRole === 'spectator')) {
+      void startCloudMatchKey(gameKey, {
+        gameKey,
+        mode: isOnlineMatch ? 'online' : 'solo',
+        difficulty: 'standard',
+        roomRef: isOnlineMatch && onlineRoom ? `${onlineRoom.roomId}:${targetRoundId}` : undefined
+      })
+    }
     const isSpecMount = Boolean(isOnlineMatch && onlineRoom && onlineRoom.myRole === 'spectator')
     const ctx = {
       container: stage,
@@ -3898,6 +4346,9 @@ async function mountGame(
             return false
           }
           approvedPaidUndoMount = -1
+          if (isCloudMode.value) {
+            return true
+          }
           const res = purchaseBoardUndo(economy.value, hasOverdueLoan.value)
           if (!res.ok) {
             showToast(res.reason || '云豆不足，无法悔棋', 'warn')
@@ -3915,6 +4366,20 @@ async function mountGame(
           const key = isOnlineMatch && onlineRoom
             ? onlineRoom.roomId + ':' + targetRoundId + ':' + sha256Hex(dealKey || '') : localMatchId
           roundFeatureKeys.set(feature, key)
+          if (isCloudMode.value) {
+            if (!inRecoveredReplay) {
+              void startCloudMatchKey(gameKey, {
+                gameKey,
+                mode: isOnlineMatch ? 'online' : 'solo',
+                difficulty: 'standard',
+                roomRef: isOnlineMatch && onlineRoom ? `${onlineRoom.roomId}:${targetRoundId}` : undefined,
+                feature: hasHelperFeature(economy.value, feature) ? feature : undefined
+              })
+            }
+            if (hasHelperFeature(economy.value, feature)) roundFeatures.add(feature)
+            return
+          }
+          if (isOfflineDegraded.value) return
           if (economy.value.helperRoundSession?.[feature] === key) {
             roundFeatures.add(feature)
             return
@@ -3932,6 +4397,10 @@ async function mountGame(
     activateCurrentHelper = (feature) => {
       const key = roundFeatureKeys.get(feature)
       if (!key || seq !== mountSeq || isSpecMount || roundFeatures.has(feature)) return
+      if (isCloudMode.value || isOfflineDegraded.value) {
+        roundFeatures.add(feature)
+        return
+      }
       const status = getHelperStatus(economy.value, feature)
       if (status.permanent || status.expiresAt > Date.now() || status.roundPasses <= 0) return
       roundFeatures.add(feature)
@@ -4220,11 +4689,32 @@ function handleUndo(): void {
   } catch { /* ignore */ }
 }
 
-function confirmPaidUndo(): void {
+async function confirmPaidUndo(): Promise<void> {
   const pending = paidUndoRequest.value
   paidUndoRequest.value = null
   if (!pending || pending.mount !== mountSeq || pending.gameKey !== currentGameKey.value
     || currentMode.value === 'online' || effectivePaused.value || isSpectator.value || loanBusy.value) return
+  if (isCloudMode.value) {
+    loanBusy.value = true
+    try {
+      const res = await cloudUndo(pending.gameKey)
+      if (!res.ok) {
+        showToast(res.error || '云豆不足，无法悔棋', 'warn')
+        return
+      }
+      if (res.economy) economy.value = res.economy
+      showToast(`已使用 ${HELPER_COSTS.board_undo.single} 云豆购买悔棋`, 'info')
+      pushDdzEconomy()
+    } catch (err) {
+      showToast(classifyCloudError(err), 'warn')
+      return
+    } finally {
+      loanBusy.value = false
+    }
+  } else if (isOfflineDegraded.value) {
+    showToast('当前处于离线只读模式，暂不可消耗云豆悔棋', 'warn')
+    return
+  }
   approvedPaidUndoMount = pending.mount
   try {
     activeInstance?.undo?.()
@@ -5568,12 +6058,81 @@ function onFirstGestureKeydown(e: KeyboardEvent): void {
   detachGestureUnlockListeners()
 }
 
+let profileHydrateUnsub: (() => void) | null = null
 let economyClock: number | null = null
+
+function rehydrateLocalUiPrefsFromStorage(): void {
+  const nextTheme = readInitialTheme()
+  if (nextTheme !== currentTheme.value) {
+    currentTheme.value = nextTheme
+  }
+  const nextNick = readInitialNick()
+  nickname.value = nextNick
+  const check = validateNickname(nextNick)
+  forceRenameOpen.value = !check.ok
+  renameError.value = check.ok ? '' : (check.reason || '请设置合规的中文花名')
+  muted.value = readInitialMuted()
+  lastPlayedGameKey.value = readInitialLastGameKey()
+  ddzPrefs.value = loadDdzPrefs()
+  tankPrefs.value = loadTankPrefs()
+  syncBodyFlags()
+}
+
+function handleCloudHydrated(payload: CloudBootstrapPayload): void {
+  rehydrateLocalUiPrefsFromStorage()
+  economy.value = payload.economy
+  statsStore.value = payload.stats
+  loanLedger.value = {
+    balance: payload.economy.balance,
+    loans: payload.loans,
+    overdueCount: payload.loans.filter((l) => l.borrowerPeerId === payload.user.id && isLoanOverdue(l)).length,
+    hasOverdue: payload.hasOverdueLoan
+  }
+  loanLedgerState.value = 'ready'
+  statsTab.value = 'leaderboard'
+  addLog(`cloud.ready -> ${payload.user.displayName} (云豆 ${payload.economy.balance})`, 'ok')
+  try { activeInstance?.onEconomyChange?.() } catch { /* ignore */ }
+  pushDdzEconomy()
+  pushDdzLeaderboard()
+}
+
+function handleBeforeCloudAccountSwitch(): void {
+  // 立即卸载当前活动包 iframe，严禁把旧账号存档落盘到新账号。
+  packViewRef.value?.teardownForAccountSwitch?.()
+  destroyActiveGame(true)
+  unloadOtherGames(null)
+  if (stageRef.value) stageRef.value.innerHTML = ''
+  activeView.value = 'home'
+  economyModalOpen.value = false
+  unlockFeatureModal.value = null
+  loanRequestTarget.value = null
+  paidUndoRequest.value = null
+  activeMatchIds.clear()
+  economy.value = createEmptyEconomyState()
+  statsStore.value = { byGame: {}, recent: [] }
+  loanLedger.value = { balance: 0, loans: [], overdueCount: 0, hasOverdue: false }
+  loanLedgerState.value = 'idle'
+  selectedStatsGame.value = 'all'
+  syncBodyFlags()
+}
+
+function handleCloudLoggedOut(): void {
+  rehydrateLocalUiPrefsFromStorage()
+  economy.value = loadEconomyState()
+  statsStore.value = loadLocalStats()
+  statsTab.value = 'mine'
+  addLog('cloud.logout -> 已切回本地模式', 'info')
+}
+
 onMounted(() => {
   packsSupported.value = Boolean(window.opsdeckPlugin?.packs)
   if (packsSupported.value) {
     void refreshAllPackStatuses()
   }
+  profileHydrateUnsub = registerSlotHydrateListener('arcade_state', () => {
+    rehydrateLocalUiPrefsFromStorage()
+    showToast('已应用云端最新个人偏好设置', 'ok')
+  })
   initAudioManager()
   let previousEconomyTick = Date.now()
   economyClock = window.setInterval(() => {
@@ -5603,10 +6162,23 @@ onMounted(() => {
   document.addEventListener('visibilitychange', onVisibilityChange)
   resetIdleAwayTimer()
   addLog(`arcade.boot -> 工作台已就绪（共 ${GAMES_MANIFEST.length} 款游戏）`, 'ok')
+  void bootCloudSync({
+    onBeforeAccountSwitch: handleBeforeCloudAccountSwitch,
+    onHydrated: handleCloudHydrated,
+    onLoggedOut: handleCloudLoggedOut,
+    onLeaderboardUpdated: () => {
+      pushDdzLeaderboard()
+    }
+  })
   void bootLan()
 })
 
 onBeforeUnmount(() => {
+  if (profileHydrateUnsub) {
+    profileHydrateUnsub()
+    profileHydrateUnsub = null
+  }
+  disposeCloudSync()
   if (economyClock !== null) window.clearInterval(economyClock)
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('keydown', onUserPresenceActivity)
@@ -5800,7 +6372,8 @@ onBeforeUnmount(() => {
         </header>
 
         <!-- 工作区主体 -->
-        <div class="workbench">
+        <div class="workbench workbench-gate-host">
+          <CloudGateOverlay :stealth="stealthMode" />
           <aside class="activity-bar">
             <template v-if="stealthMode && currentTheme === 'idea'">
               <button type="button" class="act-item active" title="项目"><IdeIcons name="idea-project" :size="18" /></button>
@@ -6429,7 +7002,7 @@ onBeforeUnmount(() => {
                   </div>
 
                   <!-- 借还款入口统一跳转云豆中心，避免重复维护操作界面。 -->
-                  <div v-if="onlineClient.supportsLoans" class="online-card loans-card">
+                  <div v-if="isCloudMode || onlineClient.supportsLoans" class="online-card loans-card">
                     <div class="lobby-header">
                       <strong>云豆借还记录</strong>
                       <button type="button" class="ide-btn mini-btn" @click="openEconomyCenter('loans')">
@@ -6498,48 +7071,78 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <!-- 视图 3：本地战绩与最高分 -->
+            <!-- 视图 3：同服务器排行榜 + 我的战绩 -->
             <div class="side-view" :class="{ active: activeSide === 'stats' }">
               <div class="lb-panel">
-                <div class="lb-controls">
-                  <select v-model="selectedStatsGame" class="ide-input">
-                    <option value="all">全部游戏</option>
-                    <option v-for="g in GAMES_MANIFEST" :key="g.key" :value="g.key">
-                      {{ g.short }} ({{ g.title }})
-                    </option>
-                  </select>
-                  <button type="button" class="ide-btn" @click="handleClearStats">清空</button>
+                <div class="stats-subtabs" role="tablist" aria-label="排行与战绩">
+                  <button
+                    type="button"
+                    role="tab"
+                    class="stats-subtab-btn"
+                    :class="{ active: statsTab === 'leaderboard' }"
+                    :aria-selected="statsTab === 'leaderboard'"
+                    @click="statsTab = 'leaderboard'"
+                  >
+                    排行榜
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    class="stats-subtab-btn"
+                    :class="{ active: statsTab === 'mine' }"
+                    :aria-selected="statsTab === 'mine'"
+                    @click="statsTab = 'mine'"
+                  >
+                    我的战绩
+                  </button>
                 </div>
 
-                <div class="lb-section-title">战绩汇总（本地持久化）</div>
-                <div class="my-stats-box">
-                  <div class="stats-row"><span>胜 / 平 / 负</span><strong>{{ filteredStatsSummary.wins }} / {{ filteredStatsSummary.draws }} / {{ filteredStatsSummary.losses }}</strong></div>
-                  <div class="stats-row"><span>最高得分</span><strong>{{ filteredStatsSummary.bestScore }}</strong></div>
-                  <div class="stats-row"><span>已游玩款数</span><strong>{{ filteredStatsSummary.gamesPlayed }}</strong></div>
-                </div>
+                <LeaderboardPanel v-if="statsTab === 'leaderboard'" />
 
-                <div class="lb-section-title" style="margin-top:12px;">最近对局记录</div>
-                <div class="lb-list">
-                  <div v-if="!filteredRecent.length" class="lobby-empty">暂无记录，游玩或下方手动记一局</div>
-                  <div v-for="item in filteredRecent" :key="item.id" class="stats-row">
-                    <span>
-                      <strong>{{ item.title }}</strong>
-                      <small style="opacity:.65;margin-left:6px;">{{ formatTime(item.playedAt) }}</small>
-                    </span>
-                    <span class="stats-badge" :class="`stats-${item.outcome}`">
-                      {{ outcomeLabel(item.outcome) }}{{ item.score > 0 ? ` · ${item.score}` : '' }}
-                    </span>
+                <template v-else>
+                  <div class="lb-controls">
+                    <select v-model="selectedStatsGame" class="ide-input">
+                      <option value="all">全部游戏</option>
+                      <option v-for="g in GAMES_MANIFEST" :key="g.key" :value="g.key">
+                        {{ g.short }} ({{ g.title }})
+                      </option>
+                    </select>
+                    <button v-if="!isCloudMode" type="button" class="ide-btn" @click="handleClearStats">清空</button>
                   </div>
-                </div>
 
-                <div class="lb-quick-report">
-                  <div class="lb-section-title">快速记录当前游戏：{{ currentMeta.short }}</div>
-                  <div class="lb-report-btns">
-                    <button type="button" class="ide-btn ide-btn-primary" @click="reportResult('win', 0, false)">记一胜</button>
-                    <button type="button" class="ide-btn" @click="reportResult('draw', 0, false)">记平局</button>
-                    <button type="button" class="ide-btn" @click="reportResult('loss', 0, false)">记一负</button>
+                  <div class="lb-section-title">{{ isCloudMode ? '战绩汇总（云端权威）' : '战绩汇总（本地持久化）' }}</div>
+                  <div class="my-stats-box">
+                    <div class="stats-row"><span>胜 / 平 / 负</span><strong>{{ filteredStatsSummary.wins }} / {{ filteredStatsSummary.draws }} / {{ filteredStatsSummary.losses }}</strong></div>
+                    <div class="stats-row"><span>最高得分</span><strong>{{ filteredStatsSummary.bestScore }}</strong></div>
+                    <div class="stats-row"><span>已游玩款数</span><strong>{{ filteredStatsSummary.gamesPlayed }}</strong></div>
                   </div>
-                </div>
+
+                  <div class="lb-section-title" style="margin-top:12px;">最近对局记录</div>
+                  <div class="lb-list">
+                    <div v-if="!filteredRecent.length" class="lobby-empty">暂无记录，游玩或下方手动记一局</div>
+                    <div v-for="item in filteredRecent" :key="item.id" class="stats-row">
+                      <span>
+                        <strong>{{ item.title }}</strong>
+                        <small style="opacity:.65;margin-left:6px;">{{ formatTime(item.playedAt) }}</small>
+                      </span>
+                      <span class="stats-badge" :class="`stats-${item.outcome}`">
+                        {{ outcomeLabel(item.outcome) }}{{ item.score > 0 ? ` · ${item.score}` : '' }}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div class="lb-quick-report">
+                    <div class="lb-section-title">
+                      快速记录当前游戏：{{ currentMeta.short }}
+                      <small v-if="isCloudMode" class="lb-local-note">仅本地备注，不计入云端榜与云豆</small>
+                    </div>
+                    <div class="lb-report-btns">
+                      <button type="button" class="ide-btn ide-btn-primary" @click="reportResult('win', 0, false)">记一胜</button>
+                      <button type="button" class="ide-btn" @click="reportResult('draw', 0, false)">记平局</button>
+                      <button type="button" class="ide-btn" @click="reportResult('loss', 0, false)">记一负</button>
+                    </div>
+                  </div>
+                </template>
               </div>
             </div>
 
@@ -6629,6 +7232,7 @@ onBeforeUnmount(() => {
                     <span v-else-if="pendingIncomingLoans.length > 0" class="bean-count-tag">{{ pendingIncomingLoans.length }}</span>
                     <i v-if="canCheckIn && !hasOverdueLoan" class="bean-dot"></i>
                   </button>
+                  <CloudSyncPill :stealth="stealthMode" />
                   <div v-if="!isHomeView && !isLoungeRoom" class="chat-toolbar-group" @keydown="onChatToolbarKeydown">
                     <button
                       type="button"
@@ -7295,10 +7899,13 @@ onBeforeUnmount(() => {
         :overdue="hasOverdueLoan"
         :busy="loanBusy"
         :loans="displayLoans"
-        :self-peer-id="selfPeerId"
-        :loans-supported="onlineClient.supportsLoans"
-        :loans-connected="lanWsConnected && lanRunning"
+        :self-peer-id="effectiveSelfId"
+        :loans-supported="isCloudMode || onlineClient.supportsLoans"
+        :loans-connected="isCloudMode || (lanWsConnected && lanRunning)"
         :ledger-state="loanLedgerState"
+        :is-cloud-mode="isCloudMode"
+        :cloud-directory="cloudState.cloudDirectory"
+        :cloud-self-user-id="cloudState.user?.id || ''"
         @close="closeEconomyCenter"
         @check-in="handleDailyCheckIn"
         @redeem="handleRedeemHelper"
@@ -7308,7 +7915,9 @@ onBeforeUnmount(() => {
         @repay-loan="handleRepayLoan"
         @extend-loan="handleExtendLoan"
         @forgive-loan="handleForgiveLoan"
+        @request-cloud-loan="handleRequestCloudLoan"
       />
+      <CloudConflictModal :stealth="stealthMode" />
 
       <!-- 发起局域网借款申请弹窗 -->
       <div v-if="loanRequestTarget && !stealthMode" class="arcade-modal-backdrop" @click.self="loanRequestTarget = null">
@@ -7382,5 +7991,42 @@ onBeforeUnmount(() => {
   margin-left: auto;
   font-size: 11px;
   color: #f59e0b;
+}
+
+.workbench-gate-host {
+  position: relative;
+}
+
+.stats-subtabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.stats-subtab-btn {
+  height: 28px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.stats-subtab-btn.active {
+  background: var(--bg-panel);
+  border-color: #0e639c;
+  color: var(--text-main);
+  font-weight: 600;
+}
+
+.lb-local-note {
+  display: block;
+  margin-top: 2px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  font-weight: 400;
 }
 </style>

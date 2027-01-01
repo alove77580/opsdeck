@@ -2,6 +2,17 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { isPackSaveKey, OFFLINE_PACKS, type OfflinePackId } from './packConfigs'
 import { removeRawLocalStorageItem, setRawLocalStorageItem } from './storageBridge'
+import {
+  canAttemptLegacyMigration,
+  classifyCloudError,
+  cloudState,
+  ensureLegacyClaimedForMigration,
+  getCloudApi,
+  getSyncEpoch,
+  pullSlot,
+  pushSlot,
+  registerSlotHydrateListener
+} from './cloudSync'
 
 const POLL_INTERVAL_MS = 500
 const SAVE_DEBOUNCE_MS = 150
@@ -42,6 +53,9 @@ const iframeRef = ref<HTMLIFrameElement | null>(null)
 const importInputRef = ref<HTMLInputElement | null>(null)
 const iframeReady = ref(false)
 const iframeKey = ref(0)
+const packCloudState = ref<'idle' | 'pulling' | 'ready' | 'error'>('idle')
+const packCloudError = ref('')
+const packLocalTrialOnly = ref(false)
 
 // 跟踪当前实例实际绑定的 packId，确保即使复用组件实例也能把存档落盘到旧包。
 let currentPackId: OfflinePackId = props.packId
@@ -56,6 +70,8 @@ let pendingSaveData: Record<string, string> | null = null
 let hydratedOnce = false
 let saveHydratedCleanly = false
 let loadedVersion: string | null = null
+let slotHydrateUnsub: (() => void) | null = null
+let hydratingEpoch = -1
 
 const isBusyState = computed(() => {
   const s = status.value?.state
@@ -202,13 +218,108 @@ function clearPackLocalStorage(packId: OfflinePackId = currentPackId): void {
   }
 }
 
-async function hydrateSaveBeforeMount(packId: OfflinePackId = currentPackId): Promise<void> {
-  if (hydratedOnce) return
+async function hydrateSaveBeforeMount(packId: OfflinePackId = currentPackId, forceRetry = false): Promise<boolean> {
+  if (hydratedOnce && !forceRetry) return packCloudState.value !== 'error'
+  const slot = saveStorageKeyFor(packId)
+  const gameName = OFFLINE_PACKS[packId].gameName
+  const mode = cloudState.mode
+  const cloudApi = getCloudApi()
+
+  // 云端模式：必须先从云端拉取存档完成，才允许写入 localStorage 并挂载 iframe。
+  if (mode === 'cloud' && cloudApi && !packLocalTrialOnly.value) {
+    const epoch = getSyncEpoch()
+    hydratingEpoch = epoch
+    packCloudState.value = 'pulling'
+    packCloudError.value = ''
+    try {
+      const res = await pullSlot(slot, `${gameName}存档`)
+      if (disposed || packId !== currentPackId || epoch !== getSyncEpoch()) return false
+
+      let clean: Record<string, string> = {}
+      if (res.exists) {
+        clean = sanitizeSaveMap(res.data, packId)
+      } else if (storageApi && canAttemptLegacyMigration()) {
+        // 仅当旧存档归属当前账号（或尚未认领）时自动迁移一次。
+        try {
+          const legacyRaw = await storageApi.get(slot)
+          if (disposed || packId !== currentPackId || epoch !== getSyncEpoch()) return false
+          const legacyClean = sanitizeSaveMap(legacyRaw, packId)
+          if (Object.keys(legacyClean).length > 0 && await ensureLegacyClaimedForMigration()) {
+            if (disposed || packId !== currentPackId || epoch !== getSyncEpoch()) return false
+            clean = legacyClean
+            const putRes = await pushSlot(slot, legacyClean, {
+              label: `${gameName}存档`,
+              migratedFromLocal: true
+            })
+            if (putRes.conflict) {
+              const latest = await pullSlot(slot, `${gameName}存档`)
+              if (disposed || packId !== currentPackId || epoch !== getSyncEpoch()) return false
+              clean = latest.exists ? sanitizeSaveMap(latest.data, packId) : {}
+            } else if (putRes.ok) {
+              setNotice(`已自动迁移本地「${gameName}」存档至云端`, 'ok')
+            }
+          }
+        } catch {
+          /* ignore non-fatal legacy read error, start clean */
+        }
+      }
+
+      hydratedOnce = true
+      saveHydratedCleanly = true
+      latestSaveData = { ...clean }
+      clearPackLocalStorage(packId)
+      for (const [k, v] of Object.entries(clean)) {
+        try {
+          setRawLocalStorageItem(k, v)
+        } catch {
+          /* ignore quota / privacy errors */
+        }
+      }
+      packCloudState.value = 'ready'
+      return true
+    } catch (err) {
+      if (disposed || packId !== currentPackId || epoch !== getSyncEpoch()) return false
+      packCloudState.value = 'error'
+      packCloudError.value = classifyCloudError(err)
+      return false
+    }
+  }
+
+  // 离线只读降级模式：仅读取账号作用域缓存，绝不污染全局存档或覆盖云端。
+  if ((mode === 'offline_degraded' || packLocalTrialOnly.value) && cloudApi) {
+    packCloudState.value = 'pulling'
+    try {
+      const cached = await cloudApi.cacheGet(slot)
+      if (disposed || packId !== currentPackId) return false
+      const clean = sanitizeSaveMap(cached, packId)
+      hydratedOnce = true
+      saveHydratedCleanly = true
+      latestSaveData = { ...clean }
+      clearPackLocalStorage(packId)
+      for (const [k, v] of Object.entries(clean)) {
+        try {
+          setRawLocalStorageItem(k, v)
+        } catch {
+          /* ignore */
+        }
+      }
+    } catch {
+      hydratedOnce = true
+      saveHydratedCleanly = true
+      latestSaveData = {}
+      clearPackLocalStorage(packId)
+    }
+    packCloudState.value = 'ready'
+    return true
+  }
+
+  // 本地模式 / 旧宿主：保持 100% 原有行为。
   hydratedOnce = true
-  if (!storageApi) return
+  packCloudState.value = 'ready'
+  if (!storageApi) return true
   try {
-    const saved = await storageApi.get(saveStorageKeyFor(packId))
-    if (disposed || packId !== currentPackId) return
+    const saved = await storageApi.get(slot)
+    if (disposed || packId !== currentPackId) return false
     const clean = sanitizeSaveMap(saved, packId)
     saveHydratedCleanly = true
     latestSaveData = { ...clean }
@@ -224,6 +335,7 @@ async function hydrateSaveBeforeMount(packId: OfflinePackId = currentPackId): Pr
   } catch {
     /* ignore first-run or missing save */
   }
+  return true
 }
 
 function scheduleSavePersist(data: Record<string, string>): void {
@@ -231,10 +343,11 @@ function scheduleSavePersist(data: Record<string, string>): void {
   pendingSaveData = { ...data }
   saveDirty = true
   if (saveTimer !== null) window.clearTimeout(saveTimer)
+  const delay = cloudState.mode === 'cloud' ? 500 : SAVE_DEBOUNCE_MS
   saveTimer = window.setTimeout(() => {
     saveTimer = null
     flushPendingSave()
-  }, SAVE_DEBOUNCE_MS)
+  }, delay)
 }
 
 function flushPendingSave(packId: OfflinePackId = currentPackId): void {
@@ -242,17 +355,35 @@ function flushPendingSave(packId: OfflinePackId = currentPackId): void {
     window.clearTimeout(saveTimer)
     saveTimer = null
   }
-  if (!saveDirty || !pendingSaveData || !storageApi) return
+  if (!saveDirty || !pendingSaveData) return
   const payload = { ...pendingSaveData }
   saveDirty = false
   pendingSaveData = null
-  void storageApi.set(saveStorageKeyFor(packId), payload).catch(() => {
+
+  const slot = saveStorageKeyFor(packId)
+  const cloudApi = getCloudApi()
+
+  if (cloudState.mode === 'cloud' && cloudApi) {
+    if (hydratingEpoch !== getSyncEpoch()) return
+    void cloudApi.cacheSet(slot, payload).catch(() => undefined)
+    if (packLocalTrialOnly.value) return
+    void pushSlot(slot, payload, { label: `${OFFLINE_PACKS[packId].gameName}存档`, silent: true })
+    return
+  }
+
+  if (cloudState.mode === 'offline_degraded' && cloudApi) {
+    void cloudApi.cacheSet(slot, payload).catch(() => undefined)
+    return
+  }
+
+  if (!storageApi) return
+  void storageApi.set(slot, payload).catch(() => {
     /* ignore transient storage errors */
   })
 }
 
 function captureLiveAndFlushSave(packId: OfflinePackId = currentPackId): void {
-  if (iframeReady.value && storageApi && saveHydratedCleanly) {
+  if (iframeReady.value && saveHydratedCleanly && (storageApi || getCloudApi())) {
     const live = readLivePackLocalStorage(packId)
     if (saveDirty || !saveMapsEqual(live, latestSaveData)) {
       pendingSaveData = live
@@ -291,9 +422,18 @@ function syncIframeControls(): void {
   }
 }
 
-function teardownIframe(packId: OfflinePackId = currentPackId): void {
+function teardownIframe(packId: OfflinePackId = currentPackId, skipFlush = false): void {
   const wasIframeReady = iframeReady.value
-  captureLiveAndFlushSave(packId)
+  if (!skipFlush) {
+    captureLiveAndFlushSave(packId)
+  } else {
+    if (saveTimer !== null) {
+      window.clearTimeout(saveTimer)
+      saveTimer = null
+    }
+    saveDirty = false
+    pendingSaveData = null
+  }
   postControlToIframe('pause')
   postControlToIframe('mute')
   const el = iframeRef.value
@@ -309,11 +449,75 @@ function teardownIframe(packId: OfflinePackId = currentPackId): void {
       /* ignore */
     }
   }
-  if (wasIframeReady && storageApi && saveHydratedCleanly) {
+  if (wasIframeReady && (storageApi || getCloudApi()) && saveHydratedCleanly) {
     clearPackLocalStorage(packId)
   }
   iframeReady.value = false
   loadedVersion = null
+}
+
+function teardownForAccountSwitch(): void {
+  teardownIframe(currentPackId, true)
+  hydratedOnce = false
+  saveHydratedCleanly = false
+  latestSaveData = {}
+  packCloudState.value = 'idle'
+  packCloudError.value = ''
+  packLocalTrialOnly.value = false
+}
+
+function bindSlotHydrateListener(packId: OfflinePackId): void {
+  if (slotHydrateUnsub) {
+    slotHydrateUnsub()
+    slotHydrateUnsub = null
+  }
+  const slot = saveStorageKeyFor(packId)
+  slotHydrateUnsub = registerSlotHydrateListener(slot, (data) => {
+    if (disposed || packId !== currentPackId) return
+    const clean = sanitizeSaveMap(data, packId)
+    saveDirty = false
+    pendingSaveData = null
+    if (saveTimer !== null) {
+      window.clearTimeout(saveTimer)
+      saveTimer = null
+    }
+    latestSaveData = { ...clean }
+    clearPackLocalStorage(packId)
+    for (const [k, v] of Object.entries(clean)) {
+      try {
+        setRawLocalStorageItem(k, v)
+      } catch {
+        /* ignore */
+      }
+    }
+    if (iframeReady.value) {
+      iframeKey.value += 1
+    }
+    setNotice('已切换为云端最新存档', 'ok')
+  })
+}
+
+async function retryCloudPull(): Promise<void> {
+  packLocalTrialOnly.value = false
+  const ok = await hydrateSaveBeforeMount(currentPackId, true)
+  if (!ok || disposed) return
+  const cur = status.value
+  if (cur && isSafeEntryUrl(cur.entryUrl) && (cur.state === 'installed' || Boolean(cur.installedVersion))) {
+    loadedVersion = cur.installedVersion || null
+    iframeReady.value = true
+  }
+}
+
+async function enterPackOfflineTrial(): Promise<void> {
+  packLocalTrialOnly.value = true
+  packCloudError.value = ''
+  const ok = await hydrateSaveBeforeMount(currentPackId, true)
+  if (!ok || disposed) return
+  const cur = status.value
+  if (cur && isSafeEntryUrl(cur.entryUrl) && (cur.state === 'installed' || Boolean(cur.installedVersion))) {
+    loadedVersion = cur.installedVersion || null
+    iframeReady.value = true
+  }
 }
 
 function stopPolling(): void {
@@ -346,8 +550,8 @@ async function applyStatus(next: PackStatus | null, packId: OfflinePackId, syncI
 
   if (next && isSafeEntryUrl(next.entryUrl) && (next.state === 'installed' || Boolean(next.installedVersion))) {
     if (!iframeReady.value) {
-      await hydrateSaveBeforeMount(packId)
-      if (disposed || packId !== currentPackId) return
+      const ok = await hydrateSaveBeforeMount(packId)
+      if (!ok || disposed || packId !== currentPackId) return
       const cur = status.value
       if (cur && isSafeEntryUrl(cur.entryUrl) && (cur.state === 'installed' || Boolean(cur.installedVersion))) {
         loadedVersion = cur.installedVersion || null
@@ -567,7 +771,14 @@ async function handleImportFileChange(e: Event): Promise<void> {
       window.clearTimeout(saveTimer)
       saveTimer = null
     }
-    if (storageApi) {
+    if (cloudState.mode === 'cloud' && !packLocalTrialOnly.value) {
+      await pushSlot(saveStorageKeyFor(targetPackId), clean, {
+        label: `${cfg.gameName}存档`
+      })
+    } else if (cloudState.mode === 'offline_degraded' || packLocalTrialOnly.value) {
+      const cloudApi = getCloudApi()
+      if (cloudApi) await cloudApi.cacheSet(saveStorageKeyFor(targetPackId), clean)
+    } else if (storageApi) {
       await storageApi.set(saveStorageKeyFor(targetPackId), clean)
     }
     if (iframeReady.value && targetPackId === currentPackId) {
@@ -599,7 +810,7 @@ function toggleDrawer(): void {
   drawerOpen.value = !drawerOpen.value
 }
 
-defineExpose({ postToIframe, toggleDrawer })
+defineExpose({ postToIframe, toggleDrawer, teardownForAccountSwitch })
 
 function onWindowMessage(e: MessageEvent): void {
   if (disposed) return
@@ -653,12 +864,16 @@ watch(
     }
     teardownIframe(prevPackId)
     currentPackId = nextPackId
+    bindSlotHydrateListener(nextPackId)
     statusReqSeq += 1
     latestSaveData = {}
     saveDirty = false
     pendingSaveData = null
     hydratedOnce = false
     saveHydratedCleanly = false
+    packCloudState.value = 'idle'
+    packCloudError.value = ''
+    packLocalTrialOnly.value = false
     loadedVersion = null
     status.value = null
     loadingInitial.value = true
@@ -687,6 +902,7 @@ watch(
 )
 
 onMounted(() => {
+  bindSlotHydrateListener(currentPackId)
   window.addEventListener('message', onWindowMessage)
   window.addEventListener('beforeunload', onFlushEvent)
   window.addEventListener('pagehide', onFlushEvent)
@@ -696,6 +912,10 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   disposed = true
+  if (slotHydrateUnsub) {
+    slotHydrateUnsub()
+    slotHydrateUnsub = null
+  }
   stopPolling()
   if (confirmRemoveTimer !== null) {
     window.clearTimeout(confirmRemoveTimer)
@@ -758,6 +978,34 @@ onBeforeUnmount(() => {
         :title="packConfig.iframeTitle"
         @load="onIframeLoad"
       ></iframe>
+
+      <!-- 单包云存档阻塞拉取门禁（Esc 伪装时立即隐藏） -->
+      <div
+        v-if="!props.stealth && canPlayInstalled && !iframeReady && (packCloudState === 'pulling' || packCloudState === 'error')"
+        class="pack-cloud-gate"
+        role="dialog"
+        aria-modal="true"
+      >
+        <div class="pack-cloud-card">
+          <div v-if="packCloudState === 'pulling'" class="pack-cloud-loading">
+            <span class="pack-cloud-spinner" aria-hidden="true"></span>
+            <div>
+              <h4>正在从云端拉取「{{ packConfig.gameName }}」存档…</h4>
+              <p>同步完成后自动进入游戏，避免本地旧存档覆盖云端进度。</p>
+            </div>
+          </div>
+          <template v-else>
+            <h4>拉取「{{ packConfig.gameName }}」云端存档失败</h4>
+            <p class="pack-cloud-err">{{ packCloudError }}</p>
+            <div class="pack-cloud-actions">
+              <button type="button" class="ide-btn ide-btn-primary" @click="retryCloudPull">重试拉取</button>
+              <button type="button" class="ide-btn" @click="enterPackOfflineTrial">
+                暂不加载云端存档（仅本次离线试玩，不覆盖云端）
+              </button>
+            </div>
+          </template>
+        </div>
+      </div>
 
       <!-- 安装 / 资源管理面板 -->
       <div v-if="showManagerPanel" class="pack-overlay" :class="{ 'is-drawer': canPlayInstalled }">
@@ -1230,48 +1478,132 @@ onBeforeUnmount(() => {
   color: var(--text-main);
 }
 
-/* 浅色主题（Figma / 即时设计）适配 */
-:global(body[data-theme="design"]) .pack-overlay.is-drawer,
-:global(body[data-theme="jsdesign"]) .pack-overlay.is-drawer {
+.pack-cloud-gate {
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(15, 17, 21, 0.84);
+  backdrop-filter: blur(6px);
+  pointer-events: auto;
+}
+
+.pack-cloud-card {
+  width: min(440px, 100%);
+  padding: 18px 20px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-sidebar);
+  color: var(--text-main);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.35);
+}
+
+.pack-cloud-loading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.pack-cloud-card h4 {
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 3px;
+}
+
+.pack-cloud-card p {
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.pack-cloud-spinner {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 2.5px solid rgba(96, 165, 250, 0.25);
+  border-top-color: #60a5fa;
+  animation: pack-spin 0.8s linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes pack-spin {
+  to { transform: rotate(360deg); }
+}
+
+.pack-cloud-err {
+  color: #fca5a5 !important;
+  padding: 7px 9px;
+  border-radius: 5px;
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.4);
+}
+
+.pack-cloud-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+</style>
+
+<style>
+/* 浅色主题（Figma / 即时设计）适配 — 放在 unscoped style 避免 @vitejs/plugin-vue 丢弃 :global(body[...]) */
+body[data-theme="design"] .pack-overlay.is-drawer,
+body[data-theme="jsdesign"] .pack-overlay.is-drawer {
   background: rgba(15, 23, 42, 0.36);
 }
 
-:global(body[data-theme="design"]) .pack-badge.state-installed,
-:global(body[data-theme="jsdesign"]) .pack-badge.state-installed {
+body[data-theme="design"] .pack-cloud-gate,
+body[data-theme="jsdesign"] .pack-cloud-gate {
+  background: rgba(241, 245, 249, 0.86);
+}
+
+body[data-theme="design"] .pack-cloud-err,
+body[data-theme="jsdesign"] .pack-cloud-err {
+  color: #991b1b !important;
+}
+
+body[data-theme="design"] .pack-badge.state-installed,
+body[data-theme="jsdesign"] .pack-badge.state-installed {
   color: #15803d;
 }
 
-:global(body[data-theme="design"]) .pack-badge.state-downloading,
-:global(body[data-theme="design"]) .pack-badge.state-verifying,
-:global(body[data-theme="design"]) .pack-badge.state-extracting,
-:global(body[data-theme="jsdesign"]) .pack-badge.state-downloading,
-:global(body[data-theme="jsdesign"]) .pack-badge.state-verifying,
-:global(body[data-theme="jsdesign"]) .pack-badge.state-extracting {
+body[data-theme="design"] .pack-badge.state-downloading,
+body[data-theme="design"] .pack-badge.state-verifying,
+body[data-theme="design"] .pack-badge.state-extracting,
+body[data-theme="jsdesign"] .pack-badge.state-downloading,
+body[data-theme="jsdesign"] .pack-badge.state-verifying,
+body[data-theme="jsdesign"] .pack-badge.state-extracting {
   color: #1d4ed8;
 }
 
-:global(body[data-theme="design"]) .pack-badge.state-error,
-:global(body[data-theme="jsdesign"]) .pack-badge.state-error {
+body[data-theme="design"] .pack-badge.state-error,
+body[data-theme="jsdesign"] .pack-badge.state-error {
   color: #b91c1c;
 }
 
-:global(body[data-theme="design"]) .pack-notice.is-ok,
-:global(body[data-theme="jsdesign"]) .pack-notice.is-ok {
+body[data-theme="design"] .pack-notice.is-ok,
+body[data-theme="jsdesign"] .pack-notice.is-ok {
   color: #166534;
 }
 
-:global(body[data-theme="design"]) .pack-notice.is-warn,
-:global(body[data-theme="jsdesign"]) .pack-notice.is-warn {
+body[data-theme="design"] .pack-notice.is-warn,
+body[data-theme="jsdesign"] .pack-notice.is-warn {
   color: #92400e;
 }
 
-:global(body[data-theme="design"]) .pack-notice.is-err,
-:global(body[data-theme="jsdesign"]) .pack-notice.is-err {
+body[data-theme="design"] .pack-notice.is-err,
+body[data-theme="jsdesign"] .pack-notice.is-err {
   color: #991b1b;
 }
 
-:global(body[data-theme="design"]) .pack-update-hint,
-:global(body[data-theme="jsdesign"]) .pack-update-hint {
+body[data-theme="design"] .pack-update-hint,
+body[data-theme="jsdesign"] .pack-update-hint {
   color: #a16207;
 }
 </style>

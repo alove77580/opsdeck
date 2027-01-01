@@ -83,6 +83,94 @@ declare interface OpsdeckPluginPacksApi {
   remove(packId: string): Promise<{ ok: true }>;
 }
 
+declare type CloudArcadeAction =
+  | 'bootstrap'
+  | 'init'
+  | 'migrate'
+  | 'checkin'
+  | 'matchStart'
+  | 'matchSettle'
+  | 'coopStage'
+  | 'redeemHelper'
+  | 'undo'
+  | 'loans'
+  | 'directory'
+  | 'requestLoan'
+  | 'decideLoan'
+  | 'repayLoan'
+  | 'extendLoan'
+  | 'forgiveLoan'
+  | 'leaderboard';
+
+declare interface OpsdeckCloudUser {
+  id: string;
+  username: string;
+  displayName: string;
+  avatar?: string;
+}
+
+declare interface OpsdeckCloudStatus {
+  supported: true;
+  loggedIn: boolean;
+  unreachable?: boolean;
+  serverOrigin: string | null;
+  user: OpsdeckCloudUser | null;
+  reason?: string;
+}
+
+declare interface OpsdeckCloudSaveMeta {
+  slot: string;
+  revision: number;
+  rawBytes: number;
+  sha256: string;
+  migratedFromLocal: boolean;
+  updatedAt: number;
+}
+
+declare interface OpsdeckCloudSaveGetResult {
+  exists: boolean;
+  slot?: string;
+  data?: unknown;
+  revision?: number;
+  rawBytes?: number;
+  sha256?: string;
+  migratedFromLocal?: boolean;
+  updatedAt?: number;
+}
+
+declare interface OpsdeckCloudSavePutResult {
+  ok: boolean;
+  conflict?: boolean;
+  slot?: string;
+  revision?: number;
+  rawBytes?: number;
+  sha256?: string;
+  migratedFromLocal?: boolean;
+  updatedAt?: number;
+  currentRevision?: number;
+  currentUpdatedAt?: number;
+  currentSha256?: string;
+  error?: string;
+}
+
+declare interface OpsdeckPluginCloudApi {
+  status(): Promise<OpsdeckCloudStatus>;
+  listSaves(): Promise<{ saves: OpsdeckCloudSaveMeta[] }>;
+  getSave(slot: string): Promise<OpsdeckCloudSaveGetResult>;
+  putSave(
+    slot: string,
+    data: unknown,
+    opts?: { expectedRevision?: number | null; migratedFromLocal?: boolean }
+  ): Promise<OpsdeckCloudSavePutResult>;
+  deleteSave(slot: string): Promise<{ ok: true }>;
+  arcade(action: CloudArcadeAction, payload?: Record<string, unknown>): Promise<any>;
+  cacheGet(key: string): Promise<unknown>;
+  cacheSet(key: string, data: unknown): Promise<unknown>;
+  cacheRemove(key: string): Promise<unknown>;
+  legacyClaimStatus(): Promise<{ claimed: boolean; claimedByCurrent?: boolean; claimedAt?: number }>;
+  claimLegacy(): Promise<{ ok: boolean; alreadyClaimed?: boolean; claimedByCurrent?: boolean }>;
+}
+
 declare interface OpsdeckPluginV2 {
   apiVersion: 2;
   storage?: {
@@ -99,6 +187,7 @@ declare interface OpsdeckPluginV2 {
   };
   lan?: OpsdeckPluginLanApi;
   packs?: OpsdeckPluginPacksApi;
+  cloud?: OpsdeckPluginCloudApi;
 }
 
 interface Window {

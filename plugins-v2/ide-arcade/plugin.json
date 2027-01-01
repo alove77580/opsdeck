@@ -23,7 +23,8 @@
     "windows",
     "storage",
     "lan",
-    "packs"
+    "packs",
+    "cloud"
   ],
   "lanNativeBackground": true,
   "files": [

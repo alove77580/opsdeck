@@ -26,6 +26,14 @@ window.Games.createMatch3 = function (ctx) {
   let hintPair = null;
   let busy = false;
   let gameOver = false;
+  let resultReported = false;
+
+  function reportRoundResult(outcome, finalScore) {
+    if (!resultReported && typeof ctx.reportResult === "function") {
+      resultReported = true;
+      ctx.reportResult(outcome, Math.max(0, Math.round(finalScore || 0)));
+    }
+  }
   let comboBanner = "";
   let dragStart = null;
   let timers = [];
@@ -131,6 +139,7 @@ window.Games.createMatch3 = function (ctx) {
     movesLeft = 22 + Math.min(lv * 2, 10);
     targetStar3 = 2400 + lv * 900;
     gameOver = false;
+    resultReported = false;
     selected = null;
     hintPair = null;
     comboBanner = "";
@@ -737,10 +746,12 @@ window.Games.createMatch3 = function (ctx) {
         screenFlash = 0.9;
         spawnShockwave(3, 3, 240, "#4ade80");
         ctx.log(`anipop.clear -> 第 ${level} 关破冰通关！奖励 +${bonus} 分，进入第 ${level + 1} 关！`, "ok");
+        reportRoundResult("win", score);
         initLevel(level + 1);
       } else if (movesLeft <= 0) {
         gameOver = true;
         ctx.log(`anipop.gameover -> 第 ${level} 关步数耗尽，剩余 ${iceRemaining()} 块冰`, "warn");
+        reportRoundResult("loss", score);
       } else if (!findAnyValidMove()) {
         shuffleBoard();
       }

@@ -2731,6 +2731,170 @@ pub async fn remote_target_origin(app: &tauri::AppHandle) -> Option<String> {
         None
     }
 }
+
+/// 插件云端桥响应结构体：仅返回状态码与安全解析后的 JSON，绝不透传 Cookie 或令牌头。
+#[derive(Debug, Clone)]
+pub struct CloudHttpResponse {
+    pub status: u16,
+    pub json: serde_json::Value,
+}
+
+fn is_valid_plugin_cloud_path(path: &str) -> bool {
+    if path.is_empty() || path.len() > 512 || !path.starts_with("/api/") {
+        return false;
+    }
+    let allowed_prefix = path == "/api/me"
+        || (path.starts_with("/api/plugin-saves/") && path.len() > "/api/plugin-saves/".len())
+        || (path.starts_with("/api/arcade/") && path.len() > "/api/arcade/".len());
+    if !allowed_prefix {
+        return false;
+    }
+    if path.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+        || path.contains(['\\', '#'])
+        || path.contains("..")
+        || path.contains("//")
+    {
+        return false;
+    }
+    let lower = path.to_ascii_lowercase();
+    !(lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c"))
+}
+
+/// 返回当前用于插件云端存档/联机同步的远程宿主源。
+pub async fn plugin_cloud_origin(app: &tauri::AppHandle) -> Option<String> {
+    remote_target_origin(app).await
+}
+
+/// 通过受限路径白名单代表插件访问当前远程宿主，自动注入认证凭证与 `x-autoship-request: 1`。
+pub async fn plugin_cloud_request(
+    app: &tauri::AppHandle,
+    method: &str,
+    path: &str,
+    body: Option<serde_json::Value>,
+) -> Result<CloudHttpResponse, String> {
+    let http_method = match method {
+        "GET" => reqwest::Method::GET,
+        "POST" => reqwest::Method::POST,
+        "PUT" => reqwest::Method::PUT,
+        "DELETE" => reqwest::Method::DELETE,
+        _ => return Err("不支持的云端请求方法".into()),
+    };
+    if !is_valid_plugin_cloud_path(path) {
+        return Err("云端请求路径无效".into());
+    }
+    let bridge = app
+        .try_state::<PluginSession>()
+        .ok_or("宿主会话尚未初始化")?;
+    let state = &bridge.0;
+    let remote = state
+        .target
+        .read()
+        .await
+        .clone()
+        .ok_or("未配置远程服务器连接")?;
+    let mut headers = HeaderMap::new();
+    if state.config.read().await.service_profile == "official" {
+        let official_headers = state.official_auth.headers().await;
+        if !official_headers.contains_key(header::AUTHORIZATION) {
+            return Ok(CloudHttpResponse {
+                status: 401,
+                json: serde_json::json!({ "error": "请先在主窗口登录" }),
+            });
+        }
+        headers.extend(official_headers);
+    } else {
+        let Some(cookie) = state
+            .session
+            .read()
+            .await
+            .as_ref()
+            .filter(|(g, _)| *g == remote.generation)
+            .map(|(_, s)| s.clone())
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(CloudHttpResponse {
+                status: 401,
+                json: serde_json::json!({ "error": "请先在主窗口登录" }),
+            });
+        };
+        let Ok(cookie_value) = HeaderValue::from_str(&cookie) else {
+            return Ok(CloudHttpResponse {
+                status: 401,
+                json: serde_json::json!({ "error": "请先在主窗口登录" }),
+            });
+        };
+        headers.insert(header::COOKIE, cookie_value);
+    }
+    headers.insert(
+        header::HeaderName::from_static("x-autoship-request"),
+        HeaderValue::from_static("1"),
+    );
+    apply_upstream_local_token(&mut headers, &remote);
+
+    let raw_url = format!("{}{path}", remote.origin.trim_end_matches('/'));
+    let (client, relay_port) = state.http_client_for(&remote.origin).await;
+    let (url, host_hdr) = relay_port
+        .and_then(|port| crate::relay::rewrite_url_for_relay(&raw_url, port))
+        .map(|(u, h)| (u, Some(h)))
+        .unwrap_or((raw_url, None));
+    if let Some(host) = host_hdr {
+        if let Ok(value) = HeaderValue::from_str(&host) {
+            headers.insert(header::HOST, value);
+        }
+    }
+    let timeout_secs =
+        if http_method == reqwest::Method::PUT && path.starts_with("/api/plugin-saves/") {
+            30
+        } else {
+            20
+        };
+    let mut req = client
+        .request(http_method, url)
+        .headers(headers)
+        .timeout(Duration::from_secs(timeout_secs));
+    if let Some(payload) = body {
+        req = req.json(&payload);
+    }
+    let response = req.send().await.map_err(|err| {
+        if err.is_timeout() {
+            "云端请求超时，请稍后重试".to_owned()
+        } else {
+            "云端连接失败，请检查网络或服务器状态".to_owned()
+        }
+    })?;
+    if is_blocked_redirect(response.status()) {
+        return Err("云端接口禁止重定向".into());
+    }
+    let status = response.status().as_u16();
+    let mut stream = response.bytes_stream();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| "读取云端响应失败")?;
+        if bytes.len() + chunk.len() > 10 * 1024 * 1024 {
+            return Err("云端响应过大".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if state.target.read().await.as_ref().map(|t| t.generation) != Some(remote.generation) {
+        return Err("宿主连接已切换".into());
+    }
+    let json = if bytes.is_empty() {
+        serde_json::json!({})
+    } else {
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or_else(|_| {
+            let text = String::from_utf8_lossy(&bytes);
+            let trimmed: String = text.trim().chars().take(240).collect();
+            serde_json::json!({
+                "error": if trimmed.is_empty() {
+                    format!("云端返回非 JSON 响应（HTTP {status}）")
+                } else {
+                    trimmed
+                }
+            })
+        })
+    };
+    Ok(CloudHttpResponse { status, json })
+}
 /// 构造用于离线资源包下载的无重定向客户端，命中官方源且启用中继时自动改写目标与 Host 头。
 pub async fn pack_http_client(
     app: &tauri::AppHandle,
@@ -3095,6 +3259,40 @@ mod csp_tests {
             cleaned.get(LOCAL_TOKEN_HEADER).is_none(),
             "非回环地址禁止注入本机令牌"
         );
+    }
+
+    #[test]
+    fn plugin_cloud_path_allowlist_accepts_valid_and_rejects_traversal() {
+        assert!(is_valid_plugin_cloud_path("/api/me"));
+        assert!(is_valid_plugin_cloud_path("/api/plugin-saves/cn.opsdeck.game"));
+        assert!(is_valid_plugin_cloud_path("/api/plugin-saves/cn.opsdeck.game/slot_1"));
+        assert!(is_valid_plugin_cloud_path("/api/arcade/bootstrap"));
+        assert!(is_valid_plugin_cloud_path(
+            "/api/arcade/leaderboard?game=gomoku&metric=wins&limit=20"
+        ));
+
+        for bad in [
+            "",
+            "/api/me/extra",
+            "/api/me?foo=1",
+            "/api/me2",
+            "/api/servers",
+            "/api/plugin-saves",
+            "/api/plugin-saves/",
+            "/api/arcade/",
+            "/api/arcade/../me",
+            "/api/arcade/foo\\bar",
+            "/api/arcade/foo#frag",
+            "/api/arcade/%2e%2e/me",
+            "/api/arcade/%2fme",
+            "/api/arcade/%5cme",
+            "/api/arcade//bootstrap",
+            "https://evil.example/api/me",
+            "//evil.example/api/me",
+            "/api/arcade/bad\r\nheader",
+        ] {
+            assert!(!is_valid_plugin_cloud_path(bad), "应当拒绝路径: {bad}");
+        }
     }
 
     #[test]

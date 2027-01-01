@@ -6,6 +6,7 @@ import EconomyLoans from './EconomyLoans.vue'
 import { ACHIEVEMENTS, CHECKIN_REWARDS, HELPER_COSTS, SOLO_DAILY_CAP, canCheckInToday, getNextCheckInReward, todayKey, type EconomyState, type HelperFeature, type RedeemPlan } from './economy'
 import { achievementProgress, formatEconomyLabel, formatEconomyTime, type EconomyTab, type LoanDecisionDraft } from './economyPresentation'
 import type { LoanRecord } from './onlineClient'
+import type { CloudDirectoryUser } from './cloudSync'
 import './economy.css'
 
 const props = defineProps<{
@@ -20,6 +21,9 @@ const props = defineProps<{
   loansSupported: boolean
   loansConnected: boolean
   ledgerState: 'idle' | 'loading' | 'ready' | 'error'
+  isCloudMode?: boolean
+  cloudDirectory?: CloudDirectoryUser[]
+  cloudSelfUserId?: string
 }>()
 const emit = defineEmits<{
   (event: 'close'): void
@@ -31,6 +35,7 @@ const emit = defineEmits<{
   (event: 'repay-loan', loan: LoanRecord, amount: number): void
   (event: 'extend-loan', loan: LoanRecord): void
   (event: 'forgive-loan', loan: LoanRecord): void
+  (event: 'request-cloud-loan', lenderUserId: string, amount: number, note: string): void
 }>()
 const dialog = ref<HTMLDialogElement | null>(null)
 const content = ref<HTMLElement | null>(null)
@@ -143,7 +148,8 @@ onBeforeUnmount(() => {
         </section>
         <section v-if="activeTab === 'loans'" id="ec-panel-loans" role="tabpanel" aria-labelledby="ec-tab-loans" tabindex="0">
           <EconomyLoans :loans="loans" :self-peer-id="selfPeerId" :balance="economy.balance" :now="now" :supported="loansSupported" :connected="loansConnected" :ledger-state="ledgerState" :busy="busy" :auto-repay="economy.autoDeductRepay"
-            @refresh="emit('refresh-loans')" @toggle-auto-repay="emit('toggle-auto-repay')" @decide="(loan, decision, draft) => emit('decide-loan', loan, decision, draft)" @repay="(loan, amount) => emit('repay-loan', loan, amount)" @extend="loan => emit('extend-loan', loan)" @forgive="loan => emit('forgive-loan', loan)" />
+            :is-cloud-mode="isCloudMode" :cloud-directory="cloudDirectory" :cloud-self-user-id="cloudSelfUserId"
+            @refresh="emit('refresh-loans')" @toggle-auto-repay="emit('toggle-auto-repay')" @decide="(loan, decision, draft) => emit('decide-loan', loan, decision, draft)" @repay="(loan, amount) => emit('repay-loan', loan, amount)" @extend="loan => emit('extend-loan', loan)" @forgive="loan => emit('forgive-loan', loan)" @request-cloud-loan="(lenderUserId, amount, note) => emit('request-cloud-loan', lenderUserId, amount, note)" />
         </section>
         <section v-if="activeTab === 'history'" id="ec-panel-history" role="tabpanel" aria-labelledby="ec-tab-history" tabindex="0">
           <div class="ec-section-head"><h3>收支明细</h3><p class="ec-muted ec-small">最近 {{ economy.history.length }} 条记录（最多保留 100 条），按发生时间倒序展示。</p></div>

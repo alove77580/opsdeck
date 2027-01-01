@@ -19,7 +19,7 @@ window.Games.createGoldMiner = function (ctx) {
     return idx === 0 ? (ctx.hostName || "P1") : (ctx.guestName || "P2");
   }
 
-  let level = 1, targetScore = 650, timeLeft = 60, state = "playing";
+  let level = 1, targetScore = 650, timeLeft = 60, state = "playing", resultReported = false;
   let items = [], miners = [], particles = [], floatTexts = [], pebbles = [];
   let rafId = null, lastTs = 0, gearAngle = 0;
   let paused = false, destroyed = false;
@@ -70,7 +70,7 @@ window.Games.createGoldMiner = function (ctx) {
     const rng = mulberry32(seed);
     level = lv;
     targetScore = Math.round((is2P ? 900 : 650) + (lv - 1) * (is2P ? 750 : 580));
-    timeLeft = 60; state = "playing";
+    timeLeft = 60; state = "playing"; resultReported = false;
     shopEl.style.display = "none"; shopEl.classList.add("hidden");
     miners.forEach((m) => { m.len = 38; m.mode = "swing"; m.grab = null; });
 
@@ -149,6 +149,13 @@ window.Games.createGoldMiner = function (ctx) {
     }
   }
 
+  function reportRoundResult(outcome, score) {
+    if (!resultReported && typeof ctx.reportResult === "function") {
+      resultReported = true;
+      ctx.reportResult(outcome, Math.max(0, Math.round(score || 0)));
+    }
+  }
+
   function openShop() {
     state = "shop";
     const me = miners[myIdx];
@@ -156,6 +163,7 @@ window.Games.createGoldMiner = function (ctx) {
     shopEl.style.display = "flex"; shopEl.classList.remove("hidden");
     if (total < targetScore) {
       state = "gameover";
+      reportRoundResult("loss", total);
       shopEl.innerHTML = `
         <h2 style="margin:0;color:#fb7185;">⏰ 第 ${level} 关未达标</h2>
         <p style="margin:0;color:#e2e8f0;">本关收益 <strong style="color:#fde047;">$${total}</strong> / 目标 <strong>$${targetScore}</strong></p>
@@ -170,6 +178,7 @@ window.Games.createGoldMiner = function (ctx) {
       });
       return;
     }
+    reportRoundResult("win", total);
     const goods = [
       { id: "strength", name: "💪 大力药水", cost: 220, desc: "下关拉大金块速度翻倍！" },
       { id: "bomb", name: "🧨 矿工炸药 +1", cost: 150, desc: "抓到石头按 ↑/W 瞬间炸碎" },

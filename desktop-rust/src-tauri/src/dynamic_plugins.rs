@@ -1554,6 +1554,7 @@ impl DynamicPlugins {
                 token: token.clone(),
                 epoch,
                 files,
+                verified_account: tokio::sync::RwLock::new(None),
             });
             let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
             tauri::async_runtime::spawn(async move {
@@ -1721,6 +1722,215 @@ struct WindowServer {
     token: String,
     epoch: u64,
     files: BTreeMap<String, Vec<u8>>,
+    verified_account: tokio::sync::RwLock<Option<(String, String)>>,
+}
+
+fn valid_cloud_token(value: &str, max_len: usize) -> bool {
+    !value.is_empty()
+        && value.len() <= max_len
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+}
+
+fn valid_cloud_slot(slot: &str) -> bool {
+    valid_cloud_token(slot, 64)
+}
+
+fn valid_cloud_id(id: &str) -> bool {
+    valid_cloud_token(id, 80)
+}
+
+fn valid_storage_key(key: &str) -> bool {
+    valid_cloud_token(key, 80)
+}
+
+fn cloud_account_hash(origin: &str, user_id: &str) -> String {
+    let normalized = format!("{}|{}", origin.trim_end_matches('/'), user_id);
+    package::hash(normalized.as_bytes())[..24].to_owned()
+}
+
+fn merge_json_object(flags: Value, upstream: Value) -> Value {
+    let mut out = match upstream {
+        Value::Object(map) => map,
+        Value::Null => serde_json::Map::new(),
+        other => {
+            let mut map = serde_json::Map::new();
+            map.insert("data".into(), other);
+            map
+        }
+    };
+    if let Value::Object(flag_map) = flags {
+        for (k, v) in flag_map {
+            out.insert(k, v);
+        }
+    }
+    Value::Object(out)
+}
+
+fn cloud_http_error(status: u16, json: &Value) -> String {
+    let raw = json
+        .get("error")
+        .or_else(|| json.get("message"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if status == 401 {
+        if raw.is_empty() {
+            return "登录已过期，请重新登录（401）".into();
+        }
+        if raw.contains("401") {
+            return raw.to_owned();
+        }
+        if raw.contains("登录") {
+            return format!("{raw}（401）");
+        }
+        return format!("登录已过期，请重新登录（401）：{raw}");
+    }
+    if matches!(status, 403 | 409) {
+        if raw.is_empty() {
+            return format!("云端请求被拒绝（HTTP {status}）");
+        }
+        if raw.contains(&status.to_string()) {
+            return raw.to_owned();
+        }
+        return format!("{raw}（{status}）");
+    }
+    if raw.is_empty() {
+        format!("云端请求失败（HTTP {status}）")
+    } else {
+        raw.to_owned()
+    }
+}
+
+fn resolve_arcade_route(
+    action: &str,
+    payload: &Value,
+) -> Result<(&'static str, String, Option<Value>), String> {
+    let body = if payload.is_null() {
+        json!({})
+    } else {
+        payload.clone()
+    };
+    let require_id = |field: &str, label: &str| -> Result<String, String> {
+        let id = body.get(field).and_then(Value::as_str).unwrap_or("");
+        if !valid_cloud_id(id) {
+            return Err(format!("{label}无效"));
+        }
+        Ok(id.to_owned())
+    };
+    match action {
+        "bootstrap" => Ok(("GET", "/api/arcade/bootstrap".into(), None)),
+        "init" => Ok(("POST", "/api/arcade/init".into(), Some(body))),
+        "migrate" => Ok(("POST", "/api/arcade/migrate".into(), Some(body))),
+        "checkin" => Ok(("POST", "/api/arcade/checkin".into(), Some(body))),
+        "matchStart" => Ok(("POST", "/api/arcade/matches/start".into(), Some(body))),
+        "matchSettle" => {
+            let match_id = require_id("matchId", "对局 ID ")?;
+            Ok((
+                "POST",
+                format!("/api/arcade/matches/{match_id}/settle"),
+                Some(body),
+            ))
+        }
+        "coopStage" => Ok(("POST", "/api/arcade/coop-stage".into(), Some(body))),
+        "redeemHelper" => Ok(("POST", "/api/arcade/helpers/redeem".into(), Some(body))),
+        "undo" => Ok(("POST", "/api/arcade/undo".into(), Some(body))),
+        "loans" => Ok(("GET", "/api/arcade/loans".into(), None)),
+        "directory" => Ok(("GET", "/api/arcade/directory".into(), None)),
+        "requestLoan" => Ok(("POST", "/api/arcade/loans".into(), Some(body))),
+        "decideLoan" => {
+            let loan_id = require_id("loanId", "借款 ID ")?;
+            Ok((
+                "POST",
+                format!("/api/arcade/loans/{loan_id}/decision"),
+                Some(body),
+            ))
+        }
+        "repayLoan" => {
+            let loan_id = require_id("loanId", "借款 ID ")?;
+            Ok((
+                "POST",
+                format!("/api/arcade/loans/{loan_id}/repay"),
+                Some(body),
+            ))
+        }
+        "extendLoan" => {
+            let loan_id = require_id("loanId", "借款 ID ")?;
+            Ok((
+                "POST",
+                format!("/api/arcade/loans/{loan_id}/extend"),
+                Some(body),
+            ))
+        }
+        "forgiveLoan" => {
+            let loan_id = require_id("loanId", "借款 ID ")?;
+            Ok((
+                "POST",
+                format!("/api/arcade/loans/{loan_id}/forgive"),
+                Some(body),
+            ))
+        }
+        "leaderboard" => {
+            let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+            for key in ["game", "metric"] {
+                if let Some(raw) = body.get(key).filter(|v| !v.is_null()) {
+                    let token = raw.as_str().ok_or("排行榜筛选参数无效")?;
+                    if !token.is_empty() {
+                        if !valid_cloud_token(token, 40) {
+                            return Err("排行榜筛选参数无效".into());
+                        }
+                        serializer.append_pair(key, token);
+                    }
+                }
+            }
+            if let Some(raw_limit) = body.get("limit").filter(|v| !v.is_null()) {
+                let parsed = match raw_limit {
+                    Value::Number(n) => n.as_u64().ok_or("排行榜数量参数无效")?,
+                    Value::String(s) if !s.trim().is_empty() => s
+                        .trim()
+                        .parse::<u64>()
+                        .map_err(|_| "排行榜数量参数无效")?,
+                    Value::String(_) => 0,
+                    _ => return Err("排行榜数量参数无效".into()),
+                };
+                if parsed > 0 {
+                    serializer.append_pair("limit", &parsed.clamp(1, 200).to_string());
+                }
+            }
+            let query = serializer.finish();
+            let path = if query.is_empty() {
+                "/api/arcade/leaderboard".into()
+            } else {
+                format!("/api/arcade/leaderboard?{query}")
+            };
+            Ok(("GET", path, None))
+        }
+        _ => Err("不支持的云端操作".into()),
+    }
+}
+
+async fn current_cloud_account_hash(server: &WindowServer) -> Result<String, String> {
+    let saved = server.verified_account.read().await.clone();
+    let Some((origin, user_id)) = saved else {
+        return Err("请先校验云端登录状态（401）".into());
+    };
+    let active_origin = crate::gateway::plugin_cloud_origin(&server.runtime.app).await;
+    if active_origin.as_deref() != Some(origin.as_str()) {
+        *server.verified_account.write().await = None;
+        return Err("服务器连接已变更，请重新校验登录状态（401）".into());
+    }
+    Ok(cloud_account_hash(&origin, &user_id))
+}
+
+async fn optional_cloud_account_hash(server: &WindowServer) -> Option<String> {
+    let (origin, user_id) = server.verified_account.read().await.clone()?;
+    let active_origin = crate::gateway::plugin_cloud_origin(&server.runtime.app).await;
+    if active_origin.as_deref() != Some(origin.as_str()) {
+        *server.verified_account.write().await = None;
+        return None;
+    }
+    Some(cloud_account_hash(&origin, &user_id))
 }
 fn failure(message: &str) -> Response {
     (
@@ -1930,7 +2140,7 @@ async fn window_request(
         {
             return failure("插件能力令牌或来源无效");
         }
-        let bytes = match axum::body::to_bytes(request.into_body(), 1024 * 1024).await {
+        let bytes = match axum::body::to_bytes(request.into_body(), 10 * 1024 * 1024).await {
             Ok(b) => b,
             Err(_) => return failure("插件请求过大"),
         };
@@ -2002,12 +2212,7 @@ async fn host_call(server: &WindowServer, body: &Value) -> Result<Value, String>
         | "storage.legacy"
         | "storage.removeLegacy" => {
             let key = value["key"].as_str().ok_or("缺少存储键")?;
-            if key.is_empty()
-                || key.len() > 80
-                || !key
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
-            {
+            if !valid_storage_key(key) {
                 return Err("存储键无效".into());
             }
             let _io = runtime.io_lock.lock().await;
@@ -2323,6 +2528,7 @@ async fn host_call(server: &WindowServer, body: &Value) -> Result<Value, String>
                 json!({"status":status,"body":String::from_utf8(raw).map_err(|_|"网络响应编码无效")?}),
             )
         }
+        m if m.starts_with("cloud.") => handle_cloud_call(server, m, value).await,
         m if m.starts_with("packs.") => {
             let root = runtime.root.clone();
             let data_dir = runtime.data(id);
@@ -2375,6 +2581,337 @@ async fn host_call(server: &WindowServer, body: &Value) -> Result<Value, String>
     }
 }
 
+async fn handle_cloud_call(
+    server: &WindowServer,
+    method: &str,
+    value: &Value,
+) -> Result<Value, String> {
+    let runtime = &server.runtime;
+    let id = &server.manifest.id;
+    match method {
+        "cloud.status" => {
+            let Some(server_origin) = crate::gateway::plugin_cloud_origin(&runtime.app).await else {
+                *server.verified_account.write().await = None;
+                return Ok(json!({
+                    "supported": true,
+                    "loggedIn": false,
+                    "serverOrigin": Value::Null,
+                    "user": Value::Null,
+                    "reason": "未连接远程服务器"
+                }));
+            };
+            let resp = match crate::gateway::plugin_cloud_request(&runtime.app, "GET", "/api/me", None)
+                .await
+            {
+                Ok(resp) => resp,
+                Err(reason) if reason == "未配置远程服务器连接" => {
+                    *server.verified_account.write().await = None;
+                    return Ok(json!({
+                        "supported": true,
+                        "loggedIn": false,
+                        "serverOrigin": Value::Null,
+                        "user": Value::Null,
+                        "reason": reason
+                    }));
+                }
+                Err(reason) => {
+                    if reason == "宿主连接已切换" {
+                        *server.verified_account.write().await = None;
+                    }
+                    return Ok(json!({
+                        "supported": true,
+                        "loggedIn": false,
+                        "unreachable": true,
+                        "serverOrigin": server_origin,
+                        "user": Value::Null,
+                        "reason": reason
+                    }));
+                }
+            };
+            if resp.status == 401 {
+                *server.verified_account.write().await = None;
+                let reason = resp
+                    .json
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("请先在主窗口登录");
+                return Ok(json!({
+                    "supported": true,
+                    "loggedIn": false,
+                    "serverOrigin": server_origin,
+                    "user": Value::Null,
+                    "reason": reason
+                }));
+            }
+            if resp.status != 200 {
+                return Ok(json!({
+                    "supported": true,
+                    "loggedIn": false,
+                    "unreachable": true,
+                    "serverOrigin": server_origin,
+                    "user": Value::Null,
+                    "reason": cloud_http_error(resp.status, &resp.json)
+                }));
+            }
+            let user_id = resp
+                .json
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if user_id.is_empty() {
+                *server.verified_account.write().await = None;
+                return Ok(json!({
+                    "supported": true,
+                    "loggedIn": false,
+                    "serverOrigin": server_origin,
+                    "user": Value::Null,
+                    "reason": "账号信息不完整"
+                }));
+            }
+            let username = resp
+                .json
+                .get("username")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let name = resp
+                .json
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let display_name = if !name.is_empty() { name } else { username };
+            let avatar = resp
+                .json
+                .get("avatar")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            *server.verified_account.write().await =
+                Some((server_origin.clone(), user_id.to_owned()));
+            Ok(json!({
+                "supported": true,
+                "loggedIn": true,
+                "serverOrigin": server_origin,
+                "user": {
+                    "id": user_id,
+                    "username": username,
+                    "displayName": display_name,
+                    "avatar": avatar
+                }
+            }))
+        }
+        "cloud.listSaves" => {
+            let path = format!("/api/plugin-saves/{id}");
+            let resp = crate::gateway::plugin_cloud_request(&runtime.app, "GET", &path, None).await?;
+            if (200..300).contains(&resp.status) {
+                Ok(resp.json)
+            } else {
+                if resp.status == 401 {
+                    *server.verified_account.write().await = None;
+                }
+                Err(cloud_http_error(resp.status, &resp.json))
+            }
+        }
+        "cloud.getSave" => {
+            let slot = value["slot"].as_str().unwrap_or("");
+            if !valid_cloud_slot(slot) {
+                return Err("存档槽位无效".into());
+            }
+            let path = format!("/api/plugin-saves/{id}/{slot}");
+            let resp = crate::gateway::plugin_cloud_request(&runtime.app, "GET", &path, None).await?;
+            if resp.status == 200 {
+                Ok(merge_json_object(json!({ "exists": true }), resp.json))
+            } else if resp.status == 404 {
+                Ok(json!({ "exists": false }))
+            } else {
+                if resp.status == 401 {
+                    *server.verified_account.write().await = None;
+                }
+                Err(cloud_http_error(resp.status, &resp.json))
+            }
+        }
+        "cloud.putSave" => {
+            let slot = value["slot"].as_str().unwrap_or("");
+            if !valid_cloud_slot(slot) {
+                return Err("存档槽位无效".into());
+            }
+            let mut body = serde_json::Map::new();
+            body.insert("data".into(), value["data"].clone());
+            if let Some(rev) = value.get("expectedRevision").filter(|v| !v.is_null()) {
+                body.insert("expectedRevision".into(), rev.clone());
+            }
+            if let Some(migrated) = value.get("migratedFromLocal").filter(|v| !v.is_null()) {
+                body.insert("migratedFromLocal".into(), migrated.clone());
+            }
+            let path = format!("/api/plugin-saves/{id}/{slot}");
+            let resp = crate::gateway::plugin_cloud_request(
+                &runtime.app,
+                "PUT",
+                &path,
+                Some(Value::Object(body)),
+            )
+            .await?;
+            if (200..300).contains(&resp.status) {
+                Ok(merge_json_object(json!({ "ok": true }), resp.json))
+            } else if resp.status == 409 {
+                Ok(merge_json_object(
+                    json!({ "ok": false, "conflict": true }),
+                    resp.json,
+                ))
+            } else {
+                if resp.status == 401 {
+                    *server.verified_account.write().await = None;
+                }
+                Err(cloud_http_error(resp.status, &resp.json))
+            }
+        }
+        "cloud.deleteSave" => {
+            let slot = value["slot"].as_str().unwrap_or("");
+            if !valid_cloud_slot(slot) {
+                return Err("存档槽位无效".into());
+            }
+            let path = format!("/api/plugin-saves/{id}/{slot}");
+            let resp =
+                crate::gateway::plugin_cloud_request(&runtime.app, "DELETE", &path, None).await?;
+            if (200..300).contains(&resp.status) {
+                Ok(resp.json)
+            } else {
+                if resp.status == 401 {
+                    *server.verified_account.write().await = None;
+                }
+                Err(cloud_http_error(resp.status, &resp.json))
+            }
+        }
+        "cloud.arcade" => {
+            let action = value["action"].as_str().unwrap_or("");
+            let (http_method, path, payload) = resolve_arcade_route(action, &value["payload"])?;
+            let resp =
+                crate::gateway::plugin_cloud_request(&runtime.app, http_method, &path, payload)
+                    .await?;
+            if (200..300).contains(&resp.status) {
+                Ok(resp.json)
+            } else if action == "migrate" && resp.status == 409 {
+                Ok(merge_json_object(
+                    json!({ "ok": false, "conflict": true }),
+                    resp.json,
+                ))
+            } else {
+                if resp.status == 401 {
+                    *server.verified_account.write().await = None;
+                }
+                Err(cloud_http_error(resp.status, &resp.json))
+            }
+        }
+        "cloud.cacheGet" | "cloud.cacheSet" | "cloud.cacheRemove" => {
+            let key = value["key"].as_str().ok_or("缺少存储键")?;
+            if !valid_storage_key(key) {
+                return Err("存储键无效".into());
+            }
+            let account_hash = current_cloud_account_hash(server).await?;
+            let _io = runtime.io_lock.lock().await;
+            let file = runtime
+                .data(id)
+                .join("accounts")
+                .join(&account_hash)
+                .join(format!("{key}.json"));
+            no_links(&runtime.root, &file)?;
+            if method == "cloud.cacheGet" {
+                return match fs::read(file) {
+                    Ok(raw) => serde_json::from_slice(&raw).map_err(|_| "账号缓存数据损坏".into()),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Value::Null),
+                    Err(_) => Err("读取账号缓存失败".into()),
+                };
+            }
+            if method == "cloud.cacheRemove" {
+                if file.exists() {
+                    fs::remove_file(file).map_err(|_| "删除账号缓存失败")?;
+                }
+            } else {
+                fs::create_dir_all(file.parent().ok_or("账号缓存路径缺少父目录")?)
+                    .map_err(|_| "创建账号缓存目录失败")?;
+                json_write(&file, &value["data"])?;
+            }
+            Ok(json!({ "ok": true }))
+        }
+        "cloud.legacyClaimStatus" => {
+            let current_hash = optional_cloud_account_hash(server).await;
+            let _io = runtime.io_lock.lock().await;
+            let file = runtime.data(id).join("legacy-claimed.json");
+            no_links(&runtime.root, &file)?;
+            let raw = match fs::read(file) {
+                Ok(raw) => raw,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return Ok(json!({ "claimed": false, "claimedByCurrent": false }));
+                }
+                Err(_) => return Err("读取旧存档认领状态失败".into()),
+            };
+            let record: Value = serde_json::from_slice(&raw).map_err(|_| "旧存档认领记录损坏")?;
+            let claimed_by_hash = record["claimedByHash"].as_str().unwrap_or("");
+            let claimed_by_current = current_hash
+                .as_deref()
+                .is_some_and(|h| !claimed_by_hash.is_empty() && h == claimed_by_hash);
+            Ok(json!({
+                "claimed": true,
+                "claimedByHash": claimed_by_hash,
+                "claimedAt": record["claimedAt"],
+                "claimedByCurrent": claimed_by_current
+            }))
+        }
+        "cloud.claimLegacy" => {
+            let account_hash = current_cloud_account_hash(server).await?;
+            let _io = runtime.io_lock.lock().await;
+            let dir = runtime.data(id);
+            let file = dir.join("legacy-claimed.json");
+            no_links(&runtime.root, &file)?;
+            fs::create_dir_all(&dir).map_err(|_| "创建插件数据目录失败")?;
+            let claimed_at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            let record = json!({
+                "claimedByHash": account_hash,
+                "claimedAt": claimed_at
+            });
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&file)
+            {
+                Ok(mut f) => {
+                    use std::io::Write;
+                    let bytes =
+                        serde_json::to_vec_pretty(&record).map_err(|_| "旧存档认领记录编码失败")?;
+                    f.write_all(&bytes)
+                        .and_then(|_| f.sync_all())
+                        .map_err(|_| {
+                            let _ = fs::remove_file(&file);
+                            "保存旧存档认领状态失败".to_owned()
+                        })?;
+                    Ok(json!({
+                        "ok": true,
+                        "claimedByCurrent": true,
+                        "claimedAt": claimed_at
+                    }))
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let raw = fs::read(&file).map_err(|_| "读取旧存档认领状态失败")?;
+                    let existing: Value =
+                        serde_json::from_slice(&raw).map_err(|_| "旧存档认领记录损坏")?;
+                    let claimed_by_hash = existing["claimedByHash"].as_str().unwrap_or("");
+                    Ok(json!({
+                        "ok": false,
+                        "alreadyClaimed": true,
+                        "claimedByCurrent": claimed_by_hash == account_hash
+                    }))
+                }
+                Err(_) => Err("保存旧存档认领状态失败".into()),
+            }
+        }
+        _ => Err("不支持的云端能力".into()),
+    }
+}
+
 fn check_mandatory_update_needed(
     catalog: Option<&Catalog>,
     installed: &Release,
@@ -2421,6 +2958,93 @@ fn check_mandatory_update_needed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cloud_slot_and_id_validation() {
+        assert!(valid_cloud_slot("main"));
+        assert!(valid_cloud_slot("save_slot-01"));
+        assert!(!valid_cloud_slot(""));
+        assert!(!valid_cloud_slot("bad/slot"));
+        assert!(!valid_cloud_slot("bad.slot"));
+        assert!(!valid_cloud_slot("bad slot"));
+        assert!(!valid_cloud_slot(&"a".repeat(65)));
+
+        assert!(valid_cloud_id("match_123-abc"));
+        assert!(valid_cloud_id(&"z".repeat(80)));
+        assert!(!valid_cloud_id(""));
+        assert!(!valid_cloud_id("../other"));
+        assert!(!valid_cloud_id("a\\b"));
+        assert!(!valid_cloud_id(&"z".repeat(81)));
+    }
+
+    #[test]
+    fn cloud_account_hash_isolates_origin_and_user() {
+        let a = cloud_account_hash("https://cloud.example/", "u1");
+        let b = cloud_account_hash("https://cloud.example", "u1");
+        let c = cloud_account_hash("https://cloud.example", "u2");
+        let d = cloud_account_hash("https://other.example", "u1");
+        assert_eq!(a.len(), 24);
+        assert!(a.bytes().all(|ch| ch.is_ascii_hexdigit() && !ch.is_ascii_uppercase()));
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+        assert_ne!(a, d);
+    }
+
+    #[test]
+    fn cloud_arcade_route_allowlist_and_sanitization() {
+        assert_eq!(
+            resolve_arcade_route("bootstrap", &json!({})).unwrap().0,
+            "GET"
+        );
+        assert_eq!(
+            resolve_arcade_route("bootstrap", &json!({})).unwrap().1,
+            "/api/arcade/bootstrap"
+        );
+        assert_eq!(
+            resolve_arcade_route("matchSettle", &json!({ "matchId": "m-42_a" }))
+                .unwrap()
+                .1,
+            "/api/arcade/matches/m-42_a/settle"
+        );
+        assert!(resolve_arcade_route("matchSettle", &json!({ "matchId": "../admin" })).is_err());
+        assert_eq!(
+            resolve_arcade_route("decideLoan", &json!({ "loanId": "ln_9" }))
+                .unwrap()
+                .1,
+            "/api/arcade/loans/ln_9/decision"
+        );
+        assert!(resolve_arcade_route("forgiveLoan", &json!({})).is_err());
+        assert_eq!(
+            resolve_arcade_route(
+                "leaderboard",
+                &json!({ "game": "gomoku", "metric": "wins", "limit": 999 })
+            )
+            .unwrap()
+            .1,
+            "/api/arcade/leaderboard?game=gomoku&metric=wins&limit=200"
+        );
+        assert!(
+            resolve_arcade_route("leaderboard", &json!({ "game": "gomoku&x=1" })).is_err()
+        );
+        assert!(
+            resolve_arcade_route("leaderboard", &json!({ "limit": "not-a-number" })).is_err()
+        );
+        assert!(resolve_arcade_route("deleteEverything", &json!({})).is_err());
+        assert!(resolve_arcade_route("../me", &json!({})).is_err());
+    }
+
+    #[test]
+    fn cloud_merge_and_error_preserve_control_flags_and_401_hint() {
+        let merged = merge_json_object(
+            json!({ "ok": false, "conflict": true }),
+            json!({ "ok": true, "conflict": false, "revision": 5 }),
+        );
+        assert_eq!(merged["ok"], false);
+        assert_eq!(merged["conflict"], true);
+        assert_eq!(merged["revision"], 5);
+        assert!(cloud_http_error(401, &json!({})).contains("401"));
+        assert!(cloud_http_error(401, &json!({ "error": "登录已过期" })).contains("401"));
+    }
 
     #[test]
     fn parse_proxy_config_validates_protocols_and_clears_disabled() {

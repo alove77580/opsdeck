@@ -5,7 +5,7 @@ package app
 // 每个字段的中文说明以邻接 SQL 注释记录；时间字段均为 UTC 毫秒时间戳，进度字段单位为 bp（1 bp = 0.01 个百分点）。
 // 已发布的迁移内容不可修改，只能追加新版本。
 func collabMigrations() []collabMigration {
-	return []collabMigration{{Version: 1, SQL: collabSchemaV1}, {Version: 2, SQL: collabSchemaV2}, {Version: 3, SQL: collabSchemaV3}, {Version: 4, SQL: collabSchemaV4}}
+	return []collabMigration{{Version: 1, SQL: collabSchemaV1}, {Version: 2, SQL: collabSchemaV2}, {Version: 3, SQL: collabSchemaV3}, {Version: 4, SQL: collabSchemaV4}, {Version: 5, SQL: collabSchemaV5}}
 }
 
 const collabSchemaV1 = `
@@ -435,4 +435,115 @@ const collabSchemaV4 = `
 CREATE INDEX idx_work_collaborators_user ON work_collaborators(user_id);
 CREATE INDEX idx_notification_bindings_channel ON notification_bindings(channel_id);
 CREATE INDEX idx_idempotency_records_expires ON idempotency_records(expires_at);
+`
+
+// collabSchemaV5 新增插件云端存档、街机云豆钱包、流水账本、账号间借款、对局记录与战绩汇总表。
+const collabSchemaV5 = `
+-- 插件云端存档，按账号、插件与槽位严格隔离
+CREATE TABLE plugin_saves(
+	user_id TEXT NOT NULL, -- 归属账号编号
+	plugin_id TEXT NOT NULL, -- 插件标识
+	slot TEXT NOT NULL, -- 存档槽位
+	encoding TEXT NOT NULL DEFAULT 'identity' CHECK(encoding IN ('identity','gzip')), -- 载荷编码方式
+	payload_text TEXT NOT NULL, -- UTF-8 JSON 原文或 gzip 后的 base64 文本
+	raw_bytes INTEGER NOT NULL, -- 解压后 UTF-8 JSON 字节数
+	sha256 TEXT NOT NULL, -- 解压后 UTF-8 JSON 的 SHA-256 十六进制摘要
+	revision INTEGER NOT NULL DEFAULT 1, -- 乐观锁版本号
+	migrated_from_local INTEGER NOT NULL DEFAULT 0, -- 是否由本地首次迁移而来
+	updated_at INTEGER NOT NULL, -- 更新时间，UTC 毫秒时间戳
+	PRIMARY KEY(user_id, plugin_id, slot)
+);
+
+-- 街机云豆钱包与长期成长状态
+CREATE TABLE arcade_wallets(
+	user_id TEXT PRIMARY KEY, -- 归属账号编号
+	balance INTEGER NOT NULL DEFAULT 500, -- 当前云豆余额
+	starter_granted INTEGER NOT NULL DEFAULT 1, -- 是否已发放新手启动云豆
+	migrated_from_local INTEGER NOT NULL DEFAULT 0, -- 是否由本地首次迁移而来
+	last_checkin_date TEXT NOT NULL DEFAULT '', -- 最近签到日期（Asia/Shanghai YYYY-MM-DD）
+	checkin_streak INTEGER NOT NULL DEFAULT 0, -- 连续签到天数（1-7）
+	daily_solo_earned INTEGER NOT NULL DEFAULT 0, -- 当日单人已获得云豆
+	daily_solo_date TEXT NOT NULL DEFAULT '', -- 当日单人累计所属日期
+	current_streak INTEGER NOT NULL DEFAULT 0, -- 当前连胜场数
+	best_streak INTEGER NOT NULL DEFAULT 0, -- 历史最高连胜场数
+	total_wins INTEGER NOT NULL DEFAULT 0, -- 累计胜场
+	total_losses INTEGER NOT NULL DEFAULT 0, -- 累计负场
+	total_draws INTEGER NOT NULL DEFAULT 0, -- 累计平局
+	online_matches INTEGER NOT NULL DEFAULT 0, -- 累计联机场数
+	repaid_on_time_count INTEGER NOT NULL DEFAULT 0, -- 累计按时结清借款次数
+	unlocked_features_json TEXT NOT NULL DEFAULT '{}', -- 永久解锁的辅助功能映射 JSON
+	temp_features_json TEXT NOT NULL DEFAULT '{}', -- 限时辅助功能到期时间 JSON
+	round_features_json TEXT NOT NULL DEFAULT '{}', -- 单局体验辅助次数 JSON
+	achievements_json TEXT NOT NULL DEFAULT '[]', -- 已解锁成就 ID 列表 JSON
+	updated_at INTEGER NOT NULL -- 更新时间，UTC 毫秒时间戳
+);
+
+-- 街机云豆不可变流水账本
+CREATE TABLE arcade_ledger(
+	id TEXT PRIMARY KEY, -- 流水编号
+	user_id TEXT NOT NULL, -- 归属账号编号
+	idempotency_key TEXT, -- 客户端幂等键，可空
+	delta INTEGER NOT NULL, -- 本次变动值
+	balance_after INTEGER NOT NULL, -- 变动后余额
+	kind TEXT NOT NULL, -- 变动类型
+	label TEXT NOT NULL, -- 中文说明
+	meta_json TEXT NOT NULL DEFAULT '{}', -- 附加元数据 JSON
+	created_at INTEGER NOT NULL -- 创建时间，UTC 毫秒时间戳
+);
+CREATE UNIQUE INDEX idx_arcade_ledger_idem ON arcade_ledger(user_id, idempotency_key) WHERE idempotency_key IS NOT NULL AND idempotency_key <> '';
+CREATE INDEX idx_arcade_ledger_user_created ON arcade_ledger(user_id, created_at DESC);
+
+-- 账号间云豆借款记录
+CREATE TABLE arcade_loans(
+	id TEXT PRIMARY KEY, -- 借款编号
+	borrower_user_id TEXT NOT NULL, -- 借款人账号编号
+	lender_user_id TEXT NOT NULL, -- 出借人账号编号
+	amount INTEGER NOT NULL, -- 本金
+	principal_repaid INTEGER NOT NULL DEFAULT 0, -- 已归还总额
+	interest_rate INTEGER NOT NULL DEFAULT 0 CHECK(interest_rate IN (0,5,10)), -- 利率百分比
+	repay_mode TEXT NOT NULL DEFAULT 'days' CHECK(repay_mode IN ('days','rounds')), -- 还款周期方式
+	repay_days INTEGER NOT NULL DEFAULT 7, -- 按天还款天数
+	repay_rounds INTEGER NOT NULL DEFAULT 10, -- 按局还款局数
+	rounds_elapsed INTEGER NOT NULL DEFAULT 0, -- 已推进对局数
+	due_at INTEGER, -- 到期时间，UTC 毫秒时间戳
+	status TEXT NOT NULL CHECK(status IN ('pending','active','rejected','repaid','forgiven')), -- 借款状态
+	note TEXT NOT NULL DEFAULT '', -- 借款备注
+	created_at INTEGER NOT NULL, -- 创建时间
+	updated_at INTEGER NOT NULL, -- 更新时间
+	decided_at INTEGER, -- 审批时间
+	settled_at INTEGER -- 结清或豁免时间
+);
+CREATE INDEX idx_arcade_loans_borrower ON arcade_loans(borrower_user_id);
+CREATE INDEX idx_arcade_loans_lender ON arcade_loans(lender_user_id);
+CREATE INDEX idx_arcade_loans_status ON arcade_loans(status);
+
+-- 街机对局记录
+CREATE TABLE arcade_matches(
+	id TEXT PRIMARY KEY, -- 对局编号
+	user_id TEXT NOT NULL, -- 归属账号编号
+	game_key TEXT NOT NULL, -- 游戏标识
+	mode TEXT NOT NULL CHECK(mode IN ('solo','online','coop')), -- 模式
+	difficulty TEXT NOT NULL DEFAULT 'standard', -- 难度
+	outcome TEXT, -- 结果：win/loss/draw
+	score INTEGER NOT NULL DEFAULT 0, -- 得分
+	is_landlord INTEGER NOT NULL DEFAULT 0, -- 斗地主是否为地主
+	delta INTEGER NOT NULL DEFAULT 0, -- 对局本身结算云豆变动
+	status TEXT NOT NULL CHECK(status IN ('started','settled','aborted')), -- 对局状态
+	room_ref TEXT NOT NULL DEFAULT '', -- 房间引用
+	started_at INTEGER NOT NULL, -- 开局时间
+	settled_at INTEGER -- 结算时间
+);
+CREATE INDEX idx_arcade_matches_user_settled ON arcade_matches(user_id, settled_at DESC);
+
+-- 街机分游戏战绩汇总
+CREATE TABLE arcade_stats(
+	user_id TEXT NOT NULL, -- 归属账号编号
+	game_key TEXT NOT NULL, -- 游戏标识
+	wins INTEGER NOT NULL DEFAULT 0, -- 胜场
+	losses INTEGER NOT NULL DEFAULT 0, -- 负场
+	draws INTEGER NOT NULL DEFAULT 0, -- 平局
+	best_score INTEGER NOT NULL DEFAULT 0, -- 最高分
+	last_played_at INTEGER NOT NULL, -- 最近游玩时间
+	PRIMARY KEY(user_id, game_key)
+);
 `

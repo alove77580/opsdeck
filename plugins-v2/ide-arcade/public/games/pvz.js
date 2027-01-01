@@ -17,7 +17,14 @@ window.Games.createPvz = function (ctx) {
   let sun = 150, selected = "sun", shovel = false;
   let grid = [], zombies = [], peas = [], suns = [], mowers = [], fx = [];
   let cds = {}, skySunTimer = 4.2, spawnTimer = 5.5, kills = 0, targetKills = 28;
-  let gameOver = false, won = false, animT = 0, hoverCell = null;
+  let gameOver = false, won = false, resultReported = false, animT = 0, hoverCell = null;
+
+  function reportRoundResult(outcome, score) {
+    if (!resultReported && typeof ctx.reportResult === "function") {
+      resultReported = true;
+      ctx.reportResult(outcome, Math.max(0, Math.round(score || 0)));
+    }
+  }
   let rafId = null, lastTs = 0;
   let paused = false, destroyed = false;
 
@@ -84,7 +91,7 @@ window.Games.createPvz = function (ctx) {
     grid = Array.from({ length: ROWS }, () => Array(COLS).fill(null));
     zombies = []; peas = []; suns = []; fx = []; cds = {};
     mowers = Array.from({ length: ROWS }, (_, r) => ({ r, x: 14, active: false, used: false }));
-    skySunTimer = 4.0; spawnTimer = 5.5; kills = 0; gameOver = false; won = false;
+    skySunTimer = 4.0; spawnTimer = 5.5; kills = 0; gameOver = false; won = false; resultReported = false;
     syncCardStates();
   }
 
@@ -181,7 +188,7 @@ window.Games.createPvz = function (ctx) {
       if (z.x < OFF_X - 4) {
         const mw = mowers[z.r];
         if (mw && !mw.used) { mw.active = true; mw.used = true; }
-        else if (!mw?.active) { gameOver = true; ctx.log("pvz -> 🧟 僵尸进屋了！", "err"); }
+        else if (!mw?.active) { gameOver = true; ctx.log("pvz -> 🧟 僵尸进屋了！", "err"); reportRoundResult("loss", kills); }
       }
     }
 
@@ -200,7 +207,7 @@ window.Games.createPvz = function (ctx) {
     }
     for (let i = fx.length - 1; i >= 0; i--) { fx[i].life -= dt; if (fx[i].life <= 0) fx.splice(i, 1); }
 
-    if (kills >= targetKills && zombies.length === 0) { won = true; ctx.log("pvz -> 🏆 成功保卫草坪！", "ok"); }
+    if (kills >= targetKills && zombies.length === 0) { won = true; ctx.log("pvz -> 🏆 成功保卫草坪！", "ok"); reportRoundResult("win", kills); }
     syncCardStates();
   }
 

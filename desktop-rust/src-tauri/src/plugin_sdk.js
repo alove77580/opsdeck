@@ -21,6 +21,19 @@
     background: Object.freeze({ status: () => call('background.status', {}) }),
     localSystem: Object.freeze(Object.fromEntries(['paths', 'stat', 'read', 'list', 'mkdir', 'write', 'remove', 'rename', 'exec'].map(method => [method, value => call('localSystem.' + method, value || {})]))),
     http: Object.freeze({ get: (url, headers = {}) => call('http.request', { url, headers }), configure: origin => call('http.configure', { origin }), configureProxy: proxy => call('http.configureProxy', proxy || {}) }),
+    cloud: Object.freeze({
+      status: () => call('cloud.status', {}),
+      listSaves: () => call('cloud.listSaves', {}),
+      getSave: slot => call('cloud.getSave', { slot }),
+      putSave: (slot, data, opts = {}) => call('cloud.putSave', { ...(opts || {}), slot, data }),
+      deleteSave: slot => call('cloud.deleteSave', { slot }),
+      arcade: (action, payload = {}) => call('cloud.arcade', { action, payload }),
+      cacheGet: key => call('cloud.cacheGet', { key }),
+      cacheSet: (key, data) => call('cloud.cacheSet', { key, data }),
+      cacheRemove: key => call('cloud.cacheRemove', { key }),
+      legacyClaimStatus: () => call('cloud.legacyClaimStatus', {}),
+      claimLegacy: () => call('cloud.claimLegacy', {})
+    }),
     packs: Object.freeze({
       list: () => call('packs.list', {}),
       status: packId => call('packs.status', typeof packId === 'string' ? { packId } : (packId || {})),

@@ -95,6 +95,14 @@ window.Games.create2048 = function (ctx) {
   let best = Number(localStorage.getItem(BEST_KEY) || 0);
   let prevSnap = null;
   let gameOver = false;
+  let resultReported = false;
+
+  function reportRoundResult(outcome, finalScore) {
+    if (!resultReported && typeof ctx.reportResult === "function") {
+      resultReported = true;
+      ctx.reportResult(outcome, Math.max(0, Math.round(finalScore || 0)));
+    }
+  }
 
   // 对手状态（AI 竞速 或 联机对手实时同步）
   let oppGrid = emptyGrid();
@@ -187,9 +195,14 @@ window.Games.create2048 = function (ctx) {
       best = score;
       localStorage.setItem(BEST_KEY, String(best));
     }
+    const topTile = maxTile(grid);
+    if (topTile >= 2048) {
+      reportRoundResult("win", score);
+    }
     if (!canMove(grid)) {
       gameOver = true;
-      ctx.log(`grid2048.gameover -> final score: ${score}, maxTile: ${maxTile(grid)}`, "warn");
+      ctx.log(`grid2048.gameover -> final score: ${score}, maxTile: ${topTile}`, "warn");
+      reportRoundResult(topTile >= 2048 ? "win" : "loss", score);
     }
 
     renderAll();

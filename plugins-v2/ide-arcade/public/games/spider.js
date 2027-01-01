@@ -17,6 +17,7 @@ window.Games.createSpider = function (ctx) {
   let stock = [];   // 50 张待发牌（每次发 10 张）
   let completed = 0; // 已收牌组数（8 组通关）
   let moves = 0;
+  let resultReported = false;
   let selected = null; // { col, idx }
   let hintMove = null; // { fromCol, idx, toCol }
   let undoStack = [];
@@ -64,6 +65,7 @@ window.Games.createSpider = function (ctx) {
     stock = deck; // 剩余 50 张
     completed = 0;
     moves = 0;
+    resultReported = false;
     selected = null;
     hintMove = null;
     undoStack = [];
@@ -104,6 +106,11 @@ window.Games.createSpider = function (ctx) {
       col[col.length - 1].faceUp = true;
     }
     ctx.log(`spider.collect -> 完成 1 组 ${suit} K→A！(${completed}/8)`, "ok");
+    if (completed >= 8 && !resultReported && typeof ctx.reportResult === "function") {
+      resultReported = true;
+      const score = completed * 100 + Math.max(0, 500 - moves);
+      ctx.reportResult("win", Math.max(0, Math.round(score || 0)));
+    }
   }
 
   function moveSequence(fromCol, startIdx, toCol) {

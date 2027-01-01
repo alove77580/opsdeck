@@ -14,6 +14,7 @@ window.Games.createWeiqi = function (ctx) {
   let captures = { 1: 0, 2: 0 };
   let consecutivePasses = 0;
   let finished = false;
+  let resultReported = false;
   let aiThinking = false;
   let aiTimer = null;
   let pendingAi = null; // 待执行的 AI 落子任务：{ fn, remainingMs, startedAt }
@@ -319,6 +320,13 @@ window.Games.createWeiqi = function (ctx) {
         finished = true;
         const sc = scoreBoard();
         ctx.log(`weiqi.score -> BLACK ${sc.black} : WHITE ${sc.white}`, "ok");
+        if (!resultReported && typeof ctx.reportResult === "function" && (ctx.mode === "ai" || ctx.mode === "online")) {
+          resultReported = true;
+          const winnerColor = sc.black > sc.white ? 1 : sc.white > sc.black ? 2 : 0;
+          const outcome = winnerColor === 0 ? "draw" : winnerColor === myColor ? "win" : "loss";
+          const myScore = myColor === 1 ? sc.black : sc.white;
+          ctx.reportResult(outcome, Math.max(0, Math.round(myScore || 0)));
+        }
         draw();
         updateInfo(sc);
       } else {

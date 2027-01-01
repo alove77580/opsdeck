@@ -2,6 +2,7 @@
 // 作者：Lethe；借还款操作统一展示，继续调用现有联机账本接口。
 import { computed, ref, watch } from 'vue'
 import type { LoanRecord } from './onlineClient'
+import type { CloudDirectoryUser } from './cloudSync'
 import { formatEconomyTime, loanIsOverdue, loanStateTitle, type LoanDecisionDraft } from './economyPresentation'
 
 const props = defineProps<{
@@ -14,6 +15,9 @@ const props = defineProps<{
   ledgerState: 'idle' | 'loading' | 'ready' | 'error'
   busy: boolean
   autoRepay: boolean
+  isCloudMode?: boolean
+  cloudDirectory?: CloudDirectoryUser[]
+  cloudSelfUserId?: string
 }>()
 const emit = defineEmits<{
   (event: 'refresh'): void
@@ -22,6 +26,7 @@ const emit = defineEmits<{
   (event: 'repay', loan: LoanRecord, amount: number): void
   (event: 'extend', loan: LoanRecord): void
   (event: 'forgive', loan: LoanRecord): void
+  (event: 'request-cloud-loan', lenderUserId: string, amount: number, note: string): void
 }>()
 type Action = 'approve' | 'reject' | 'repay' | 'extend' | 'forgive'
 const filter = ref<'all' | 'borrowed' | 'lent' | 'pending'>('all')
@@ -29,6 +34,46 @@ const drafts = ref<Record<string, LoanDecisionDraft>>({})
 const amounts = ref<Record<string, number>>({})
 const confirmation = ref<{ id: string; action: Action; amount: number; draft: LoanDecisionDraft } | null>(null)
 const actionError = ref('')
+const cloudLenderId = ref('')
+const cloudLoanAmount = ref(200)
+const cloudLoanNote = ref('')
+const cloudLoanError = ref('')
+const directoryCandidates = computed(() =>
+  (props.cloudDirectory ?? []).filter((u) => u.id && u.id !== props.cloudSelfUserId)
+)
+const hasOverdueBorrowed = computed(() =>
+  props.loans.some((l) => l.borrowerPeerId === props.selfPeerId && loanIsOverdue(l, props.now))
+)
+watch(directoryCandidates, (list) => {
+  if (!cloudLenderId.value || !list.some((u) => u.id === cloudLenderId.value)) {
+    cloudLenderId.value = list[0]?.id ?? ''
+  }
+}, { immediate: true })
+
+function submitCloudLoanRequest(): void {
+  cloudLoanError.value = ''
+  if (!props.isCloudMode || props.busy) return
+  if (props.balance >= 0) {
+    cloudLoanError.value = '仅云豆余额为负时可发起借款申请。'
+    return
+  }
+  if (hasOverdueBorrowed.value) {
+    cloudLoanError.value = '存在逾期借款，请先结清后再发起新申请。'
+    return
+  }
+  if (!cloudLenderId.value) {
+    cloudLoanError.value = '请选择要申请借款的同服务器账号。'
+    return
+  }
+  const amt = Math.trunc(Number(cloudLoanAmount.value))
+  if (!Number.isSafeInteger(amt) || amt < 1 || amt > 2000) {
+    cloudLoanError.value = '借款金额需在 1～2000 云豆之间。'
+    return
+  }
+  emit('request-cloud-loan', cloudLenderId.value, amt, cloudLoanNote.value.trim().slice(0, 60))
+  cloudLoanNote.value = ''
+}
+
 const available = computed(() => props.supported && props.connected && props.ledgerState === 'ready' && !props.busy && Boolean(props.selfPeerId))
 const relevantLoans = computed(() => props.loans.filter(l => l.borrowerPeerId === props.selfPeerId || l.lenderPeerId === props.selfPeerId))
 const borrowedDue = computed(() => relevantLoans.value.filter(l => l.borrowerPeerId === props.selfPeerId && l.status === 'active').reduce((sum, l) => sum + l.remaining, 0))
@@ -88,10 +133,38 @@ function confirmationText(loan: LoanRecord): string {
 
 <template>
   <div class="ec-section-head ec-row">
-    <div><h3>借还记录</h3><p class="ec-muted ec-small">借入、借出与审批统一管理，申请入口仍在联机好友旁。</p></div>
+    <div><h3>{{ isCloudMode ? '同服务器账号借贷' : '借还记录' }}</h3><p class="ec-muted ec-small">{{ isCloudMode ? '向同飞牛服务器下的账号申请、审批与归还云豆借款，账本由服务端权威托管。' : '借入、借出与审批统一管理，申请入口仍在联机好友旁。' }}</p></div>
     <button type="button" class="ec-button" :disabled="!supported || !connected || busy || ledgerState === 'loading'" @click="emit('refresh')">
       {{ ledgerState === 'loading' ? '同步中…' : '刷新记录' }}
     </button>
+  </div>
+  <div v-if="isCloudMode" class="ec-box" style="margin-bottom:14px;">
+    <h4 style="margin-bottom:8px;">发起同服务器借款申请</h4>
+    <p v-if="!directoryCandidates.length" class="ec-small ec-muted">暂无其他同服务器账号可选。</p>
+    <template v-else>
+      <div class="ec-loan-fields">
+        <label>出借账号
+          <select v-model="cloudLenderId" :disabled="busy">
+            <option v-for="u in directoryCandidates" :key="u.id" :value="u.id">
+              {{ u.displayName }} (@{{ u.username }})
+            </option>
+          </select>
+        </label>
+        <label>申请金额（1～2000）
+          <input v-model.number="cloudLoanAmount" type="number" min="1" max="2000" step="1" :disabled="busy" />
+        </label>
+        <label>备注（可选）
+          <input v-model="cloudLoanNote" type="text" maxlength="60" placeholder="连跪救急" :disabled="busy" style="display:block;width:100%;min-height:38px;background:var(--bg-editor);border:1px solid var(--border);border-radius:5px;padding:7px 10px;color:var(--text-main);font:inherit;font-size:13px;margin-top:5px;" />
+        </label>
+      </div>
+      <p v-if="cloudLoanError" class="ec-small ec-warning" role="alert">{{ cloudLoanError }}</p>
+      <p v-else-if="balance >= 0" class="ec-small ec-muted">当前余额非负（{{ balance }}），仅负债时可申请借款。</p>
+      <div class="ec-actions">
+        <button type="button" class="ec-button ec-primary" :disabled="busy || balance >= 0 || hasOverdueBorrowed" @click="submitCloudLoanRequest">
+          发送借款申请
+        </button>
+      </div>
+    </template>
   </div>
   <div v-if="!supported || !connected" class="ec-box ec-empty">
     <h3>{{ !supported ? '当前环境暂不支持借还款' : '尚未连接联机服务' }}</h3>
