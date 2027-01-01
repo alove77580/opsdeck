@@ -164,11 +164,11 @@ export const GAMES_MANIFEST: readonly GameManifestItem[] = [
   },
   {
     key: "tankbattle",
-    script: "tankbattle.js",
-    factoryName: "createTankBattle",
+    packOnly: true,
+    packId: "tank",
     title: "经典坦克大战",
     short: "坦克大战",
-    maxPlayers: 2,
+    maxPlayers: 5,
     themeFiles: { vscode: "tankbattle.ts", idea: "TankBattalion.java", design: "Grid_TankBattle", jsdesign: "画板17_坦克大战" }
   },
   {

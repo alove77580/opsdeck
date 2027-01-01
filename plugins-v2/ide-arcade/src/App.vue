@@ -28,6 +28,16 @@ import {
   type DdzOnlineConfig
 } from './ddzBridge'
 import {
+  buildTankInitData,
+  isTankPackMessage,
+  loadTankPrefs,
+  parseTankInitData,
+  saveTankPrefs,
+  tankInputMask,
+  tankSeatCount,
+  type TankPrefs
+} from './tankBridge'
+import {
   BOSS_STEALTH_ACTION_TYPE,
   BossStealthTracker,
   MAX_CONTROL_SEQ
@@ -108,11 +118,13 @@ import {
   canCheckInToday,
   consumeHelperRoundPassIfNeeded,
   getHelperStatus,
+  grantCoopStageBeans,
   hasHelperFeature,
   loadEconomyState,
   performDailyCheckIn,
   purchaseBoardUndo,
   redeemHelper,
+  recordCoopMatch,
   saveEconomyState,
   settleMatchBeans,
   type EconomyState,
@@ -422,6 +434,21 @@ let ddzLocalMatchId = crypto.randomUUID()
 let ddzMountIsOnline = false
 let ddzMountInitData: unknown = null
 let ddzMountRoomSnapshot: RoomSnapshot | null = null
+const tankPrefs = ref<TankPrefs>(loadTankPrefs())
+const tankIframeReady = ref(false)
+let tankMountIsOnline = false
+let tankMountInitData: unknown = null
+let tankMountRoomSnapshot: RoomSnapshot | null = null
+let pendingTankFrame: Record<string, unknown> | null = null
+const pendingTankInputs = new Map<number, Record<string, unknown>>()
+let tankAwaitingKeyframe = false
+let tankSoloMatchId = crypto.randomUUID()
+const tankProcessedStageKeys = new Set<string>()
+const tankProcessedMatchKeys = new Set<string>()
+const tankPackInstalled = computed(() => {
+  const status = packStatuses.value.tank
+  return Boolean(status && (status.state === 'installed' || status.installedVersion))
+})
 
 const playedAcceptedInviteIds = new Set<string>()
 const unsubscribers: Array<() => void> = []
@@ -1257,7 +1284,8 @@ function finalizeRecoveredReplay(): void {
     !inRecoveredReplay ||
     !recoveredReplayMounted ||
     !recoveredSentinelArrived ||
-    (!activeInstance && !(activePackId.value === 'ddz' && ddzIframeReady.value)) ||
+    (!activeInstance && !(activePackId.value === 'ddz' && ddzIframeReady.value) &&
+      !(activePackId.value === 'tank' && tankIframeReady.value)) ||
     !room.value ||
     room.value.phase !== 'playing' ||
     room.value.roomId !== recoveredReplayRoomId ||
@@ -1293,6 +1321,7 @@ function finalizeRecoveredReplay(): void {
     postToDdzIframe({ type: 'ddz:replay-done' })
     pushDdzControl()
   }
+  if (activePackId.value === 'tank' && tankIframeReady.value) requestTankKeyframe()
   syncBodyFlags()
   syncProfileStatus(true)
   if (toastText && !stealthMode.value && !hostBossPaused.value && !personalStealth.value) {
@@ -2727,6 +2756,16 @@ function resetDdzSessionState(clearQueue = true): void {
   }
 }
 
+function resetTankSessionState(): void {
+  tankIframeReady.value = false
+  tankAwaitingKeyframe = false
+  pendingTankFrame = null
+  pendingTankInputs.clear()
+  tankSoloMatchId = crypto.randomUUID()
+  tankProcessedStageKeys.clear()
+  tankProcessedMatchKeys.clear()
+}
+
 function getDdzControlState(): DdzControlState {
   return {
     paused: effectivePaused.value,
@@ -2786,6 +2825,35 @@ async function refreshDdzPackStatus(): Promise<PackStatus | null> {
   } catch {
     return packStatuses.value.ddz ?? null
   }
+}
+
+async function refreshTankPackStatus(): Promise<PackStatus | null> {
+  const packsApi = window.opsdeckPlugin?.packs
+  if (!packsApi) return null
+  try {
+    const next = await packsApi.status('tank')
+    packStatuses.value = { ...packStatuses.value, tank: next }
+    return next
+  } catch {
+    return packStatuses.value.tank ?? null
+  }
+}
+
+function onTankBotsChange(e: Event): void {
+  tankPrefs.value = saveTankPrefs({ soloBots: Number((e.target as HTMLSelectElement).value) })
+  if (!room.value && currentGameKey.value === 'tankbattle') {
+    void mountGame('tankbattle', { mode: 'solo' })
+  }
+}
+
+function onTankStageChange(e: Event): void {
+  tankPrefs.value = saveTankPrefs({ startStage: Number((e.target as HTMLSelectElement).value) })
+  if (!room.value && currentGameKey.value === 'tankbattle') void mountGame('tankbattle', { mode: 'solo' })
+}
+
+function onTankFriendlyFireChange(e: Event): void {
+  tankPrefs.value = saveTankPrefs({ friendlyFire: (e.target as HTMLInputElement).checked })
+  if (!room.value && currentGameKey.value === 'tankbattle') void mountGame('tankbattle', { mode: 'solo' })
 }
 
 function onDdzModeChange(e: Event): void {
@@ -2967,7 +3035,232 @@ function finalizeDdzReady(): void {
   }
 }
 
+function postToTankIframe(type: string, payload: Record<string, unknown>): boolean {
+  if (activePackId.value !== 'tank' || !packViewRef.value) return false
+  return packViewRef.value.postToIframe({ source: 'tank-host', type, payload })
+}
+
+function syncTankAutopilot(): void {
+  const currentRoom = room.value
+  if (!tankIframeReady.value || !tankMountIsOnline || !currentRoom || currentRoom.myRole !== 'host') return
+  const config = parseTankInitData(tankMountInitData ?? lastOnlineInitData, currentRoom)
+  for (let seat = 0; seat < config.seats; seat++) {
+    const member = currentRoom.members.find((entry) => entry.seat === seat)
+    const active = !member || Boolean(member.isAi) || member.connected === false ||
+      (seat === currentRoom.mySeat && personalStealth.value)
+    postToTankIframe('tank_event', { event: 'autopilot', seat, active })
+  }
+}
+
+function requestTankKeyframe(): void {
+  const currentRoom = room.value
+  if (!tankIframeReady.value || !tankMountIsOnline || !currentRoom || currentRoom.myRole === 'host') return
+  if (currentRoom.phase !== 'playing' || inRecoveredReplay) return
+  tankAwaitingKeyframe = true
+  void onlineClient.sendAction('tank_event', { event: 'sync_req' }).catch(() => undefined)
+}
+
+function settleTankEvent(payload: Record<string, unknown>): void {
+  if (isSpectator.value || inRecoveredReplay) return
+  const event = payload.event
+  if (event !== 'stage_clear' && event !== 'game_over') return
+  const currentRoom = tankMountIsOnline ? room.value : null
+  const matchKey = currentRoom ? `${currentRoom.roomId}:${currentRoom.roundId ?? 0}` : tankSoloMatchId
+  const stage = typeof payload.stage === 'number' && Number.isInteger(payload.stage)
+    ? Math.max(1, Math.min(35, payload.stage))
+    : 1
+  if (event === 'stage_clear') {
+    const key = `${matchKey}:${stage}`
+    if (tankProcessedStageKeys.has(key)) return
+    tankProcessedStageKeys.add(key)
+    const settled = grantCoopStageBeans(economy.value, stage)
+    economy.value = settled.state
+    if (settled.delta > 0) {
+      void syncBalanceToLan(matchKey)
+      maybeAutoDeductRepay(settled.delta, '守鹰')
+      showToast(`第 ${stage} 关守鹰成功 · +${settled.delta} 云豆`, 'ok')
+    }
+    return
+  }
+  if (tankProcessedMatchKeys.has(matchKey)) return
+  tankProcessedMatchKeys.add(matchKey)
+  const outcome = payload.cleared === true ? 'win' : 'loss'
+  const score = Array.isArray(payload.scores)
+    ? Number(payload.scores[currentRoom?.mySeat ?? 0]) || 0
+    : 0
+  statsStore.value = recordLocalMatch('tankbattle', '坦克大战', outcome, Math.max(0, Math.trunc(score)))
+  economy.value = recordCoopMatch(economy.value, outcome, Boolean(currentRoom))
+  void syncBalanceToLan(matchKey)
+  showToast(outcome === 'win' ? '坦克大战守鹰成功' : '坦克大战对局结束', outcome === 'win' ? 'ok' : 'info')
+}
+
+function finalizeTankReady(): void {
+  if (activePackId.value !== 'tank') return
+  tankIframeReady.value = true
+  const currentRoom = tankMountIsOnline
+    ? normalizeRoomPerspective(room.value ?? tankMountRoomSnapshot)
+    : null
+  if (currentRoom) {
+    tankMountRoomSnapshot = currentRoom
+    mountedOnlineMeta = {
+      roomId: currentRoom.roomId,
+      gameKey: currentRoom.gameKey,
+      role: currentRoom.myRole,
+      seat: currentRoom.mySeat,
+      roundId: currentRoom.roundId ?? 0
+    }
+    mountingOnlineRoundId = null
+    mountingOnlineMeta = null
+  }
+  const config = currentRoom
+    ? parseTankInitData(tankMountInitData ?? lastOnlineInitData, currentRoom)
+    : {
+        engine: 'battle-city' as const,
+        v: 1 as const,
+        seats: 1 + tankPrefs.value.soloBots,
+        mode: (tankPrefs.value.soloBots >= 2 ? 'wide' : 'classic') as 'classic' | 'wide',
+        friendlyFire: tankPrefs.value.friendlyFire,
+        startStage: tankPrefs.value.startStage
+      }
+  tankAwaitingKeyframe = Boolean(currentRoom && currentRoom.myRole !== 'host')
+  postToTankIframe('init', {
+    seat: currentRoom?.myRole === 'spectator' ? config.seats : (currentRoom?.mySeat ?? 0),
+    seats: config.seats,
+    host: !currentRoom || currentRoom.myRole === 'host',
+    spectator: currentRoom?.myRole === 'spectator',
+    bots: currentRoom
+      ? Math.max(0, config.seats - currentRoom.members.filter((member) => !member.isAi).length)
+      : tankPrefs.value.soloBots,
+    mode: config.mode,
+    friendlyFire: config.friendlyFire,
+    startStage: config.startStage,
+    members: currentRoom?.members ?? [],
+    roomId: currentRoom?.roomId ?? null,
+    roundId: currentRoom?.roundId ?? 0
+  })
+  if (pendingTankFrame?.keyframe === true && currentRoom?.myRole !== 'host') {
+    postToTankIframe('frame', pendingTankFrame)
+    tankAwaitingKeyframe = false
+    pendingTankFrame = null
+  }
+  if (currentRoom?.myRole === 'host') {
+    for (const input of pendingTankInputs.values()) postToTankIframe('input', input)
+    pendingTankInputs.clear()
+    syncTankAutopilot()
+    postToTankIframe('tank_event', { event: 'sync_req' })
+  }
+  if (currentRoom && inRecoveredReplay) {
+    recoveredReplayMounted = true
+    if (recoveredSentinelArrived) finalizeRecoveredReplay()
+  } else {
+    syncActiveGamePaused()
+    requestTankKeyframe()
+  }
+}
+
+function handleTankPackMessage(msg: Record<string, unknown>): void {
+  if (activePackId.value !== 'tank' || !isTankPackMessage(msg)) return
+  if (msg.type === 'ready') {
+    finalizeTankReady()
+    return
+  }
+  if (msg.type === 'tank_event' && !tankMountIsOnline && msg.payload) {
+    settleTankEvent(msg.payload)
+    return
+  }
+  const currentRoom = room.value
+  if (!tankIframeReady.value || !tankMountIsOnline || !currentRoom || currentRoom.phase !== 'playing') return
+  const payload = msg.payload ?? {}
+  if (msg.type === 'input') {
+    if (currentRoom.myRole === 'spectator' || inRecoveredReplay) return
+    const mask = tankInputMask(payload.mask)
+    if (mask === null) return
+    const seq = typeof payload.seq === 'number' && Number.isSafeInteger(payload.seq) ? payload.seq : 0
+    if (currentRoom.myRole === 'host') {
+      postToTankIframe('input', { seat: currentRoom.mySeat, mask, seq })
+    } else {
+      void onlineClient.sendAction('input', { mask, seq }).catch(() => undefined)
+    }
+    return
+  }
+  if (msg.type === 'frame') {
+    if (currentRoom.myRole !== 'host' || inRecoveredReplay || !payload.frame) return
+    void onlineClient.sendAction('frame', payload).catch(() => undefined)
+    return
+  }
+  if (msg.type === 'tank_event') {
+    const event = payload.event
+    if (event === 'sync_req' && currentRoom.myRole !== 'host') {
+      requestTankKeyframe()
+      return
+    }
+    if (typeof event !== 'string' || !['sync_req', 'autopilot', 'pause', 'stage_clear', 'game_over'].includes(event)) return
+    if ((event === 'stage_clear' || event === 'game_over' || event === 'pause') && currentRoom.myRole !== 'host') return
+    settleTankEvent(payload)
+    void onlineClient.sendAction('tank_event', payload).catch(() => undefined)
+  }
+}
+
+function handleIncomingTankAction(data: {
+  fromPeerId: string
+  fromSeat: number
+  actionType: string
+  payload: unknown
+  roundId?: number
+  replayed?: boolean
+}): void {
+  const currentRoom = room.value
+  if (currentGameKey.value !== 'tankbattle' || !currentRoom || currentRoom.phase !== 'playing') return
+  if ((data.roundId ?? 0) > 0 && data.roundId !== currentRoom.roundId) return
+  if (data.replayed || inRecoveredReplay || data.fromPeerId === selfPeerId.value) return
+  const payload = data.payload
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return
+  const item = payload as Record<string, unknown>
+  if (data.actionType === 'input') {
+    if (currentRoom.myRole !== 'host') return
+    if (data.fromSeat < 0 || data.fromSeat >= 5) return
+    const member = currentRoom.members.find((entry) => entry.seat === data.fromSeat)
+    if (!member || member.peerId !== data.fromPeerId || member.isAi) return
+    const mask = tankInputMask(item.mask)
+    if (mask === null) return
+    const input = {
+      seat: data.fromSeat,
+      mask,
+      seq: typeof item.seq === 'number' && Number.isSafeInteger(item.seq) ? item.seq : 0
+    }
+    if (tankIframeReady.value) postToTankIframe('input', input)
+    else pendingTankInputs.set(data.fromSeat, input)
+    return
+  }
+  if (data.actionType === 'frame') {
+    if (currentRoom.myRole === 'host' || data.fromPeerId !== currentRoom.hostPeerId || !item.frame) return
+    if ((!tankIframeReady.value || tankAwaitingKeyframe) && item.keyframe !== true) return
+    if (item.keyframe === true) tankAwaitingKeyframe = false
+    if (tankIframeReady.value) postToTankIframe('frame', item)
+    else if (item.keyframe === true || pendingTankFrame?.keyframe !== true) pendingTankFrame = item
+    return
+  }
+  if (data.actionType !== 'tank_event' || typeof item.event !== 'string') return
+  if (item.event === 'sync_req') {
+    if (currentRoom.myRole === 'host' && data.fromPeerId !== currentRoom.hostPeerId) {
+      postToTankIframe('tank_event', { event: 'sync_req', seat: data.fromSeat })
+    }
+  } else if (item.event === 'autopilot') {
+    if (currentRoom.myRole !== 'host' || data.fromSeat < 0 || data.fromSeat >= 5) return
+    const member = currentRoom.members.find((entry) => entry.seat === data.fromSeat)
+    if (member?.peerId !== data.fromPeerId) return
+    postToTankIframe('tank_event', { event: 'autopilot', seat: data.fromSeat, active: item.active === true })
+  } else if (data.fromPeerId === currentRoom.hostPeerId) {
+    settleTankEvent(item)
+    postToTankIframe('tank_event', item)
+  }
+}
+
 function handlePackCustomMessage(msg: Record<string, unknown>): void {
+  if (msg.source === 'tank-pack') {
+    handleTankPackMessage(msg)
+    return
+  }
   if (msg.packId !== 'ddz' || activePackId.value !== 'ddz') return
   const msgType = typeof msg.type === 'string' ? msg.type : ''
   switch (msgType) {
@@ -3198,6 +3491,21 @@ watch(
   }
 )
 
+watch(personalStealth, (active) => {
+  const currentRoom = room.value
+  if (!tankIframeReady.value || !tankMountIsOnline || !currentRoom || currentRoom.phase !== 'playing') return
+  if (currentRoom.myRole === 'host') {
+    postToTankIframe('tank_event', { event: 'autopilot', seat: currentRoom.mySeat, active })
+  } else if (currentRoom.myRole === 'guest') {
+    void onlineClient.sendAction('tank_event', { event: 'autopilot', active }).catch(() => undefined)
+  }
+})
+
+watch(
+  () => room.value?.members.map((member) => `${member.seat}:${member.connected}:${Boolean(member.isAi)}`).join('|') ?? '',
+  syncTankAutopilot
+)
+
 watch(
   [economy, hasOverdueLoan],
   () => {
@@ -3214,6 +3522,12 @@ watch(
       ddzMountInitData = null
       ddzMountRoomSnapshot = null
     }
+    if (prev === 'tank' && next !== 'tank') {
+      resetTankSessionState()
+      tankMountIsOnline = false
+      tankMountInitData = null
+      tankMountRoomSnapshot = null
+    }
   }
 )
 
@@ -3222,6 +3536,9 @@ watch(
   (gameKey) => {
     if (gameKey === 'doudizhu' && packsSupported.value) {
       void refreshDdzPackStatus()
+    }
+    if (gameKey === 'tankbattle' && packsSupported.value) {
+      void refreshTankPackStatus()
     }
   }
 )
@@ -3236,11 +3553,16 @@ function destroyActiveGame(cancelInFlight = true): void {
     ddzMountIsOnline = false
     ddzMountInitData = null
     ddzMountRoomSnapshot = null
+    resetTankSessionState()
+    tankMountIsOnline = false
+    tankMountInitData = null
+    tankMountRoomSnapshot = null
   } else {
     ddzIframeReady.value = false
     ddzProcessedMatchKeys.clear()
     ddzRoundFeatures.clear()
     ddzRoundFeatureKeys.clear()
+    resetTankSessionState()
   }
   mountedGameSupportsPause.value = false
   if (activeInstance) {
@@ -3260,6 +3582,7 @@ async function mountGame(
   options?: { mode?: GameMode; roomSnapshot?: RoomSnapshot | null; initData?: unknown }
 ): Promise<void> {
   const prevDdzReady = Boolean(ddzIframeReady.value && activePackId.value === 'ddz' && packViewRef.value)
+  const prevTankReady = Boolean(tankIframeReady.value && activePackId.value === 'tank' && packViewRef.value)
   const prevOnlineMeta = mountedOnlineMeta ?? mountingOnlineMeta
   const seq = ++mountSeq
   destroyActiveGame(false)
@@ -3294,12 +3617,14 @@ async function mountGame(
           prevOnlineMeta.roundId === targetRoundId
         )
         const isSameRoomLive = Boolean(
-          prevDdzReady &&
+          (gamePackId === 'tank' ? prevTankReady : prevDdzReady) &&
           prevOnlineMeta &&
           prevOnlineMeta.roomId === onlineRoom.roomId
         )
         if (!isSameRoundRemount) {
           pendingDdzLanIncoming = []
+          pendingTankFrame = null
+          pendingTankInputs.clear()
         }
         mountingOnlineRoundId = targetRoundId
         mountingOnlineMeta = {
@@ -3309,13 +3634,15 @@ async function mountGame(
           seat: onlineRoom.mySeat,
           roundId: targetRoundId
         }
-        ddzMountIsOnline = true
-        ddzMountRoomSnapshot = onlineRoom
-        if (options?.initData !== undefined) {
-          lastOnlineInitData = options.initData
-          ddzMountInitData = options.initData
-        } else {
-          ddzMountInitData = lastOnlineInitData
+        if (options?.initData !== undefined) lastOnlineInitData = options.initData
+        if (gamePackId === 'ddz') {
+          ddzMountIsOnline = true
+          ddzMountRoomSnapshot = onlineRoom
+          ddzMountInitData = options?.initData ?? lastOnlineInitData
+        } else if (gamePackId === 'tank') {
+          tankMountIsOnline = true
+          tankMountRoomSnapshot = onlineRoom
+          tankMountInitData = options?.initData ?? lastOnlineInitData
         }
         ddzLocalMatchId = crypto.randomUUID()
         unloadOtherGames(null)
@@ -3323,9 +3650,11 @@ async function mountGame(
         statusBanner.value = formatPackStatusBanner(gamePackId, packStatuses.value[gamePackId] ?? null, true)
         syncBodyFlags()
         addLog(`module.pack -> ${gamePackId} (online round=${targetRoundId}, role=${onlineRoom.myRole})`, 'info')
-        void refreshDdzPackStatus()
+        if (gamePackId === 'ddz') void refreshDdzPackStatus()
+        if (gamePackId === 'tank') void refreshTankPackStatus()
         if (isSameRoomLive) {
-          finalizeDdzReady()
+          if (gamePackId === 'tank') finalizeTankReady()
+          else finalizeDdzReady()
         }
         return
       }
@@ -3337,17 +3666,23 @@ async function mountGame(
     if (isSoloPackMount) {
       currentMode.value = 'solo'
       resetOnlineRoundTracking()
-      ddzMountIsOnline = false
-      ddzMountInitData = null
-      ddzMountRoomSnapshot = null
       if (gamePackId === 'ddz') {
+        ddzMountIsOnline = false
+        ddzMountInitData = null
+        ddzMountRoomSnapshot = null
         resetDdzSessionState(true)
+      } else if (gamePackId === 'tank') {
+        tankMountIsOnline = false
+        tankMountInitData = null
+        tankMountRoomSnapshot = null
+        resetTankSessionState()
       }
       unloadOtherGames(null)
       if (stageRef.value) stageRef.value.innerHTML = ''
       statusBanner.value = formatPackStatusBanner(gamePackId, packStatuses.value[gamePackId] ?? null, true)
       syncBodyFlags()
       addLog(`module.pack -> ${gamePackId} (offline pack view)`, 'info')
+      if (gamePackId === 'tank' && prevTankReady) void nextTick(finalizeTankReady)
       return
     }
   }
@@ -3684,6 +4019,9 @@ function handlePackStatusChange(next: PackStatus | null, packId: OfflinePackId):
   if (packId === 'ddz' && (!next || (next.state !== 'installed' && !next.installedVersion))) {
     ddzIframeReady.value = false
   }
+  if (packId === 'tank' && (!next || (next.state !== 'installed' && !next.installedVersion))) {
+    resetTankSessionState()
+  }
   if (activePackId.value !== packId || !next) return
   statusBanner.value = formatPackStatusBanner(packId, next)
 }
@@ -3770,6 +4108,9 @@ function confirmPaidUndo(): void {
 }
 
 async function buildStartInitData(gameKey: string): Promise<unknown> {
+  if (gameKey === 'tankbattle' && room.value) {
+    return buildTankInitData(room.value, tankPrefs.value)
+  }
   if (gameKey === 'doudizhu') {
     const prefs = ddzPrefs.value
     const seats = sortedMembers.value.map((m) => ({
@@ -4284,23 +4625,24 @@ async function dispatchStartOnlineGame(allowRestart: boolean): Promise<void> {
   }
   roomBusy.value = true
   try {
-    if (room.value.gameKey === 'doudizhu') {
+    if (room.value.gameKey === 'doudizhu' || room.value.gameKey === 'tankbattle') {
+      const packId = room.value.gameKey === 'tankbattle' ? 'tank' : 'ddz'
       const packsApi = window.opsdeckPlugin?.packs
       if (!packsApi) {
-        showToast('当前宿主不支持离线资源包，无法启动斗地主联机', 'warn')
+        showToast('当前宿主不支持离线资源包，无法启动联机', 'warn')
         return
       }
-      let ddzStatus = packStatuses.value.ddz ?? null
-      if (!ddzStatus || (ddzStatus.state !== 'installed' && !ddzStatus.installedVersion)) {
+      let packStatus = packStatuses.value[packId] ?? null
+      if (!packStatus || (packStatus.state !== 'installed' && !packStatus.installedVersion)) {
         try {
-          ddzStatus = await packsApi.status('ddz')
-          packStatuses.value = { ...packStatuses.value, ddz: ddzStatus }
+          packStatus = await packsApi.status(packId)
+          packStatuses.value = { ...packStatuses.value, [packId]: packStatus }
         } catch {
-          ddzStatus = null
+          packStatus = null
         }
       }
-      if (!ddzStatus || (ddzStatus.state !== 'installed' && !ddzStatus.installedVersion)) {
-        showToast('请先在单机斗地主页面安装「斗地主 · 庭院小憩离线包」后再开始联机', 'warn')
+      if (!packStatus || (packStatus.state !== 'installed' && !packStatus.installedVersion)) {
+        showToast(`请先在单机页面安装「${OFFLINE_PACKS[packId].title}」后再开始联机`, 'warn')
         return
       }
     }
@@ -4755,6 +5097,11 @@ function registerLanEvents(): void {
       }
       if (data.actionType === BOSS_STEALTH_ACTION_TYPE) {
         handleIncomingBossStealth(data)
+        return
+      }
+      if ((currentGameKey.value === 'tankbattle' || activePackId.value === 'tank') &&
+        (data.actionType === 'input' || data.actionType === 'frame' || data.actionType === 'tank_event')) {
+        handleIncomingTankAction(data)
         return
       }
       const isDdzActionType =
@@ -6384,6 +6731,26 @@ onBeforeUnmount(() => {
                       </span>
                     </div>
 
+                    <div v-if="room.gameKey === 'tankbattle'" class="ddz-lobby-config-strip">
+                      <label class="ddz-lobby-field">
+                        <span>战区地图</span>
+                        <strong class="ddz-lobby-readonly">{{ tankSeatCount(room) >= 3 ? '扩编 17×15' : '经典 13×13' }}</strong>
+                      </label>
+                      <label class="ddz-lobby-field">
+                        <span>起始关卡</span>
+                        <select v-if="isHost" :value="tankPrefs.startStage" class="ide-input mini-select" @change="onTankStageChange">
+                          <option v-for="stage in 35" :key="stage" :value="stage">第 {{ stage }} 关</option>
+                        </select>
+                        <strong v-else class="ddz-lobby-readonly">由房主设置</strong>
+                      </label>
+                      <label class="ddz-lobby-field">
+                        <span>友军冻结</span>
+                        <input v-if="isHost" type="checkbox" :checked="tankPrefs.friendlyFire" @change="onTankFriendlyFireChange" />
+                        <strong v-else class="ddz-lobby-readonly">由房主设置</strong>
+                      </label>
+                      <span v-if="packsSupported && !tankPackInstalled" class="ddz-lobby-pack-warn">未安装坦克大战离线包</span>
+                    </div>
+
                     <div class="lobby-stage-footer">
                       <template v-if="isHost">
                         <button
@@ -6417,6 +6784,25 @@ onBeforeUnmount(() => {
                   </div>
                 </div>
 
+                <div v-if="!isRoomLobbyView && activePackId === 'tank' && !room" class="tank-solo-config">
+                  <label class="ddz-lobby-field">
+                    <span>AI 队友</span>
+                    <select :value="tankPrefs.soloBots" class="ide-input mini-select" @change="onTankBotsChange">
+                      <option v-for="bots in 5" :key="bots - 1" :value="bots - 1">{{ bots - 1 }} 名</option>
+                    </select>
+                  </label>
+                  <span>{{ tankPrefs.soloBots >= 2 ? '扩编 17×15' : '经典 13×13' }}</span>
+                  <label class="ddz-lobby-field">
+                    <span>起始关卡</span>
+                    <select :value="tankPrefs.startStage" class="ide-input mini-select" @change="onTankStageChange">
+                      <option v-for="stage in 35" :key="stage" :value="stage">第 {{ stage }} 关</option>
+                    </select>
+                  </label>
+                  <label class="ddz-lobby-field">
+                    <span>友军冻结</span>
+                    <input type="checkbox" :checked="tankPrefs.friendlyFire" @change="onTankFriendlyFireChange" />
+                  </label>
+                </div>
                 <PackGameView
                   v-if="!isRoomLobbyView && activePackId"
                   ref="packViewRef"
@@ -6754,6 +7140,23 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.tank-solo-config {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 12px;
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.editor-surface > :deep(.pack-root) {
+  flex: 1;
+  height: auto;
+}
+
 .ddz-lobby-config-strip {
   display: flex;
   flex-wrap: wrap;

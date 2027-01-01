@@ -606,8 +606,12 @@ function onWindowMessage(e: MessageEvent): void {
   if (e.origin !== window.location.origin) return
   const win = iframeRef.value?.contentWindow
   if (!win || e.source !== win) return
-  const msg = e.data as { type?: unknown; packId?: unknown; data?: unknown } | null
+  const msg = e.data as { type?: unknown; source?: unknown; packId?: unknown; data?: unknown } | null
   if (!msg || typeof msg !== 'object') return
+  if (currentPackId === 'tank' && msg.source === 'tank-pack' && typeof msg.type === 'string') {
+    emit('custom-message', msg as Record<string, unknown>)
+    return
+  }
   if (msg.packId !== currentPackId) return
   if (msg.type === 'opsdeck-pack-escape') {
     emit('toggle-stealth')

@@ -1,8 +1,8 @@
-export type OfflinePackId = 'pvz1' | 'xxl' | 'ddz'
+export type OfflinePackId = 'pvz1' | 'xxl' | 'ddz' | 'tank'
 
 export interface OfflinePackConfig {
   packId: OfflinePackId
-  gameKey: 'pvz' | 'match3' | 'doudizhu'
+  gameKey: 'pvz' | 'match3' | 'doudizhu' | 'tankbattle'
   saveStorageKey: string
   saveIncludePrefixes?: readonly string[]
   saveExcludePrefixes: readonly string[]
@@ -24,7 +24,7 @@ export const OFFLINE_PACKS: Record<OfflinePackId, OfflinePackConfig> = {
     packId: 'pvz1',
     gameKey: 'pvz',
     saveStorageKey: 'pack_save_pvz1',
-    saveExcludePrefixes: ['ide_', 'xxl_'],
+    saveExcludePrefixes: ['ide_', 'xxl_', 'battle-city-ui'],
     gameName: '植物大战僵尸',
     title: '植物大战僵尸 · 原版离线包',
     iframeTitle: '植物大战僵尸离线版',
@@ -40,7 +40,7 @@ export const OFFLINE_PACKS: Record<OfflinePackId, OfflinePackConfig> = {
     gameKey: 'match3',
     saveStorageKey: 'pack_save_xxl',
     saveIncludePrefixes: ['xxl_'],
-    saveExcludePrefixes: ['ide_'],
+    saveExcludePrefixes: ['ide_', 'battle-city-ui'],
     gameName: '开心消消乐',
     title: '开心消消乐 · 离线包',
     iframeTitle: '开心消消乐离线版',
@@ -55,7 +55,7 @@ export const OFFLINE_PACKS: Record<OfflinePackId, OfflinePackConfig> = {
     packId: 'ddz',
     gameKey: 'doudizhu',
     saveStorageKey: 'pack_save_ddz',
-    saveExcludePrefixes: ['ide_'],
+    saveExcludePrefixes: ['ide_', 'battle-city-ui'],
     gameName: '斗地主',
     title: '斗地主 · 庭院小憩离线包',
     iframeTitle: '斗地主离线版',
@@ -67,13 +67,32 @@ export const OFFLINE_PACKS: Record<OfflinePackId, OfflinePackConfig> = {
     exportPrefix: 'ddz-save',
     selfHostScript: 'scripts/build-ddz-pack.mjs',
     selfHostPath: '/plugin-packs/ddz'
+  },
+  tank: {
+    packId: 'tank',
+    gameKey: 'tankbattle',
+    saveStorageKey: 'pack_save_tank',
+    saveIncludePrefixes: ['battle-city-ui'],
+    saveExcludePrefixes: ['ide_'],
+    gameName: '经典坦克大战',
+    title: '坦克大战 · 离线包',
+    iframeTitle: '坦克大战离线版',
+    fallbackLabel: '',
+    usePackLabel: '切换离线包',
+    allowFallbackClassic: false,
+    supportsOnline: true,
+    placeholderUrl: 'http://服务器地址/plugin-packs/tank',
+    exportPrefix: 'tank-save',
+    selfHostScript: 'scripts/build-tank-pack.mjs',
+    selfHostPath: '/plugin-packs/tank'
   }
 }
 
 export const PACK_ID_BY_GAME_KEY: Partial<Record<string, OfflinePackId>> = {
   pvz: 'pvz1',
   match3: 'xxl',
-  doudizhu: 'ddz'
+  doudizhu: 'ddz',
+  tankbattle: 'tank'
 }
 
 export function isPackSaveKey(packId: OfflinePackId, key: string): boolean {

@@ -599,6 +599,44 @@ export function settleMatchBeans(
 }
 
 /**
+ * 合作守鹰按已通过关卡发放小额云豆，单机和联机共用每日上限。
+ */
+export function grantCoopStageBeans(state: EconomyState, stage: number, now = Date.now()): {
+  state: EconomyState
+  delta: number
+} {
+  const next = cloneState(state)
+  ensureDailySoloWindow(next, now)
+  const safeStage = Number.isInteger(stage) ? Math.max(1, Math.min(35, stage)) : 1
+  const reward = Math.min(10, 4 + Math.floor((safeStage - 1) / 5))
+  const delta = Math.min(reward, Math.max(0, SOLO_DAILY_CAP - next.dailySoloEarned))
+  if (delta > 0) {
+    next.dailySoloEarned += delta
+    next.balance += delta
+    pushHistory(next, delta, `坦克大战第 ${safeStage} 关守鹰奖励`, now)
+  }
+  return { state: saveEconomyState(next), delta }
+}
+
+/**
+ * 合作对局只记录胜负，不使用对抗联机的云豆押注规则。
+ */
+export function recordCoopMatch(state: EconomyState, outcome: 'win' | 'loss', isOnline: boolean, now = Date.now()): EconomyState {
+  const next = cloneState(state)
+  if (isOnline) next.onlineMatches += 1
+  if (outcome === 'win') {
+    next.totalWins += 1
+    next.winStreak += 1
+    next.maxWinStreak = Math.max(next.maxWinStreak, next.winStreak)
+    next.winsByGame.tankbattle = (next.winsByGame.tankbattle ?? 0) + 1
+  } else {
+    next.winStreak = 0
+  }
+  evaluateAchievements(next, now)
+  return saveEconomyState(next)
+}
+
+/**
  * Applies a loan-related bean delta (borrow, repay, forgive, etc.).
  * Repayments whose label contains "按时" increment `onTimeRepays` and trigger achievement checks.
  */

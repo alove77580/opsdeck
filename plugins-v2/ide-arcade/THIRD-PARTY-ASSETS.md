@@ -129,3 +129,10 @@
 - **界面改动与署名保留说明**：
   - 构建适配层在 UI 样式覆写中移除了牌桌中央半透明水印（`src/dph.css` 中 `.dph-table-surface::after` 的 `Github@Forever_XK 仅供学习交流`）；
   - 上游 `LICENSE`（MPL-2.0）文件与本开源署名说明完整保留，未移除上游版权许可文件。
+
+### 坦克大战（`tank`）离线资源包 — battle-city
+
+- **来源仓库**：https://github.com/feichao93/battle-city，固定提交 `86c41c8c3c49cd27255bcf63167091d1061801fa`（v0.4.0）。
+- **许可证**：MIT；上游版权标注为 `Copyright (c) 2026 feichao93`。构建包内保留上游 `LICENSE`。
+- **构建与分发**：`scripts/build-tank-pack.mjs` 在本机拉取固定提交并应用本项目的地图、联机与界面补丁，生成独立的无压缩资源包；上游源码与音画资源不进入插件 `.opsp`。
+- **玩法边界**：1–2 人使用经典 13×13 关卡，3–5 人使用扩编 17×15 地图；旧版内置 `tankbattle.js` 已移除。

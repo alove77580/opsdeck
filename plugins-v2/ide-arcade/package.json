@@ -4,7 +4,7 @@
   "private": true,
   "license": "AGPL-3.0-only",
   "type": "module",
-  "author": "云舵官方",
+  "author": "Lethe",
   "scripts": {
     "build": "vite build",
     "dev": "vite --host 127.0.0.1 --port 1435 --strictPort",

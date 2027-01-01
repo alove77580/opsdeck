@@ -1,0 +1,1109 @@
+diff --git a/src/engine/BattleScene.ts b/src/engine/BattleScene.ts
+index adbcb36..7021e71 100644
+--- a/src/engine/BattleScene.ts
++++ b/src/engine/BattleScene.ts
+@@ -137,7 +137,8 @@ export default class BattleScene {
+   ) {
+     this.map = map
+     this.audio = audio
+-    this.remainingBots = [...botGroups]
++    const extra = Math.max(0, players.length - 2)
++    this.remainingBots = [...botGroups, ...botGroups.slice(0, Math.ceil(botGroups.length * extra / 4))]
+     this.players = players.map((state) => ({
+       state,
+       tank: null,
+@@ -147,7 +148,9 @@ export default class BattleScene {
+     }))
+     this.killInfo = players.map(() => emptyCounts(0))
+     const multi = players.length > 1
+-    this.maxBotsOnField = multi ? MAX_BOT_ON_FIELD.multi : MAX_BOT_ON_FIELD.single
++    this.maxBotsOnField = players.length <= 2
++      ? (multi ? MAX_BOT_ON_FIELD.multi : MAX_BOT_ON_FIELD.single)
++      : Math.min(10, players.length + 5)
+     this.botSpawnInterval = botSpawnInterval(stageNumber, multi)
+     this.stageNumber = stageNumber
+   }
+@@ -261,8 +264,9 @@ export default class BattleScene {
+ 
+   /** 出生点轮流使用且不检查占用，与已有坦克重叠也照样出生 */
+   private spawnBot(): void {
+-    const x = BOT_SPAWN_X[this.nextBotSpawnIndex]
+-    this.nextBotSpawnIndex = (this.nextBotSpawnIndex + 1) % BOT_SPAWN_X.length
++    const spawnXs = this.map.cols > 13 ? [0, 4, 8, 12, 16].map((col) => col * BLOCK_SIZE) : BOT_SPAWN_X
++    const x = spawnXs[this.nextBotSpawnIndex]
++    this.nextBotSpawnIndex = (this.nextBotSpawnIndex + 1) % spawnXs.length
+     const level = this.remainingBots.shift()!
+     const withPowerUp = POWER_UP_BOT_INDICES.includes(this.spawnedBotCount)
+     if (withPowerUp) {
+@@ -355,8 +359,8 @@ export default class BattleScene {
+       positions.length > 0
+         ? positions[Math.floor(random() * positions.length)]
+         : {
+-            x: (Math.floor(random() * 25) / 2) * BLOCK_SIZE,
+-            y: (Math.floor(random() * 25) / 2) * BLOCK_SIZE,
++            x: (Math.floor(random() * (2 * this.map.cols - 1)) / 2) * BLOCK_SIZE,
++            y: (Math.floor(random() * (2 * this.map.rows - 1)) / 2) * BLOCK_SIZE,
+           }
+     this.powerUps.push(new PowerUp(name, pos.x, pos.y))
+     this.audio.play('powerup_appear')
+@@ -392,7 +396,7 @@ export default class BattleScene {
+         }
+       } else {
+         // player → player（队友）：冻结 + 闪烁
+-        target.frozenTimeout = FREEZE_DURATION
++        if (this.options.friendlyFire ?? this.players.length <= 2) target.frozenTimeout = FREEZE_DURATION
+       }
+     } else {
+       // bot → player（无头盔已在 bullet 系统过滤）
+@@ -682,10 +686,10 @@ export default class BattleScene {
+ 
+   /** 不在场、没命的玩家可以向还有命的队友借一条 */
+   private lenderOf(slot: PlayerSlot): PlayerSlot | null {
+-    if (slot.tank != null || slot.flicker != null || slot.state.lives > 0) {
++    if (slot.state.isBot || slot.tank != null || slot.flicker != null || slot.state.lives > 0) {
+       return null
+     }
+-    return this.players.find((p) => p !== slot && p.state.lives > 0) ?? null
++    return this.players.find((p) => p !== slot && !p.state.isBot && p.state.lives > 0) ?? null
+   }
+ 
+   /** 双人模式：没命的玩家按开火键向队友借一条命（旧版 borrowLifeWatcher） */
+diff --git a/src/engine/GameSession.ts b/src/engine/GameSession.ts
+index b4c5568..f1da7b5 100644
+--- a/src/engine/GameSession.ts
++++ b/src/engine/GameSession.ts
+@@ -31,6 +31,8 @@ export type Pilot = 'human' | 'autopilot'
+ /** 跨关保留的玩家状态，BattleScene 持有同一引用并原地修改 */
+ export interface PlayerState {
+   control: PlayerControl
++  /** 固定的 AI 补位不能抢真人命，也不会被按键接管。 */
++  isBot: boolean
+   color: TankColor
+   spawnPos: Point
+   lives: number
+@@ -45,12 +47,14 @@ export interface PlayerState {
+   touchedThisStage: boolean
+ }
+ 
+-export type PlayerConfig = Pick<PlayerState, 'control' | 'color' | 'spawnPos'>
++export type PlayerConfig = Pick<PlayerState, 'control' | 'color' | 'spawnPos'> & { isBot?: boolean }
+ 
+ /** 开局时确定、整局不变的选项；GameSession 原样传给每一关的 BattleScene */
+ export interface SessionOptions {
+   /** Options 页的托管开关；false 时不计空闲、不托管 */
+   autopilot: boolean
++  /** 是否允许队友子弹使玩家短暂冻结。 */
++  friendlyFire?: boolean
+   /** 引擎内所有随机决策的来源；测试传 seededRandom 以便复现 */
+   random: () => number
+ }
+@@ -85,10 +89,11 @@ export default class GameSession {
+     this.stageIndex = startStageIndex
+     this.players = playerConfigs.map((config) => ({
+       ...config,
++      isBot: config.isBot ?? false,
+       lives: INITIAL_LIVES,
+       score: 0,
+       reservedTankLevel: null,
+-      pilot: 'human',
++      pilot: config.isBot ? 'autopilot' : 'human',
+       idleTime: 0,
+       touchedThisStage: false,
+     }))
+@@ -191,6 +196,10 @@ export default class GameSession {
+     const scene = this.scene
+     const counting = this.phase === 'playing' && scene != null && scene.status === 'playing'
+     this.players.forEach((player, i) => {
++      if (player.isBot) {
++        player.pilot = 'autopilot'
++        return
++      }
+       if (input.touched(player.control) || input.held(player.control)) {
+         player.pilot = 'human'
+         player.idleTime = 0
+diff --git a/src/engine/ai/defense.ts b/src/engine/ai/defense.ts
+index 5617752..fa40140 100644
+--- a/src/engine/ai/defense.ts
++++ b/src/engine/ai/defense.ts
+@@ -1,4 +1,4 @@
+-import { BLOCK_SIZE, FIELD_SIZE } from '../constants'
++import { BLOCK_SIZE, FIELD_HEIGHT, FIELD_WIDTH } from '../constants'
+ import type TerrainMap from '../map/TerrainMap'
+ import type { Point } from '../types'
+ import { digDistances, diggable, digPath, hasBricks } from './dig-path'
+@@ -13,8 +13,8 @@ function toSpot(pos: Point): number | null {
+   if (
+     pos.x < 0 ||
+     pos.y < 0 ||
+-    pos.x > FIELD_SIZE - BLOCK_SIZE ||
+-    pos.y > FIELD_SIZE - BLOCK_SIZE
++    pos.x > FIELD_WIDTH - BLOCK_SIZE ||
++    pos.y > FIELD_HEIGHT - BLOCK_SIZE
+   ) {
+     return null
+   }
+diff --git a/src/engine/ai/dig-path.ts b/src/engine/ai/dig-path.ts
+index 3e3fd88..ebdb817 100644
+--- a/src/engine/ai/dig-path.ts
++++ b/src/engine/ai/dig-path.ts
+@@ -2,7 +2,7 @@ import { BLOCK_SIZE, ITEM_SIZE_MAP } from '../constants'
+ import type TerrainMap from '../map/TerrainMap'
+ import { testCollide, type Rect } from '../physics/geometry'
+ import { BULLET_OFFSET, BULLET_WIDTH, eagleGuard } from './lane'
+-import { dirs, getCol, getRow, N, spotToTankPos } from './spots'
++import { dirs, getCol, getRow, N, SPOT_ROWS, spotToTankPos } from './spots'
+ 
+ /**
+  * 打掉一层砖（4px 深）折算成走几格：玩家子弹一发正好打掉坦克宽度的一层，
+@@ -91,9 +91,9 @@ export function digDistances(
+   start: number,
+   { layerCost = BRICK_LAYER_COST, avoid, extraCost }: DigOptions = {},
+ ): DigGraph {
+-  const dist = new Float64Array(N * N).fill(Infinity)
+-  const prev = new Int32Array(N * N).fill(-1)
+-  const passable = new Int8Array(N * N).fill(-1)
++  const dist = new Float64Array(N * SPOT_ROWS).fill(Infinity)
++  const prev = new Int32Array(N * SPOT_ROWS).fill(-1)
++  const passable = new Int8Array(N * SPOT_ROWS).fill(-1)
+   const canStand = (t: number) => {
+     if (passable[t] === -1) passable[t] = diggable(map, t) && !avoid?.(t) ? 1 : 0
+     return passable[t] === 1
+diff --git a/src/engine/ai/eagle-threat.ts b/src/engine/ai/eagle-threat.ts
+index 8ca6f5b..d715478 100644
+--- a/src/engine/ai/eagle-threat.ts
++++ b/src/engine/ai/eagle-threat.ts
+@@ -4,7 +4,7 @@ import { moveSpeed } from '../values'
+ import type { AIContext } from './controller'
+ import { RelativePosition } from './env'
+ import { scanLane } from './lane'
+-import { dirs, getTankSpot, N, spotToTankPos } from './spots'
++import { dirs, getTankSpot, N, SPOT_ROWS, spotToTankPos } from './spots'
+ 
+ /** 打到老鹰之前最多要打穿几层砖，再多 bot 基本打不动 */
+ const MAX_BRICKS = 3
+@@ -18,7 +18,7 @@ export function eagleFireSpots(ctx: AIContext): number[] {
+   const eagle = ctx.map.eagle
+   if (eagle == null || ctx.map.eagleBroken) return []
+   const result: number[] = []
+-  for (let t = 0; t < N * N; t += 1) {
++  for (let t = 0; t < N * SPOT_ROWS; t += 1) {
+     if (!ctx.spots[t]?.canPass) continue
+     const pos = spotToTankPos(t)
+     const rel = new RelativePosition(pos, eagle)
+@@ -35,7 +35,7 @@ export function eagleFireSpots(ctx: AIContext): number[] {
+ 
+ /** 每个 spot 走到最近的开火位要几步（每步 8px） */
+ export function eagleReachSteps(ctx: AIContext): Int32Array {
+-  const dist = new Int32Array(N * N).fill(-1)
++  const dist = new Int32Array(N * SPOT_ROWS).fill(-1)
+   let frontier = eagleFireSpots(ctx)
+   for (const t of frontier) dist[t] = 0
+   let step = 0
+diff --git a/src/engine/ai/env.ts b/src/engine/ai/env.ts
+index be57788..967bd49 100644
+--- a/src/engine/ai/env.ts
++++ b/src/engine/ai/env.ts
+@@ -1,4 +1,4 @@
+-import { BLOCK_SIZE, FIELD_SIZE, ITEM_SIZE_MAP, TANK_SIZE } from '../constants'
++import { BLOCK_SIZE, FIELD_HEIGHT, FIELD_WIDTH, ITEM_SIZE_MAP, TANK_SIZE } from '../constants'
+ import type Tank from '../entities/Tank'
+ import type TerrainMap from '../map/TerrainMap'
+ import { getDirectionInfo, type Rect } from '../physics/geometry'
+@@ -96,9 +96,9 @@ function aheadLength(
+     const rect = movedTankRect(tank, axis, delta * step * size)
+     if (
+       rect.x + rect.width <= 0 ||
+-      rect.x >= FIELD_SIZE ||
++      rect.x >= FIELD_WIDTH ||
+       rect.y + rect.height <= 0 ||
+-      rect.y >= FIELD_SIZE
++      rect.y >= FIELD_HEIGHT
+     ) {
+       return Infinity
+     }
+@@ -129,9 +129,9 @@ function lookAhead(map: TerrainMap, tank: Tank, direction: Direction): BarrierIn
+   if (brickLen === Infinity && steelLen === Infinity && riverLen === Infinity) {
+     let border: number
+     if (direction === 'up') border = tank.y
+-    else if (direction === 'down') border = FIELD_SIZE - tank.y - TANK_SIZE
++    else if (direction === 'down') border = FIELD_HEIGHT - tank.y - TANK_SIZE
+     else if (direction === 'left') border = tank.x
+-    else border = FIELD_SIZE - tank.x - TANK_SIZE
++    else border = FIELD_WIDTH - tank.x - TANK_SIZE
+     return { type: 'border', length: border }
+   } else if (steelLen <= brickLen && steelLen <= riverLen) {
+     return { type: 'steel', length: steelLen }
+diff --git a/src/engine/ai/lane.ts b/src/engine/ai/lane.ts
+index 971729b..e3ff86b 100644
+--- a/src/engine/ai/lane.ts
++++ b/src/engine/ai/lane.ts
+@@ -1,4 +1,4 @@
+-import { BLOCK_SIZE, FIELD_SIZE, ITEM_SIZE_MAP, TANK_SIZE } from '../constants'
++import { BLOCK_SIZE, FIELD_HEIGHT, FIELD_WIDTH, ITEM_SIZE_MAP, TANK_SIZE } from '../constants'
+ import type Tank from '../entities/Tank'
+ import type TerrainMap from '../map/TerrainMap'
+ import { getDirectionInfo, testCollide, type Rect } from '../physics/geometry'
+@@ -61,11 +61,11 @@ function edgeDistance(pos: Point, direction: Direction): number {
+     case 'up':
+       return pos.y
+     case 'down':
+-      return FIELD_SIZE - pos.y - TANK_SIZE
++      return FIELD_HEIGHT - pos.y - TANK_SIZE
+     case 'left':
+       return pos.x
+     case 'right':
+-      return FIELD_SIZE - pos.x - TANK_SIZE
++      return FIELD_WIDTH - pos.x - TANK_SIZE
+   }
+ }
+ 
+diff --git a/src/engine/ai/self-defense.ts b/src/engine/ai/self-defense.ts
+index 452ac6a..3de8f3f 100644
+--- a/src/engine/ai/self-defense.ts
++++ b/src/engine/ai/self-defense.ts
+@@ -1,4 +1,4 @@
+-import { BLOCK_SIZE, BULLET_SIZE, FIELD_SIZE, TANK_SIZE } from '../constants'
++import { BLOCK_SIZE, BULLET_SIZE, FIELD_HEIGHT, FIELD_WIDTH, TANK_SIZE } from '../constants'
+ import type Bullet from '../entities/Bullet'
+ import type Tank from '../entities/Tank'
+ import type TerrainMap from '../map/TerrainMap'
+@@ -15,7 +15,7 @@ import type { Direction, Input, Point } from '../types'
+ import { bulletLimit, moveSpeed } from '../values'
+ import type { AIContext } from './controller'
+ import { BULLET_OFFSET, openLane } from './lane'
+-import { N, spotToTankPos } from './spots'
++import { N, SPOT_ROWS, spotToTankPos } from './spots'
+ 
+ /** 来弹这么久以内会打中才处理 */
+ const THREAT_HORIZON = 600
+@@ -124,11 +124,11 @@ export function stepsIntoBullet(tank: Tank, ctx: AIContext): boolean {
+ 
+ /** 每个 spot 暴露在 bot 炮口射线里的代价，按 bot 剩余血量算：armor 要挨 4 发，最不该站到它前面 */
+ export function exposureCosts(ctx: AIContext): Float64Array {
+-  const costs = new Float64Array(N * N)
++  const costs = new Float64Array(N * SPOT_ROWS)
+   for (const bot of ctx.tanks) {
+     const lane = bot.side === 'bot' ? aimLane(ctx, bot, AIM_RANGE) : null
+     if (lane == null) continue
+-    for (let t = 0; t < N * N; t += 1) {
++    for (let t = 0; t < N * SPOT_ROWS; t += 1) {
+       if (testCollide(lane, tankRectAt(spotToTankPos(t)), -EPS)) costs[t] += EXPOSURE_COST * bot.hp
+     }
+   }
+@@ -173,8 +173,8 @@ function canShift(tank: Tank, ctx: AIContext, pos: Point, cross: 'x' | 'y', amou
+   if (
+     swept.x < 0 ||
+     swept.y < 0 ||
+-    swept.x + swept.width > FIELD_SIZE ||
+-    swept.y + swept.height > FIELD_SIZE
++    swept.x + swept.width > FIELD_WIDTH ||
++    swept.y + swept.height > FIELD_HEIGHT
+   ) {
+     return false
+   }
+diff --git a/src/engine/ai/spots.ts b/src/engine/ai/spots.ts
+index 7f37cf3..a156cae 100644
+--- a/src/engine/ai/spots.ts
++++ b/src/engine/ai/spots.ts
+@@ -2,8 +2,9 @@ import type Bullet from '../entities/Bullet'
+ import type TerrainMap from '../map/TerrainMap'
+ import type { Point } from '../types'
+ 
+-/** spot graph 为 26×26（每格 8px），坦克 16×16 居中于某个 spot */
+-export const N = 26
++/** spot 图按战场宽高分别计算，索引步长始终是列数。 */
++export let N = 26
++export let SPOT_ROWS = 26
+ 
+ export const getRow = (t: number): number => Math.floor(t / N)
+ export const getCol = (t: number): number => t % N
+@@ -11,7 +12,7 @@ export const getCol = (t: number): number => t % N
+ export const left = (t: number): number | null => (getCol(t) === 0 ? null : t - 1)
+ export const right = (t: number): number | null => (getCol(t) === N - 1 ? null : t + 1)
+ export const up = (t: number): number | null => (getRow(t) === 0 ? null : t - N)
+-export const down = (t: number): number | null => (getRow(t) === N - 1 ? null : t + N)
++export const down = (t: number): number | null => (getRow(t) === SPOT_ROWS - 1 ? null : t + N)
+ 
+ export type DirFn = (t: number) => number | null
+ export const dirs: DirFn[] = [left, right, up, down]
+@@ -58,8 +59,10 @@ const PASS_THRESHOLD = -0.01
+ 
+ /** 构建整张 spot 图的可通行性（随地形变动需重建） */
+ export function buildSpots(map: TerrainMap): Spot[] {
+-  const spots: Spot[] = new Array(N * N)
+-  for (let row = 0; row < N; row += 1) {
++  N = map.cols * 2
++  SPOT_ROWS = map.rows * 2
++  const spots: Spot[] = new Array(N * SPOT_ROWS)
++  for (let row = 0; row < SPOT_ROWS; row += 1) {
+     for (let col = 0; col < N; col += 1) {
+       const t = row * N + col
+       if (row === 0 || col === 0) {
+diff --git a/src/engine/ai/teammate-brain.ts b/src/engine/ai/teammate-brain.ts
+index 87296cc..7558958 100644
+--- a/src/engine/ai/teammate-brain.ts
++++ b/src/engine/ai/teammate-brain.ts
+@@ -1,4 +1,4 @@
+-import { BLOCK_SIZE, FIELD_SIZE } from '../constants'
++import { BLOCK_SIZE, FIELD_WIDTH } from '../constants'
+ import type PowerUp from '../entities/PowerUp'
+ import type Tank from '../entities/Tank'
+ import type TerrainMap from '../map/TerrainMap'
+@@ -26,7 +26,7 @@ import {
+   incomingBullet,
+   stepsIntoBullet,
+ } from './self-defense'
+-import { N, spotToTankPos } from './spots'
++import { N, SPOT_ROWS, spotToTankPos } from './spots'
+ 
+ const REPLAN_INTERVAL = 300
+ /** bot 这么久（ms）以内能走到打得到老鹰的位置，就优先打它 */
+@@ -89,7 +89,7 @@ function tankRectAt(t: number) {
+ /** 停在这些 spot 上能吃到道具 */
+ function spotsOn(powerUp: PowerUp): number[] {
+   const spots: number[] = []
+-  for (let t = 0; t < N * N; t += 1) {
++  for (let t = 0; t < N * SPOT_ROWS; t += 1) {
+     if (testCollide(powerUp.rect(), tankRectAt(t), -0.5)) spots.push(t)
+   }
+   return spots
+@@ -100,7 +100,7 @@ function nearest(graph: DigGraph, spots: number[]): number {
+ }
+ 
+ function sidePenalty(pos: Point, side: number): number {
+-  const center = pos.x + BLOCK_SIZE / 2 - FIELD_SIZE / 2
++  const center = pos.x + BLOCK_SIZE / 2 - FIELD_WIDTH / 2
+   return side !== 0 && Math.sign(center) === -side ? SIDE_PENALTY : 0
+ }
+ 
+@@ -259,7 +259,7 @@ export default class TeammateBrain implements TankController {
+       .filter((t) => t !== tank && t.alive && testCollide(t.rect(), front, -0.01))
+       .map((t) => t.rect())
+     const rects = blockers.length > 0 ? blockers : [front]
+-    for (let t = 0; t < N * N; t += 1) {
++    for (let t = 0; t < N * SPOT_ROWS; t += 1) {
+       if (rects.some((rect) => testCollide(rect, tankRectAt(t), -0.01))) {
+         this.avoided.set(t, ctx.time + AVOID_DURATION)
+       }
+@@ -327,7 +327,7 @@ export default class TeammateBrain implements TankController {
+     const dangerous = (bot: Tank) => eagleReachTime(bot, reach) <= EAGLE_THREAT_TIME
+     this.eagleThreatened = bots.some(dangerous)
+     const goals: Goal[] = []
+-    for (let t = 0; t < N * N && bots.length > 0; t += 1) {
++    for (let t = 0; t < N * SPOT_ROWS && bots.length > 0; t += 1) {
+       if (graph.dist[t] === Infinity) continue
+       const pos = spotToTankPos(t)
+       // 和别的坦克重叠的格子站不上去；自己脚下这格除外（bot 出生时可能叠在玩家身上）
+@@ -357,16 +357,20 @@ export default class TeammateBrain implements TankController {
+       return []
+     }
+     const humanPlaying = ctx.players.some((p, i) => p != null && ctx.pilots[i] === 'human')
+-    const mate = ctx.players.find((p) => p != null && p !== tank && p.alive)
+-    const mateStart = humanPlaying || mate == null ? null : startSpot(ctx.map, mate)
+-    const mateGraph = mateStart == null ? null : digDistances(ctx.map, mateStart)
++    const mateGraphs = humanPlaying
++      ? []
++      : ctx.players
++          .filter((p): p is Tank => p != null && p !== tank && p.alive)
++          .map((mate) => startSpot(ctx.map, mate))
++          .filter((spot): spot is number => spot != null)
++          .map((spot) => digDistances(ctx.map, spot))
+     const goals: Goal[] = []
+     for (const powerUp of powerUps) {
+       const spots = spotsOn(powerUp)
+       let bonus = humanPlaying ? POWER_UP_BONUS.withHuman : POWER_UP_BONUS.eager
+-      if (mateGraph != null) {
++      if (mateGraphs.length > 0) {
+         const mine = nearest(graph, spots)
+-        const theirs = nearest(mateGraph, spots)
++        const theirs = Math.min(...mateGraphs.map((mateGraph) => nearest(mateGraph, spots)))
+         const nearer = mine < theirs || (mine === theirs && ctx.players.indexOf(tank) === 0)
+         // 两个托管时只有近的那个去拿，不然两个会一起跑过去抢
+         if (!nearer) continue
+@@ -410,7 +414,7 @@ export default class TeammateBrain implements TankController {
+         ? { x: eagle.x, y: eagle.y - 1.5 * BLOCK_SIZE }
+         : { x: eagle.x + side * 1.5 * BLOCK_SIZE, y: eagle.y }
+     const goals: Goal[] = []
+-    for (let t = 0; t < N * N; t += 1) {
++    for (let t = 0; t < N * SPOT_ROWS; t += 1) {
+       if (graph.dist[t] === Infinity) continue
+       const pos = spotToTankPos(t)
+       const offset = (Math.abs(pos.x - target.x) + Math.abs(pos.y - target.y)) / 8
+@@ -424,6 +428,7 @@ export default class TeammateBrain implements TankController {
+     if (ctx.players.filter((p) => p != null).length < 2) {
+       return 0
+     }
+-    return ctx.players.indexOf(tank) === 0 ? -1 : 1
++    const seat = ctx.players.indexOf(tank)
++    return [-1, 1, -1, 1, 0][seat] ?? 0
+   }
+ }
+diff --git a/src/engine/constants.ts b/src/engine/constants.ts
+index a86344e..fe5b883 100644
+--- a/src/engine/constants.ts
++++ b/src/engine/constants.ts
+@@ -11,6 +11,11 @@ export const TANK_SIZE = BLOCK_SIZE
+ export const FIELD_BLOCK_SIZE = 13
+ /** 战场的大小（208px × 208px） */
+ export const FIELD_SIZE = BLOCK_SIZE * FIELD_BLOCK_SIZE
++/** 当前对局地图尺寸；经典关卡保持 13×13。 */
++export let FIELD_COLUMNS = 13
++export let FIELD_ROWS = 13
++export let FIELD_WIDTH = FIELD_SIZE
++export let FIELD_HEIGHT = FIELD_SIZE
+ /** 子弹的大小 */
+ export const BULLET_SIZE = 3
+ /** 摧毁 steel 所需的最低子弹 power 值 */
+@@ -19,8 +24,8 @@ export const STEEL_POWER = 3
+ /** 渲染缩放倍数 */
+ export const ZOOM_LEVEL = 2
+ /** 屏幕逻辑尺寸（含右侧 HUD 区，16×15 block） */
+-export const SCREEN_WIDTH = 16 * BLOCK_SIZE
+-export const SCREEN_HEIGHT = 15 * BLOCK_SIZE
++export let SCREEN_WIDTH = 16 * BLOCK_SIZE
++export let SCREEN_HEIGHT = 15 * BLOCK_SIZE
+ 
+ /**
+  * 坦克配色方案：黄 / 绿 / 银 / 红。
+@@ -31,6 +36,9 @@ export const TANK_COLOR_SCHEMES: Record<TankColor, { a: string; b: string; c: st
+   green: { a: '#B5F7CE', b: '#008C31', c: '#005200' },
+   silver: { a: '#FFFFFF', b: '#ADADAD', c: '#00424A' },
+   red: { a: '#FFFFFF', b: '#B53121', c: '#5A007B' },
++  cyan: { a: '#D8FFFF', b: '#13B6D5', c: '#176B80' },
++  coral: { a: '#FFF0EB', b: '#EF7085', c: '#8A3457' },
++  purple: { a: '#F6E6FF', b: '#A26DD7', c: '#52377F' },
+ }
+ 
+ /** 击杀坦克得分 */
+@@ -57,7 +65,25 @@ export const N_MAP = {
+   RIVER: FIELD_SIZE / ITEM_SIZE_MAP.RIVER, // 13
+   SNOW: FIELD_SIZE / ITEM_SIZE_MAP.SNOW, // 13
+   FOREST: FIELD_SIZE / ITEM_SIZE_MAP.FOREST, // 13
+-} as const
++}
++
++/** 每次装载关卡前更新横纵维度，避免把 17×15 当作正方形索引。 */
++export function configureField(cols: number, rows: number): void {
++  if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 13 || rows < 13 || cols > 17 || rows > 15) {
++    throw new Error(`Invalid field dimensions: ${cols}x${rows}`)
++  }
++  FIELD_COLUMNS = cols
++  FIELD_ROWS = rows
++  FIELD_WIDTH = cols * BLOCK_SIZE
++  FIELD_HEIGHT = rows * BLOCK_SIZE
++  SCREEN_WIDTH = (cols + 3) * BLOCK_SIZE
++  SCREEN_HEIGHT = (rows + 2) * BLOCK_SIZE
++  N_MAP.BRICK = cols * 4
++  N_MAP.STEEL = cols * 2
++  N_MAP.RIVER = cols
++  N_MAP.SNOW = cols
++  N_MAP.FOREST = cols
++}
+ 
+ export const TANK_LEVELS: TankLevel[] = ['basic', 'fast', 'power', 'armor']
+ 
+@@ -67,6 +93,15 @@ export const PLAYER_SPAWN_POS = {
+   player2: { x: 8 * BLOCK_SIZE, y: 12 * BLOCK_SIZE },
+ } as const
+ 
++/** 扩编地图避开老鹰及其护城河的五个出生位。 */
++export const PLAYER_SPAWN_POS_SQUAD = [
++  { x: 6 * BLOCK_SIZE, y: 14 * BLOCK_SIZE },
++  { x: 10 * BLOCK_SIZE, y: 14 * BLOCK_SIZE },
++  { x: 2 * BLOCK_SIZE, y: 14 * BLOCK_SIZE },
++  { x: 14 * BLOCK_SIZE, y: 14 * BLOCK_SIZE },
++  { x: 8 * BLOCK_SIZE, y: 11 * BLOCK_SIZE },
++] as const
++
+ /** 每累计 10000 分 +1 命 */
+ export const LIFE_BONUS_SCORE = 10000
+ 
+diff --git a/src/engine/map/TerrainMap.ts b/src/engine/map/TerrainMap.ts
+index 2c35098..a6a59d7 100644
+--- a/src/engine/map/TerrainMap.ts
++++ b/src/engine/map/TerrainMap.ts
+@@ -1,4 +1,4 @@
+-import { ITEM_SIZE_MAP, N_MAP } from '../constants'
++import { BLOCK_SIZE, ITEM_SIZE_MAP } from '../constants'
+ import { testCollide, type Rect } from '../physics/geometry'
+ import type { Point } from '../types'
+ import { parseStage, type ParsedStage } from './parseStage'
+@@ -10,6 +10,14 @@ import type { RawStageConfig } from '../types'
+  * P1 仅做只读查询/遍历；破坏逻辑（子弹打砖/钢）留待 P3。
+  */
+ export default class TerrainMap {
++  readonly cols: number
++  readonly rows: number
++  readonly width: number
++  readonly height: number
++  readonly brickCols: number
++  readonly brickRows: number
++  readonly steelCols: number
++  readonly steelRows: number
+   readonly bricks: boolean[]
+   readonly steels: boolean[]
+   readonly rivers: boolean[]
+@@ -22,6 +30,14 @@ export default class TerrainMap {
+   version = 0
+ 
+   constructor(parsed: ParsedStage) {
++    this.cols = parsed.cols
++    this.rows = parsed.rows
++    this.width = parsed.cols * BLOCK_SIZE
++    this.height = parsed.rows * BLOCK_SIZE
++    this.brickCols = parsed.cols * 4
++    this.brickRows = parsed.rows * 4
++    this.steelCols = parsed.cols * 2
++    this.steelRows = parsed.rows * 2
+     this.bricks = parsed.bricks
+     this.steels = parsed.steels
+     this.rivers = parsed.rivers
+@@ -51,19 +67,19 @@ export default class TerrainMap {
+   }
+ 
+   forEachBrick(fn: (x: number, y: number, index: number) => void): void {
+-    this.forEachCell(this.bricks, N_MAP.BRICK, ITEM_SIZE_MAP.BRICK, fn)
++    this.forEachCell(this.bricks, this.brickCols, ITEM_SIZE_MAP.BRICK, fn)
+   }
+ 
+   forEachSteel(fn: (x: number, y: number, index: number) => void): void {
+-    this.forEachCell(this.steels, N_MAP.STEEL, ITEM_SIZE_MAP.STEEL, fn)
++    this.forEachCell(this.steels, this.steelCols, ITEM_SIZE_MAP.STEEL, fn)
+   }
+ 
+   forEachRiver(fn: (x: number, y: number, index: number) => void): void {
+-    this.forEachCell(this.rivers, N_MAP.RIVER, ITEM_SIZE_MAP.RIVER, fn)
++    this.forEachCell(this.rivers, this.cols, ITEM_SIZE_MAP.RIVER, fn)
+   }
+ 
+   forEachSnow(fn: (x: number, y: number, index: number) => void): void {
+-    this.forEachCell(this.snows, N_MAP.SNOW, ITEM_SIZE_MAP.SNOW, fn)
++    this.forEachCell(this.snows, this.cols, ITEM_SIZE_MAP.SNOW, fn)
+   }
+ 
+   /** 像素坐标所在的 16×16 格是否为雪地（冰面）；越界返回 false */
+@@ -71,12 +87,12 @@ export default class TerrainMap {
+     const size = ITEM_SIZE_MAP.SNOW
+     const col = Math.floor(px / size)
+     const row = Math.floor(py / size)
+-    if (col < 0 || col >= N_MAP.SNOW || row < 0 || row >= N_MAP.SNOW) return false
+-    return this.snows[row * N_MAP.SNOW + col]
++    if (col < 0 || col >= this.cols || row < 0 || row >= this.rows) return false
++    return this.snows[row * this.cols + col]
+   }
+ 
+   forEachForest(fn: (x: number, y: number, index: number) => void): void {
+-    this.forEachCell(this.forests, N_MAP.FOREST, ITEM_SIZE_MAP.FOREST, fn)
++    this.forEachCell(this.forests, this.cols, ITEM_SIZE_MAP.FOREST, fn)
+   }
+ 
+   /**
+@@ -86,6 +102,7 @@ export default class TerrainMap {
+   private collideCells(
+     cells: boolean[],
+     n: number,
++    rows: number,
+     size: number,
+     rect: Rect,
+     threshold: number,
+@@ -93,7 +110,7 @@ export default class TerrainMap {
+     const col1 = Math.max(0, Math.floor(rect.x / size))
+     const col2 = Math.min(n - 1, Math.floor((rect.x + rect.width) / size))
+     const row1 = Math.max(0, Math.floor(rect.y / size))
+-    const row2 = Math.min(n - 1, Math.floor((rect.y + rect.height) / size))
++    const row2 = Math.min(rows - 1, Math.floor((rect.y + rect.height) / size))
+     for (let row = row1; row <= row2; row += 1) {
+       for (let col = col1; col <= col2; col += 1) {
+         if (cells[row * n + col]) {
+@@ -109,26 +126,26 @@ export default class TerrainMap {
+ 
+   /** rect 是否撞上砖块（可被破坏） */
+   collideBrick(rect: Rect, threshold: number): boolean {
+-    return this.collideCells(this.bricks, N_MAP.BRICK, ITEM_SIZE_MAP.BRICK, rect, threshold)
++    return this.collideCells(this.bricks, this.brickCols, this.brickRows, ITEM_SIZE_MAP.BRICK, rect, threshold)
+   }
+ 
+   /** rect 是否撞上钢块 */
+   collideSteel(rect: Rect, threshold: number): boolean {
+-    return this.collideCells(this.steels, N_MAP.STEEL, ITEM_SIZE_MAP.STEEL, rect, threshold)
++    return this.collideCells(this.steels, this.steelCols, this.steelRows, ITEM_SIZE_MAP.STEEL, rect, threshold)
+   }
+ 
+   /** rect 是否撞上河流（坦克不可通行，子弹可飞过） */
+   collideRiver(rect: Rect, threshold: number): boolean {
+-    return this.collideCells(this.rivers, N_MAP.RIVER, ITEM_SIZE_MAP.RIVER, rect, threshold)
++    return this.collideCells(this.rivers, this.cols, this.rows, ITEM_SIZE_MAP.RIVER, rect, threshold)
+   }
+ 
+   /** 收集 rect 覆盖范围内、被点亮的子格索引 */
+-  private collectIndices(cells: boolean[], n: number, size: number, rect: Rect): number[] {
++  private collectIndices(cells: boolean[], n: number, rows: number, size: number, rect: Rect): number[] {
+     const result: number[] = []
+     const col1 = Math.max(0, Math.floor(rect.x / size))
+     const col2 = Math.min(n - 1, Math.floor((rect.x + rect.width) / size))
+     const row1 = Math.max(0, Math.floor(rect.y / size))
+-    const row2 = Math.min(n - 1, Math.floor((rect.y + rect.height) / size))
++    const row2 = Math.min(rows - 1, Math.floor((rect.y + rect.height) / size))
+     for (let row = row1; row <= row2; row += 1) {
+       for (let col = col1; col <= col2; col += 1) {
+         const t = row * n + col
+@@ -142,25 +159,25 @@ export default class TerrainMap {
+ 
+   /** rect 内被点亮的砖块子格索引 */
+   brickIndicesIn(rect: Rect): number[] {
+-    return this.collectIndices(this.bricks, N_MAP.BRICK, ITEM_SIZE_MAP.BRICK, rect)
++    return this.collectIndices(this.bricks, this.brickCols, this.brickRows, ITEM_SIZE_MAP.BRICK, rect)
+   }
+ 
+   /** rect 内被点亮的钢块子格索引 */
+   steelIndicesIn(rect: Rect): number[] {
+-    return this.collectIndices(this.steels, N_MAP.STEEL, ITEM_SIZE_MAP.STEEL, rect)
++    return this.collectIndices(this.steels, this.steelCols, this.steelRows, ITEM_SIZE_MAP.STEEL, rect)
+   }
+ 
+   /** 砖块子格索引对应的像素矩形 */
+   brickRectAt(t: number): Rect {
+     const size = ITEM_SIZE_MAP.BRICK
+-    const n = N_MAP.BRICK
++    const n = this.brickCols
+     return { x: (t % n) * size, y: Math.floor(t / n) * size, width: size, height: size }
+   }
+ 
+   /** 钢块子格索引对应的像素矩形 */
+   steelRectAt(t: number): Rect {
+     const size = ITEM_SIZE_MAP.STEEL
+-    const n = N_MAP.STEEL
++    const n = this.steelCols
+     return { x: (t % n) * size, y: Math.floor(t / n) * size, width: size, height: size }
+   }
+ 
+@@ -198,12 +215,12 @@ export default class TerrainMap {
+   }
+ 
+   /** 收集 rect 覆盖范围内的全部子格索引（不论是否点亮） */
+-  private rangeIndices(n: number, size: number, rect: Rect): number[] {
++  private rangeIndices(n: number, rows: number, size: number, rect: Rect): number[] {
+     const result: number[] = []
+     const col1 = Math.max(0, Math.floor(rect.x / size))
+     const col2 = Math.min(n - 1, Math.floor((rect.x + rect.width) / size))
+     const row1 = Math.max(0, Math.floor(rect.y / size))
+-    const row2 = Math.min(n - 1, Math.floor((rect.y + rect.height) / size))
++    const row2 = Math.min(rows - 1, Math.floor((rect.y + rect.height) / size))
+     for (let row = row1; row <= row2; row += 1) {
+       for (let col = col1; col <= col2; col += 1) {
+         result.push(row * n + col)
+@@ -227,21 +244,21 @@ export default class TerrainMap {
+     const box: Rect = { x: this.eagle.x - 8, y: this.eagle.y - 8, width: 31, height: 31 }
+ 
+     if (mode === 'steel') {
+-      for (const t of this.rangeIndices(N_MAP.STEEL, ITEM_SIZE_MAP.STEEL, box)) {
++      for (const t of this.rangeIndices(this.steelCols, this.steelRows, ITEM_SIZE_MAP.STEEL, box)) {
+         if (!this.cellOverlaps(this.steelRectAt(t), excludes)) {
+           this.steels[t] = true
+         }
+       }
+-      for (const t of this.rangeIndices(N_MAP.BRICK, ITEM_SIZE_MAP.BRICK, box)) {
++      for (const t of this.rangeIndices(this.brickCols, this.brickRows, ITEM_SIZE_MAP.BRICK, box)) {
+         this.bricks[t] = false
+       }
+     } else {
+-      for (const t of this.rangeIndices(N_MAP.BRICK, ITEM_SIZE_MAP.BRICK, box)) {
++      for (const t of this.rangeIndices(this.brickCols, this.brickRows, ITEM_SIZE_MAP.BRICK, box)) {
+         if (!this.cellOverlaps(this.brickRectAt(t), excludes)) {
+           this.bricks[t] = true
+         }
+       }
+-      for (const t of this.rangeIndices(N_MAP.STEEL, ITEM_SIZE_MAP.STEEL, box)) {
++      for (const t of this.rangeIndices(this.steelCols, this.steelRows, ITEM_SIZE_MAP.STEEL, box)) {
+         this.steels[t] = false
+       }
+     }
+diff --git a/src/engine/map/expandStage.ts b/src/engine/map/expandStage.ts
+new file mode 100644
+index 0000000..2842480
+--- /dev/null
++++ b/src/engine/map/expandStage.ts
+@@ -0,0 +1,25 @@
++// 作者：赵孔斌；创建日期：2027-01-01。
++import type { RawStageConfig } from '../types'
++
++/** 保留原关卡核心，并在两侧和上方补出五人协作通道。 */
++export function expandStageForSquad(stage: RawStageConfig): RawStageConfig {
++  if (stage.map.length !== 13) return stage
++  const original = stage.map.map((line) => line.trim().split(/\s+/))
++  if (original.some((line) => line.length !== 13)) throw new Error('Invalid classic stage')
++  const map: string[][] = Array.from({ length: 15 }, (_, row) =>
++    Array.from({ length: 17 }, (_, col) => {
++      if (row < 2) return col % 4 === 1 ? 'Bf' : 'X'
++      if (col < 2 || col >= 15) return row % 4 === 1 ? 'B3' : 'X'
++      return original[row - 2][col - 2]
++    }),
++  )
++  // 五个出生点及前方留出安全通道，避免原地图砖块卡住坦克。
++  for (const [col, row] of [[6, 14], [10, 14], [2, 14], [14, 14], [8, 11]]) {
++    for (let y = Math.max(0, row - 1); y <= row; y += 1) map[y][col] = 'X'
++  }
++  return { ...stage, map: map.map((line) => line.join(' ')) }
++}
++
++export function expandStagesForSquad(stages: RawStageConfig[]): RawStageConfig[] {
++  return stages.map(expandStageForSquad)
++}
+diff --git a/src/engine/map/parseStage.ts b/src/engine/map/parseStage.ts
+index 294f0e8..6f4b216 100644
+--- a/src/engine/map/parseStage.ts
++++ b/src/engine/map/parseStage.ts
+@@ -1,7 +1,9 @@
+-import { BLOCK_SIZE, FIELD_BLOCK_SIZE, N_MAP } from '../constants'
++import { BLOCK_SIZE, configureField, N_MAP } from '../constants'
+ import type { BotGroupConfig, Point, RawStageConfig, TankLevel } from '../types'
+ 
+ export interface ParsedStage {
++  cols: number
++  rows: number
+   name: string
+   difficulty: 1 | 2 | 3 | 4
+   /** 52×52 子格，true 表示该 4px 砖块存在 */
+@@ -40,10 +42,10 @@ export function parseBrickBits(str: string): number {
+ }
+ 
+ /** 把一个砖块 block 的 16bit 展开为 52×52 网格里被点亮的子格索引 */
+-function fillBrick(bricks: boolean[], row: number, col: number, bits: number): void {
++function fillBrick(bricks: boolean[], row: number, col: number, bits: number, n: number): void {
+   const brickRow = 4 * row
+   const brickCol = 4 * col
+-  const N = N_MAP.BRICK // 52
++  const N = n
+ 
+   const set = (r: number, c: number) => {
+     bricks[r * N + c] = true
+@@ -75,8 +77,8 @@ function fillBrick(bricks: boolean[], row: number, col: number, bits: number): v
+ }
+ 
+ /** 把一个钢块 block 的 4bit 展开为 26×26 网格里被点亮的子格索引 */
+-function fillSteel(steels: boolean[], row: number, col: number, bits: number): void {
+-  const N = N_MAP.STEEL // 26
++function fillSteel(steels: boolean[], row: number, col: number, bits: number, n: number): void {
++  const N = n
+   if (bits & 0b0001) steels[2 * row * N + 2 * col] = true
+   if (bits & 0b0010) steels[2 * row * N + 2 * col + 1] = true
+   if (bits & 0b0100) steels[(2 * row + 1) * N + 2 * col] = true
+@@ -89,28 +91,33 @@ function fillSteel(steels: boolean[], row: number, col: number, bits: number): v
+  * 类型：X 空 / B 砖 / T 钢 / R 河 / S 雪 / F 森林 / E 老鹰
+  */
+ export function parseStageMap(map: string[]): Omit<ParsedStage, 'name' | 'difficulty' | 'bots'> {
+-  const bricks = new Array<boolean>(N_MAP.BRICK ** 2).fill(false)
+-  const steels = new Array<boolean>(N_MAP.STEEL ** 2).fill(false)
+-  const rivers = new Array<boolean>(N_MAP.RIVER ** 2).fill(false)
+-  const snows = new Array<boolean>(N_MAP.SNOW ** 2).fill(false)
+-  const forests = new Array<boolean>(N_MAP.FOREST ** 2).fill(false)
++  const rows = map.length
++  const cols = map[0]?.trim().split(/\s+/).length ?? 0
++  configureField(cols, rows)
++  const lines = map.map((line) => line.toLowerCase().trim().split(/\s+/))
++  if (lines.some((line) => line.length !== cols)) throw new Error('Invalid map row width')
++  const bricks = new Array<boolean>(cols * 4 * rows * 4).fill(false)
++  const steels = new Array<boolean>(cols * 2 * rows * 2).fill(false)
++  const rivers = new Array<boolean>(cols * rows).fill(false)
++  const snows = new Array<boolean>(cols * rows).fill(false)
++  const forests = new Array<boolean>(cols * rows).fill(false)
+   let eagle: Point | null = null
+ 
+-  for (let row = 0; row < FIELD_BLOCK_SIZE; row += 1) {
+-    const line = map[row].toLowerCase().trim().split(/ +/)
+-    for (let col = 0; col < FIELD_BLOCK_SIZE; col += 1) {
++  for (let row = 0; row < rows; row += 1) {
++    const line = lines[row]
++    for (let col = 0; col < cols; col += 1) {
+       const item = line[col].trim()
+       const type = item[0]
+       if (type === 'b') {
+-        fillBrick(bricks, row, col, parseBrickBits(item.substring(1)))
++        fillBrick(bricks, row, col, parseBrickBits(item.substring(1)), N_MAP.BRICK)
+       } else if (type === 't') {
+-        fillSteel(steels, row, col, parseInt(item[1], 16))
++        fillSteel(steels, row, col, parseInt(item[1], 16), N_MAP.STEEL)
+       } else if (type === 'r') {
+-        rivers[row * FIELD_BLOCK_SIZE + col] = true
++        rivers[row * cols + col] = true
+       } else if (type === 's') {
+-        snows[row * FIELD_BLOCK_SIZE + col] = true
++        snows[row * cols + col] = true
+       } else if (type === 'f') {
+-        forests[row * FIELD_BLOCK_SIZE + col] = true
++        forests[row * cols + col] = true
+       } else if (type === 'e') {
+         if (eagle != null) {
+           throw new Error('Eagle appears more than once')
+@@ -122,7 +129,7 @@ export function parseStageMap(map: string[]): Omit<ParsedStage, 'name' | 'diffic
+     }
+   }
+ 
+-  return { bricks, steels, rivers, snows, forests, eagle }
++  return { cols, rows, bricks, steels, rivers, snows, forests, eagle }
+ }
+ 
+ /** 每组 bot 数量上限，和编辑器里的加减范围一致；不设上限时 "1e309*basic" 会让出场队列无限展开 */
+diff --git a/src/engine/physics/bullet-collision.ts b/src/engine/physics/bullet-collision.ts
+index 2e77ba9..c2488cd 100644
+--- a/src/engine/physics/bullet-collision.ts
++++ b/src/engine/physics/bullet-collision.ts
+@@ -174,6 +174,6 @@ export function explosionPosFromRects(bullet: Bullet, rects: Rect[]): { x: numbe
+ }
+ 
+ /** 撞墙/出界时，碰撞物对应的矩形（边界用特制矩形，使取边公式自然成立） */
+-export function borderCollisionRect(fieldSize: number): Rect {
+-  return { x: fieldSize, y: fieldSize, width: -fieldSize, height: -fieldSize }
++export function borderCollisionRect(fieldWidth: number, fieldHeight = fieldWidth): Rect {
++  return { x: fieldWidth, y: fieldHeight, width: -fieldWidth, height: -fieldHeight }
+ }
+diff --git a/src/engine/physics/geometry.ts b/src/engine/physics/geometry.ts
+index 735fe3f..3e3194b 100644
+--- a/src/engine/physics/geometry.ts
++++ b/src/engine/physics/geometry.ts
+@@ -1,4 +1,4 @@
+-import { FIELD_SIZE } from '../constants'
++import { FIELD_HEIGHT, FIELD_WIDTH } from '../constants'
+ import type { Direction } from '../types'
+ 
+ /** 轴对齐矩形，坐标为左上角 */
+@@ -27,7 +27,7 @@ export function testCollide(a: Rect, b: Rect, threshold = 0): boolean {
+ 
+ /** rect 是否完整位于战场内 */
+ export function isInField(rect: Rect): boolean {
+-  return between(0, rect.x, FIELD_SIZE - rect.width) && between(0, rect.y, FIELD_SIZE - rect.height)
++  return between(0, rect.x, FIELD_WIDTH - rect.width) && between(0, rect.y, FIELD_HEIGHT - rect.height)
+ }
+ 
+ export const round8 = (x: number): number => Math.round(x / 8) * 8
+diff --git a/src/engine/snapshot.ts b/src/engine/snapshot.ts
+index 9aa0aeb..4adc3c3 100644
+--- a/src/engine/snapshot.ts
++++ b/src/engine/snapshot.ts
+@@ -1,6 +1,6 @@
+ import type { TankIntent } from './ai/controller'
+ import type { LoseReason, StageStatus } from './BattleScene'
+-import { ITEM_SIZE_MAP, N_MAP } from './constants'
++import { ITEM_SIZE_MAP } from './constants'
+ import type Bullet from './entities/Bullet'
+ import type PowerUp from './entities/PowerUp'
+ import type Tank from './entities/Tank'
+@@ -90,10 +90,10 @@ export const round = (v: number): number => Math.round(v * 1000) / 1000
+  * 每个 4px 格只会是一种地形，所以不丢信息
+  */
+ export function terrainSnapshot(map: TerrainMap): string[] {
+-  const n = N_MAP.BRICK
++  const n = map.brickCols
+   const size = ITEM_SIZE_MAP.BRICK
+   const rows: string[] = []
+-  for (let row = 0; row < n; row += 1) {
++  for (let row = 0; row < map.brickRows; row += 1) {
+     let line = ''
+     for (let col = 0; col < n; col += 1) {
+       const px = col * size
+@@ -101,10 +101,10 @@ export function terrainSnapshot(map: TerrainMap): string[] {
+       const at = (cells: boolean[], cellSize: number, cellN: number) =>
+         cells[Math.floor(py / cellSize) * cellN + Math.floor(px / cellSize)]
+       if (map.bricks[row * n + col]) line += '#'
+-      else if (at(map.steels, ITEM_SIZE_MAP.STEEL, N_MAP.STEEL)) line += '@'
+-      else if (at(map.rivers, ITEM_SIZE_MAP.RIVER, N_MAP.RIVER)) line += '~'
+-      else if (at(map.snows, ITEM_SIZE_MAP.SNOW, N_MAP.SNOW)) line += ':'
+-      else if (at(map.forests, ITEM_SIZE_MAP.FOREST, N_MAP.FOREST)) line += '%'
++      else if (at(map.steels, ITEM_SIZE_MAP.STEEL, map.steelCols)) line += '@'
++      else if (at(map.rivers, ITEM_SIZE_MAP.RIVER, map.cols)) line += '~'
++      else if (at(map.snows, ITEM_SIZE_MAP.SNOW, map.cols)) line += ':'
++      else if (at(map.forests, ITEM_SIZE_MAP.FOREST, map.cols)) line += '%'
+       else line += '.'
+     }
+     rows.push(line)
+diff --git a/src/engine/systems/bullet.ts b/src/engine/systems/bullet.ts
+index a1d7b00..9c934c1 100644
+--- a/src/engine/systems/bullet.ts
++++ b/src/engine/systems/bullet.ts
+@@ -1,5 +1,5 @@
+ import { eagleGuard } from '../ai/lane'
+-import { BLOCK_SIZE, BULLET_SIZE, FIELD_SIZE, STEEL_POWER } from '../constants'
++import { BLOCK_SIZE, BULLET_SIZE, FIELD_HEIGHT, FIELD_WIDTH, STEEL_POWER } from '../constants'
+ import type Bullet from '../entities/Bullet'
+ import Explosion from '../entities/Explosion'
+ import type Tank from '../entities/Tank'
+@@ -155,8 +155,8 @@ export function updateBullets(
+       c.hitSteel = true
+       c.rects.push(map.steelRectAt(t))
+     }
+-    const border = borderCollisionRect(FIELD_SIZE)
+-    if (b.x <= 0 || b.x + BULLET_SIZE >= FIELD_SIZE || b.y <= 0 || b.y + BULLET_SIZE >= FIELD_SIZE) {
++    const border = borderCollisionRect(FIELD_WIDTH, FIELD_HEIGHT)
++    if (b.x <= 0 || b.x + BULLET_SIZE >= FIELD_WIDTH || b.y <= 0 || b.y + BULLET_SIZE >= FIELD_HEIGHT) {
+       c.any = true
+       c.explode = true
+       c.hitBorder = true
+diff --git a/src/engine/systems/powerup.ts b/src/engine/systems/powerup.ts
+index 2587a39..76e3a47 100644
+--- a/src/engine/systems/powerup.ts
++++ b/src/engine/systems/powerup.ts
+@@ -1,6 +1,6 @@
+ import { around, getTankSpot } from '../ai/spots'
+ import { calculateFireEstimateMap, getFireResist } from '../ai/fire-estimate'
+-import { BLOCK_SIZE, FIELD_BLOCK_SIZE, frame } from '../constants'
++import { BLOCK_SIZE, frame } from '../constants'
+ import type PowerUp from '../entities/PowerUp'
+ import type Tank from '../entities/Tank'
+ import type TerrainMap from '../map/TerrainMap'
+@@ -54,9 +54,8 @@ function quadrantCollisions(map: TerrainMap, x: number, y: number): number {
+ /** 合法的道具生成位置：紧贴 1~3 个障碍象限（既非全空旷也非全堵死） */
+ export function validPowerUpPositions(map: TerrainMap): Array<{ x: number; y: number }> {
+   const positions: Array<{ x: number; y: number }> = []
+-  const max = (FIELD_BLOCK_SIZE - 1) * BLOCK_SIZE
+-  for (let y = 0; y < max; y += 0.5 * BLOCK_SIZE) {
+-    for (let x = 0; x < max; x += 0.5 * BLOCK_SIZE) {
++  for (let y = 0; y < (map.rows - 1) * BLOCK_SIZE; y += 0.5 * BLOCK_SIZE) {
++    for (let x = 0; x < (map.cols - 1) * BLOCK_SIZE; x += 0.5 * BLOCK_SIZE) {
+       const c = quadrantCollisions(map, x, y)
+       if (c >= 1 && c <= 3) {
+         positions.push({ x, y })
+diff --git a/src/engine/types.ts b/src/engine/types.ts
+index aac7c64..66faa9e 100644
+--- a/src/engine/types.ts
++++ b/src/engine/types.ts
+@@ -2,7 +2,7 @@ export type Direction = 'up' | 'down' | 'left' | 'right'
+ 
+ export type TankLevel = 'basic' | 'fast' | 'power' | 'armor'
+ 
+-export type TankColor = 'yellow' | 'green' | 'silver' | 'red'
++export type TankColor = 'yellow' | 'green' | 'silver' | 'red' | 'cyan' | 'coral' | 'purple'
+ 
+ export type TankSide = 'player' | 'bot'
+ 
+diff --git a/src/render/Renderer.ts b/src/render/Renderer.ts
+index cf9caff..62cd5ce 100644
+--- a/src/render/Renderer.ts
++++ b/src/render/Renderer.ts
+@@ -1,7 +1,6 @@
+ import { Application, Container, Graphics, Sprite, type RenderTexture } from 'pixi.js'
+ import {
+   BLOCK_SIZE,
+-  FIELD_SIZE,
+   frame,
+   SCREEN_HEIGHT,
+   SCREEN_WIDTH,
+@@ -84,6 +83,8 @@ export default class Renderer {
+   private readonly explosionLayer = new Container()
+   private readonly flickerLayer = new Container()
+   private readonly scoreLayer = new Container()
++  private readonly screenBg = new Graphics()
++  private readonly fieldBg = new Graphics()
+ 
+   private readonly tankSprites = new Map<number, TankSpriteEntry>()
+   private readonly bulletSprites = new Map<number, Sprite>()
+@@ -109,12 +110,12 @@ export default class Renderer {
+     this.battlefield.position.set(BLOCK_SIZE, BLOCK_SIZE)
+ 
+     // 屏幕灰色底（NES 风格的边框 + HUD 面板背景），HUD 由 React SVG overlay 绘制
+-    const screenBg = new Graphics().rect(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT).fill(0x757575)
++    this.screenBg.rect(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT).fill(0x757575)
+     // 战场黑色背景（13×13 block）
+-    const bg = new Graphics().rect(0, 0, FIELD_SIZE, FIELD_SIZE).fill(0x000000)
+-    this.battlefield.addChild(bg, ...this.layers)
++    this.fieldBg.rect(0, 0, 13 * BLOCK_SIZE, 13 * BLOCK_SIZE).fill(0x000000)
++    this.battlefield.addChild(this.fieldBg, ...this.layers)
+ 
+-    this.root.addChild(screenBg, this.battlefield)
++    this.root.addChild(this.screenBg, this.battlefield)
+     this.app.stage.addChild(this.root)
+   }
+ 
+@@ -135,6 +136,9 @@ export default class Renderer {
+ 
+   /** 装载一关：烘焙地形 + 老鹰 + 森林。会清空上一关的内容。 */
+   mountStage(map: TerrainMap): void {
++    this.app.renderer.resize(SCREEN_WIDTH * ZOOM_LEVEL, SCREEN_HEIGHT * ZOOM_LEVEL)
++    this.screenBg.clear().rect(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT).fill(0x757575)
++    this.fieldBg.clear().rect(0, 0, map.width, map.height).fill(0x000000)
+     this.destroyBakedTextures()
+     for (const layer of this.layers) {
+       layer.removeChildren().forEach((c) => c.destroy())
+diff --git a/src/render/SpriteAtlas.ts b/src/render/SpriteAtlas.ts
+index 3fb57d8..7d80904 100644
+--- a/src/render/SpriteAtlas.ts
++++ b/src/render/SpriteAtlas.ts
+@@ -18,7 +18,7 @@ import {
+ } from './sprites/terrain'
+ import { drawTank } from './sprites/tank'
+ 
+-const TANK_COLORS: TankColor[] = ['yellow', 'green', 'silver', 'red']
++const TANK_COLORS: TankColor[] = ['yellow', 'green', 'silver', 'red', 'cyan', 'coral', 'purple']
+ const TANK_LEVELS = ['basic', 'fast', 'power', 'armor'] as const
+ const TANK_SIDES = ['player', 'bot'] as const
+ 
+diff --git a/src/render/layers.ts b/src/render/layers.ts
+index 638a3a1..822b40f 100644
+--- a/src/render/layers.ts
++++ b/src/render/layers.ts
+@@ -1,5 +1,5 @@
+ import { Container, RenderTexture, Sprite, type Renderer as PixiRenderer } from 'pixi.js'
+-import { FIELD_SIZE, ITEM_SIZE_MAP } from '../engine/constants'
++import { ITEM_SIZE_MAP } from '../engine/constants'
+ import type TerrainMap from '../engine/map/TerrainMap'
+ import SpriteAtlas, { brickShapeKey } from './SpriteAtlas'
+ 
+@@ -13,7 +13,7 @@ export function bakeTerrain(
+   atlas: SpriteAtlas,
+   map: TerrainMap,
+ ): RenderTexture {
+-  const rt = RenderTexture.create({ width: FIELD_SIZE, height: FIELD_SIZE })
++  const rt = RenderTexture.create({ width: map.width, height: map.height })
+   const temp = new Container()
+ 
+   map.forEachSteel((x, y) => {
+@@ -45,7 +45,7 @@ export function bakeForest(
+   atlas: SpriteAtlas,
+   map: TerrainMap,
+ ): RenderTexture {
+-  const rt = RenderTexture.create({ width: FIELD_SIZE, height: FIELD_SIZE })
++  const rt = RenderTexture.create({ width: map.width, height: map.height })
+   const temp = new Container()
+   map.forEachForest((x, y) => {
+     const s = new Sprite(atlas.get('forest'))
+@@ -64,7 +64,7 @@ export function bakeRiver(
+   map: TerrainMap,
+   shape: 0 | 1,
+ ): RenderTexture {
+-  const rt = RenderTexture.create({ width: FIELD_SIZE, height: FIELD_SIZE })
++  const rt = RenderTexture.create({ width: map.width, height: map.height })
+   const temp = new Container()
+   map.forEachRiver((x, y) => {
+     const s = new Sprite(atlas.get(`river/${shape}`))
+diff --git a/src/render/stagePreview.ts b/src/render/stagePreview.ts
+index 6988dc7..c628dd3 100644
+--- a/src/render/stagePreview.ts
++++ b/src/render/stagePreview.ts
+@@ -1,4 +1,4 @@
+-import { FIELD_SIZE, ITEM_SIZE_MAP } from '../engine/constants'
++import { ITEM_SIZE_MAP } from '../engine/constants'
+ import TerrainMap from '../engine/map/TerrainMap'
+ import type { RawStageConfig } from '../engine/types'
+ import { paintToDataUrl } from './canvasImage'
+@@ -42,8 +42,8 @@ function paintForest(ctx: CanvasRenderingContext2D, map: TerrainMap): void {
+ /** 地形分两层导出（透明底），森林层需盖在坦克之上 */
+ export function renderTerrainLayers(map: TerrainMap): { ground: string; forest: string } {
+   return {
+-    ground: paintToDataUrl(FIELD_SIZE, FIELD_SIZE, (ctx) => paintGround(ctx, map)),
+-    forest: paintToDataUrl(FIELD_SIZE, FIELD_SIZE, (ctx) => paintForest(ctx, map)),
++    ground: paintToDataUrl(map.width, map.height, (ctx) => paintGround(ctx, map)),
++    forest: paintToDataUrl(map.width, map.height, (ctx) => paintForest(ctx, map)),
+   }
+ }
+ 
+@@ -54,9 +54,9 @@ export function renderStagePreview(stage: RawStageConfig): string {
+   let url = cache.get(stage)
+   if (url == null) {
+     const map = TerrainMap.fromRaw(stage)
+-    url = paintToDataUrl(FIELD_SIZE, FIELD_SIZE, (ctx) => {
++    url = paintToDataUrl(map.width, map.height, (ctx) => {
+       ctx.fillStyle = '#000000'
+-      ctx.fillRect(0, 0, FIELD_SIZE, FIELD_SIZE)
++      ctx.fillRect(0, 0, map.width, map.height)
+       paintGround(ctx, map)
+       paintForest(ctx, map)
+     })

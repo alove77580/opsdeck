@@ -1,0 +1,927 @@
+diff --git a/src/lan/PackBattle.tsx b/src/lan/PackBattle.tsx
+new file mode 100644
+index 0000000..e7959ab
+--- /dev/null
++++ b/src/lan/PackBattle.tsx
+@@ -0,0 +1,414 @@
++// 作者：赵孔斌；创建日期：2027-01-01。
++// 摸鱼插件房主权威联机入口：引擎只在房主运行，客机只镜像画面。
++import { useEffect, useRef, useState } from 'react'
++import { Application } from 'pixi.js'
++import audio from '../audio/AudioManager'
++import {
++  BLOCK_SIZE,
++  PLAYER_SPAWN_POS,
++  PLAYER_SPAWN_POS_SQUAD,
++  SCREEN_HEIGHT,
++  SCREEN_WIDTH,
++  ZOOM_LEVEL,
++} from '../engine/constants'
++import Game from '../engine/Game'
++import GameSession, { type PlayerConfig } from '../engine/GameSession'
++import { expandStagesForSquad } from '../engine/map/expandStage'
++import type { StatisticsView } from '../engine/StatisticsAnimation'
++import type { AudioPort, SoundName, TankColor } from '../engine/types'
++import InputManager from '../input/InputManager'
++import Renderer from '../render/Renderer'
++import { sharedAtlas } from '../render/SpriteAtlas'
++import { stages } from '../stages'
++import BattleOverlay, { type BattleView } from '../ui/BattleOverlay'
++import { INITIAL_VIEW, toView } from '../ui/GameCanvas'
++import StatisticsScene from '../ui/StatisticsScene'
++import PixelText from '../ui/pixel/PixelText'
++import { useUIStore } from '../ui/store'
++import { FrameMirror, SceneEncoder, type FrameMessage } from './frame'
++import { decodeInput, encodeInput, HostInput, REMOTE_CONTROLS, sampleInput } from './input'
++import { postPack, subscribeHost, type PackInit } from './packProtocol'
++
++const COLORS: TankColor[] = ['yellow', 'green', 'cyan', 'coral', 'purple']
++const SEND_INTERVAL = 50
++const INPUT_HEARTBEAT = 1000
++const INPUT_TIMEOUT = 2000
++const MAX_FRAME_BYTES = 48 * 1024
++type Stats = { view: StatisticsView; scores: number[] } | null
++
++function isBot(config: PackInit, seat: number): boolean {
++  const member = config.members?.find((item) => {
++    const candidate = item as { seat?: unknown }
++    return Number(candidate?.seat) === seat
++  }) as { isAi?: boolean; isAI?: boolean; ai?: boolean } | undefined
++  if (member != null) return member.isAi === true || member.isAI === true || member.ai === true
++  return seat >= config.seats - config.bots
++}
++
++function setupRenderer(container: HTMLDivElement): Promise<{ app: Application; renderer: Renderer }> {
++  const app = new Application()
++  return app.init({
++    width: SCREEN_WIDTH * ZOOM_LEVEL,
++    height: SCREEN_HEIGHT * ZOOM_LEVEL,
++    background: 0,
++    autoStart: false,
++    roundPixels: true,
++  }).then(() => {
++    app.canvas.style.width = '100%'
++    app.canvas.style.height = 'auto'
++    container.appendChild(app.canvas)
++    return { app, renderer: new Renderer(app, sharedAtlas()) }
++  })
++}
++
++function syncScene(
++  renderer: Renderer,
++  scene: FrameMirror['scene'] | GameSession['scene'],
++  mountedMap: unknown,
++): unknown {
++  if (scene?.map == null) return mountedMap
++  if (scene.map !== mountedMap) renderer.mountStage(scene.map)
++  renderer.syncTerrain(scene.map, scene.time)
++  renderer.syncPowerUps(scene.powerUps)
++  renderer.syncTanks(scene.tanks, scene.time)
++  renderer.syncBullets(scene.bullets)
++  renderer.syncExplosions(scene.explosions)
++  renderer.syncFlickers(scene.flickers)
++  renderer.syncScorePopups(scene.scorePopups)
++  renderer.render()
++  return scene.map
++}
++
++export default function PackBattle({ config }: { config: PackInit }) {
++  const containerRef = useRef<HTMLDivElement>(null)
++  const [view, setView] = useState<BattleView>(INITIAL_VIEW)
++  const [statistics, setStatistics] = useState<Stats>(null)
++  const [status, setStatus] = useState('')
++  const [labels, setLabels] = useState<{ seat: number; x: number; y: number }[]>([])
++
++  useEffect(() => {
++    const container = containerRef.current
++    if (container == null) return
++    let cancelled = false
++    let app: Application | null = null
++    let renderer: Renderer | null = null
++    let game: Game | null = null
++    let localInput: InputManager | null = null
++    let rafId = 0
++    let mountedMap: unknown = null
++    let renderedFrames = 0
++    let lastView = ''
++    let lastStats = ''
++    let lastLabels = ''
++    let lastSentView = ''
++    let lastSentStats = ''
++    let lastFrameAt = 0
++    let frameSeq = 0
++    let lastInput = -1
++    let lastInputAt = 0
++    let inputSeq = 0
++    let ended = false
++    let previousStage = -1
++    let awaitingKeyframe = true
++    let paused = false
++    let localStealth = false
++    const encoder = new SceneEncoder()
++    const mirror = new FrameMirror()
++    const pendingSounds: SoundName[] = []
++    const { bindings } = useUIStore.getState()
++    const remoteLastAt = new Array(config.seats).fill(performance.now())
++    const controller = new HostInput(
++      Array.from({ length: config.seats }, (_, seat) =>
++        config.host && seat === config.seat ? bindings.p1 : REMOTE_CONTROLS[seat],
++      ),
++    )
++    let session: GameSession | null = null
++    const updateLabels = (tanks: { side: string; color: TankColor; x: number; y: number }[]) => {
++      const next = tanks
++        .filter((tank) => tank.side === 'player')
++        .map((tank) => ({ seat: COLORS.indexOf(tank.color), x: tank.x, y: tank.y }))
++        .filter((label) => label.seat >= 0)
++      const key = JSON.stringify(next)
++      if (key !== lastLabels) {
++        lastLabels = key
++        setLabels(next)
++      }
++    }
++
++    const emitFrame = (force: boolean) => {
++      if (session == null) return
++      if (force) encoder.keyframe()
++      const scene = encoder.encode(session.scene)
++      if (scene == null) return
++      const packet: FrameMessage = { t: 'f', scene }
++      const nextView = toView(session)
++      const nextViewKey = JSON.stringify(nextView)
++      if (force || nextViewKey !== lastSentView) {
++        packet.view = nextView
++        lastSentView = nextViewKey
++      }
++      const nextStatistics = session.statistics == null
++        ? null
++        : { view: structuredClone(session.statistics), scores: [...session.scores] }
++      const nextStatsKey = JSON.stringify(nextStatistics)
++      if (force || nextStatsKey !== lastSentStats) {
++        packet.statistics = nextStatistics
++        lastSentStats = nextStatsKey
++      }
++      if (pendingSounds.length > 0) packet.sounds = pendingSounds.splice(0)
++      const payload = { frame: packet, keyframe: force || scene.map != null, seq: ++frameSeq }
++      if (JSON.stringify(payload).length > MAX_FRAME_BYTES) return
++      postPack('frame', payload)
++    }
++
++    const onHost = subscribeHost((message) => {
++      const payload = message.payload
++      if (config.host) {
++        if (message.type === 'input') {
++          const seat = Number(payload.seat)
++          const mask = Number(payload.mask)
++          if (!Number.isInteger(seat) || seat <= 0 || seat >= config.seats || isBot(config, seat)) return
++          if (!Number.isInteger(mask) || mask < 0 || mask > 31) return
++          controller.applyRemote(decodeInput(mask), REMOTE_CONTROLS[seat])
++          remoteLastAt[seat] = performance.now()
++          if (session != null) session.players[seat].pilot = 'human'
++        } else if (message.type === 'tank_event') {
++          if (payload.event === 'sync_req') emitFrame(true)
++          if (payload.event === 'autopilot') {
++            const seat = Number(payload.seat)
++            if (session != null && Number.isInteger(seat) && seat > 0 && seat < config.seats) {
++              controller.applyRemote(decodeInput(0), REMOTE_CONTROLS[seat])
++              const active = payload.active === true || payload.enabled === true
++              session.players[seat].pilot = active ? 'autopilot' : 'human'
++              remoteLastAt[seat] = performance.now()
++            }
++          }
++          if (payload.event === 'pause' && Number(payload.seat) === 0) {
++            game?.setPaused(payload.paused === true)
++          }
++        }
++      } else if (message.type === 'frame') {
++        const seq = Number(payload.seq)
++        if (!Number.isInteger(seq) || seq <= frameSeq) return
++        const frame = payload.frame as FrameMessage | undefined
++        if (frame?.t !== 'f' || frame.scene == null) return
++        if (awaitingKeyframe && frame.scene.map == null) return
++        frameSeq = seq
++        mirror.apply(frame)
++        awaitingKeyframe = mirror.scene.map == null
++      } else if (message.type === 'tank_event' && payload.event === 'pause') {
++        paused = payload.paused === true
++        if (paused) localInput?.releaseAll()
++        setStatus(paused ? '对局已暂停' : '')
++      }
++    })
++
++    const onVisibility = () => {
++      if (config.host) return
++      if (document.hidden) {
++        postPack('input', { mask: 0, seq: ++inputSeq })
++        postPack('tank_event', { event: 'autopilot', active: true })
++      } else {
++        postPack('tank_event', { event: 'autopilot', active: false })
++        postPack('tank_event', { event: 'sync_req' })
++      }
++    }
++    const onPackControl = (event: Event) => {
++      const action = (event as CustomEvent<string>).detail
++      if (action !== 'pause' && action !== 'resume') return
++      paused = action === 'pause'
++      if (config.host) game?.setPaused(paused)
++      else if (paused) {
++        localInput?.releaseAll()
++        postPack('input', { mask: 0, seq: ++inputSeq })
++      } else {
++        postPack('tank_event', { event: 'sync_req' })
++      }
++    }
++    const onEsc = (event: KeyboardEvent) => {
++      if (event.code !== 'Escape') return
++      if (config.host) {
++        paused = !paused
++        game?.setPaused(paused)
++        postPack('tank_event', { event: 'pause', paused })
++        setStatus(paused ? '对局已暂停' : '')
++        return
++      }
++      if (config.spectator) return
++      localStealth = !localStealth
++      postPack('tank_event', { event: 'autopilot', active: localStealth })
++      if (localStealth) {
++        localInput?.releaseAll()
++        postPack('input', { mask: 0, seq: ++inputSeq })
++      } else postPack('tank_event', { event: 'sync_req' })
++    }
++    document.addEventListener('visibilitychange', onVisibility)
++    document.addEventListener('keydown', onEsc)
++    window.addEventListener('opsdeck-pack-control', onPackControl)
++
++    const init = async () => {
++      const ready = await setupRenderer(container)
++      if (cancelled) {
++        ready.renderer.destroy()
++        ready.app.destroy(true)
++        return
++      }
++      app = ready.app
++      renderer = ready.renderer
++      void audio.preload()
++      if (config.host) {
++        const spawn = config.mode === 'wide'
++          ? PLAYER_SPAWN_POS_SQUAD
++          : [PLAYER_SPAWN_POS.player1, PLAYER_SPAWN_POS.player2]
++        const players: PlayerConfig[] = Array.from({ length: config.seats }, (_, seat) => ({
++          control: seat === config.seat ? bindings.p1 : REMOTE_CONTROLS[seat],
++          color: COLORS[seat],
++          spawnPos: spawn[seat] ?? PLAYER_SPAWN_POS_SQUAD[seat],
++          isBot: isBot(config, seat),
++        }))
++        const stageList = config.mode === 'wide' ? expandStagesForSquad(stages) : stages
++        const audioPort: AudioPort = {
++          play: (name) => {
++            audio.play(name)
++            pendingSounds.push(name)
++          },
++        }
++        session = new GameSession(
++          stageList,
++          Math.min(stageList.length - 1, config.startStage - 1),
++          players,
++          audioPort,
++          { autopilot: true, random: Math.random, friendlyFire: config.friendlyFire },
++        )
++        let current = session
++        game = new Game(current, controller, (state) => {
++          if (renderer != null) mountedMap = syncScene(renderer, state.scene, mountedMap)
++          const next = toView(state)
++          const nextKey = JSON.stringify(next)
++          if (nextKey !== lastView) {
++            lastView = nextKey
++            setView(next)
++          }
++          const stat = state.statistics == null ? null
++            : { view: structuredClone(state.statistics), scores: [...state.scores] }
++          const statKey = JSON.stringify(stat)
++          if (statKey !== lastStats) {
++            lastStats = statKey
++            setStatistics(stat)
++          }
++          const now = performance.now()
++          for (let seat = 1; seat < config.seats; seat += 1) {
++            if (isBot(config, seat)) continue
++            if (now - remoteLastAt[seat] > INPUT_TIMEOUT) {
++              controller.applyRemote(decodeInput(0), REMOTE_CONTROLS[seat])
++              state.players[seat].pilot = 'autopilot'
++            }
++          }
++          if (state.stageIndex !== previousStage) {
++            if (previousStage >= 0) {
++              postPack('tank_event', { event: 'stage_clear', stage: previousStage + 1, scores: state.scores })
++            }
++            previousStage = state.stageIndex
++          }
++          if (now - lastFrameAt >= SEND_INTERVAL) {
++            lastFrameAt = now
++            if (state.scene != null) updateLabels(state.scene.tanks)
++            emitFrame(false)
++          }
++          if (state.phase === 'ended' && !ended) {
++            ended = true
++            emitFrame(true)
++            postPack('tank_event', {
++              event: 'game_over',
++              cleared: state.cleared,
++              stage: state.stageIndex + 1,
++              scores: state.scores,
++            })
++          }
++        })
++        game.start()
++      } else {
++        localInput = new InputManager([bindings.p1])
++        if (!config.spectator) localInput.attach()
++        postPack('tank_event', { event: 'sync_req' })
++        const loop = (now: number) => {
++          if (cancelled) return
++          if (!config.spectator && !paused && !localStealth && localInput != null) {
++            const mask = encodeInput(sampleInput(localInput, bindings.p1))
++            if (mask !== lastInput || now - lastInputAt >= INPUT_HEARTBEAT) {
++              lastInput = mask
++              lastInputAt = now
++              postPack('input', { mask, seq: ++inputSeq })
++            }
++            localInput.endTick()
++          }
++          if (mirror.scene.map != null && renderer != null && renderedFrames !== mirror.frames) {
++            renderedFrames = mirror.frames
++            mountedMap = syncScene(renderer, mirror.scene, mountedMap)
++            updateLabels(mirror.scene.tanks)
++          } else if (now - lastInputAt >= INPUT_HEARTBEAT) {
++            lastInputAt = now
++            postPack('tank_event', { event: 'sync_req' })
++          }
++          if (mirror.view != null) {
++            const nextKey = JSON.stringify(mirror.view)
++            if (nextKey !== lastView) {
++              lastView = nextKey
++              setView(mirror.view)
++            }
++          }
++          const statKey = JSON.stringify(mirror.statistics)
++          if (statKey !== lastStats) {
++            lastStats = statKey
++            setStatistics(mirror.statistics)
++          }
++          for (const name of mirror.sounds.splice(0)) audio.play(name)
++          rafId = requestAnimationFrame(loop)
++        }
++        rafId = requestAnimationFrame(loop)
++      }
++    }
++    void init().catch((error) => {
++      setStatus(String(error))
++    })
++    return () => {
++      cancelled = true
++      onHost()
++      document.removeEventListener('visibilitychange', onVisibility)
++      document.removeEventListener('keydown', onEsc)
++      window.removeEventListener('opsdeck-pack-control', onPackControl)
++      cancelAnimationFrame(rafId)
++      localInput?.detach()
++      game?.stop()
++      renderer?.destroy()
++      app?.destroy(true)
++    }
++  }, [config])
++
++  const aspect = (SCREEN_WIDTH / SCREEN_HEIGHT).toFixed(4)
++  return (
++    <main style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', background: '#151515' }}>
++      <div style={{ position: 'relative', lineHeight: 0, width: 'min(100vw, ' + (SCREEN_WIDTH * ZOOM_LEVEL) + 'px, calc(100vh * ' + aspect + '))' }}>
++        <div ref={containerRef} />
++        {statistics != null && <StatisticsScene view={statistics.view} scores={statistics.scores} />}
++        <svg
++          width={SCREEN_WIDTH * ZOOM_LEVEL}
++          height={SCREEN_HEIGHT * ZOOM_LEVEL}
++          viewBox={'0 0 ' + SCREEN_WIDTH + ' ' + SCREEN_HEIGHT}
++          style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', pointerEvents: 'none' }}
++        >
++          {labels.map((label) => (
++            <PixelText
++              key={label.seat}
++              content={String(label.seat + 1)}
++              x={BLOCK_SIZE + label.x + 5}
++              y={BLOCK_SIZE + label.y - 8}
++              fill={['#e79c21', '#008c31', '#50dbe9', '#f28ca0', '#ae85ff'][label.seat]}
++            />
++          ))}
++        </svg>
++        <BattleOverlay view={view} pauseMenu={null} pauseNotice={status || null} awaitingKey={false} />
++      </div>
++    </main>
++  )
++}
+diff --git a/src/lan/frame.ts b/src/lan/frame.ts
+index 931f162..396e979 100644
+--- a/src/lan/frame.ts
++++ b/src/lan/frame.ts
+@@ -1,5 +1,5 @@
+ import type BattleScene from '../engine/BattleScene'
+-import { N_MAP, TANK_LEVELS } from '../engine/constants'
++import { TANK_LEVELS } from '../engine/constants'
+ import type { FlickerShape } from '../engine/entities/Flicker'
+ import TerrainMap from '../engine/map/TerrainMap'
+ import type {
+@@ -22,7 +22,7 @@ import type {
+ import type { BattleView } from '../ui/BattleOverlay'
+ 
+ const SIDES: TankSide[] = ['player', 'bot']
+-const COLORS: TankColor[] = ['yellow', 'green', 'silver', 'red']
++const COLORS: TankColor[] = ['yellow', 'green', 'silver', 'red', 'cyan', 'coral', 'purple']
+ const DIRECTIONS: Direction[] = ['up', 'right', 'down', 'left']
+ 
+ /** [id, side, level, color, direction, x, y, flags, hp, bornAt]；枚举取下标，flags 见 TANK_FLAG */
+@@ -48,6 +48,8 @@ const TANK_FLAG = { moving: 1, visible: 2, helmet: 4, withPowerUp: 8 }
+ 
+ /** 整张地形，换关时发一次；布尔格子按 4 格一个十六进制字符打包 */
+ export interface MapFrame {
++  cols: number
++  rows: number
+   bricks: string
+   steels: string
+   rivers: string
+@@ -65,7 +67,7 @@ export interface SceneFrame {
+   /** 新的一关才带 */
+   map?: MapFrame
+   /** 砖 / 钢有变动时才带 */
+-  terrain?: { bricks: string; steels: string }
++  terrain?: { bricks: [number, 0 | 1][]; steels: [number, 0 | 1][] }
+   tanks: TankTuple[]
+   bullets: BulletTuple[]
+   explosions: ExplosionTuple[]
+@@ -113,6 +115,14 @@ export class SceneEncoder {
+   private scene: BattleScene | null = null
+   private sceneId = 0
+   private terrainVersion = -1
++  private bricks: boolean[] = []
++  private steels: boolean[] = []
++  private forceMap = false
++
++  /** 重连或新访客加入时强制生成完整地图，不能依赖历史帧回放。 */
++  keyframe(): void {
++    this.forceMap = true
++  }
+ 
+   encode(scene: BattleScene | null): SceneFrame | null {
+     if (scene == null) {
+@@ -154,11 +164,14 @@ export class SceneEncoder {
+         p.visible ? 1 : 0,
+       ]),
+     }
+-    if (scene !== this.scene) {
++    if (scene !== this.scene || this.forceMap) {
++      const changedScene = scene !== this.scene
+       this.scene = scene
+-      this.sceneId += 1
++      if (changedScene) this.sceneId += 1
+       frame.id = this.sceneId
+       frame.map = {
++        cols: map.cols,
++        rows: map.rows,
+         bricks: packBits(map.bricks),
+         steels: packBits(map.steels),
+         rivers: packBits(map.rivers),
+@@ -167,15 +180,32 @@ export class SceneEncoder {
+         eagle: map.eagle == null ? null : [map.eagle.x, map.eagle.y],
+       }
+       this.terrainVersion = map.version
++      this.bricks = [...map.bricks]
++      this.steels = [...map.steels]
++      this.forceMap = false
+     } else if (map.version !== this.terrainVersion) {
+-      frame.terrain = { bricks: packBits(map.bricks), steels: packBits(map.steels) }
++      const changed = (current: boolean[], previous: boolean[]): [number, 0 | 1][] => {
++        const updates: [number, 0 | 1][] = []
++        for (let i = 0; i < current.length; i += 1) {
++          if (current[i] !== previous[i]) {
++            updates.push([i, current[i] ? 1 : 0])
++            previous[i] = current[i]
++          }
++        }
++        return updates
++      }
++      frame.terrain = {
++        bricks: changed(map.bricks, this.bricks),
++        steels: changed(map.steels, this.steels),
++      }
+       this.terrainVersion = map.version
+     }
+     return frame
+   }
+ }
+ 
+-const cells = (n: number): boolean[] => new Array<boolean>(n * n).fill(false)
++const cells = (cols: number, rows: number, scale: number): boolean[] =>
++  new Array<boolean>(cols * rows * scale * scale).fill(false)
+ 
+ /** 客机侧：按收到的 SceneFrame 还原出 Renderer 能直接吃的对象 */
+ export class SceneMirror {
+@@ -199,11 +229,13 @@ export class SceneMirror {
+       this.map = new TerrainMap({
+         name: '',
+         difficulty: 1,
+-        bricks: unpackBits(m.bricks, cells(N_MAP.BRICK)),
+-        steels: unpackBits(m.steels, cells(N_MAP.STEEL)),
+-        rivers: unpackBits(m.rivers, cells(N_MAP.RIVER)),
+-        snows: unpackBits(m.snows, cells(N_MAP.SNOW)),
+-        forests: unpackBits(m.forests, cells(N_MAP.FOREST)),
++        cols: m.cols,
++        rows: m.rows,
++        bricks: unpackBits(m.bricks, cells(m.cols, m.rows, 4)),
++        steels: unpackBits(m.steels, cells(m.cols, m.rows, 2)),
++        rivers: unpackBits(m.rivers, cells(m.cols, m.rows, 1)),
++        snows: unpackBits(m.snows, cells(m.cols, m.rows, 1)),
++        forests: unpackBits(m.forests, cells(m.cols, m.rows, 1)),
+         eagle: m.eagle == null ? null : { x: m.eagle[0], y: m.eagle[1] },
+         bots: [],
+       })
+@@ -215,8 +247,8 @@ export class SceneMirror {
+       return
+     }
+     if (frame.terrain != null) {
+-      unpackBits(frame.terrain.bricks, map.bricks)
+-      unpackBits(frame.terrain.steels, map.steels)
++      for (const [index, present] of frame.terrain.bricks) map.bricks[index] = present === 1
++      for (const [index, present] of frame.terrain.steels) map.steels[index] = present === 1
+       map.version += 1
+     }
+     map.eagleBroken = frame.eagleBroken === 1
+diff --git a/src/lan/input.ts b/src/lan/input.ts
+index 2478e17..addce98 100644
+--- a/src/lan/input.ts
++++ b/src/lan/input.ts
+@@ -47,6 +47,15 @@ export const REMOTE_CONTROL: PlayerControl = {
+   fire: 'LanRemoteFire',
+ }
+ 
++/** 多人席位使用互不重叠的虚拟按键，防止各访客输入串位。 */
++export const REMOTE_CONTROLS: PlayerControl[] = Array.from({ length: 5 }, (_, seat) => ({
++  up: `TankRemote${seat}Up`,
++  down: `TankRemote${seat}Down`,
++  left: `TankRemote${seat}Left`,
++  right: `TankRemote${seat}Right`,
++  fire: `TankRemote${seat}Fire`,
++}))
++
+ /**
+  * 主机的输入：本地键盘照常走 DOM 事件，客机输入翻译成 REMOTE_CONTROL 的按键喂进同一个 InputManager，
+  * 引擎无需区分。ticks 记录跑过的逻辑帧数，主机据此判断要不要广播新状态。
+diff --git a/src/lan/packProtocol.ts b/src/lan/packProtocol.ts
+new file mode 100644
+index 0000000..fa7e2cf
+--- /dev/null
++++ b/src/lan/packProtocol.ts
+@@ -0,0 +1,62 @@
++// 作者：赵孔斌；创建日期：2027-01-01。
++// 资源包 iframe 与摸鱼插件之间的消息边界。
++export interface PackInit {
++  seat: number
++  seats: number
++  host: boolean
++  spectator: boolean
++  bots: number
++  mode: 'classic' | 'wide'
++  friendlyFire: boolean
++  startStage: number
++  members?: unknown[]
++}
++
++export interface PackMessage {
++  source: 'tank-host'
++  type: 'init' | 'input' | 'frame' | 'tank_event'
++  payload: Record<string, unknown>
++}
++
++type Handler = (message: PackMessage) => void
++const handlers = new Set<Handler>()
++
++/** 只接受父窗口发来的宿主消息；座位真实性仍由插件宿主负责。 */
++export function subscribeHost(handler: Handler): () => void {
++  handlers.add(handler)
++  return () => handlers.delete(handler)
++}
++
++export function postPack(type: 'ready' | 'input' | 'frame' | 'tank_event', payload: Record<string, unknown> = {}): void {
++  if (window.parent === window) return
++  window.parent.postMessage({ source: 'tank-pack', type, payload }, '*')
++}
++
++window.addEventListener('message', (event: MessageEvent) => {
++  if (event.source !== window.parent) return
++  const message = event.data as PackMessage
++  if (message?.source !== 'tank-host') return
++  if (!['init', 'input', 'frame', 'tank_event'].includes(message.type)) return
++  if (message.payload == null || typeof message.payload !== 'object') return
++  for (const handler of handlers) handler(message)
++})
++
++export function parseInit(payload: Record<string, unknown>): PackInit | null {
++  const seats = Number(payload.seats)
++  const seat = Number(payload.seat)
++  if (!Number.isInteger(seats) || seats < 1 || seats > 5) return null
++  if (!Number.isInteger(seat) || seat < (payload.spectator === true ? -1 : 0)) return null
++  if (payload.spectator !== true && seat >= seats) return null
++  const mode = seats >= 3 || payload.mode === 'wide' ? 'wide' : 'classic'
++  return {
++    seat,
++    seats,
++    host: payload.host === true,
++    spectator: payload.spectator === true,
++    bots: Math.max(0, Math.min(4, Number(payload.bots) || 0)),
++    mode,
++    friendlyFire: payload.friendlyFire === true,
++    startStage: Math.max(1, Math.min(35, Number(payload.startStage) || 1)),
++    members: Array.isArray(payload.members) ? payload.members : undefined,
++  }
++}
+diff --git a/src/ui/App.tsx b/src/ui/App.tsx
+index 6dd860d..664e55b 100644
+--- a/src/ui/App.tsx
++++ b/src/ui/App.tsx
+@@ -1,6 +1,8 @@
+-import { useLayoutEffect } from 'react'
++import { useEffect, useLayoutEffect, useState } from 'react'
+ import type { RawStageConfig } from '../engine/types'
+-import Lobby from '../lan/Lobby'
++import { configureField } from '../engine/constants'
++import PackBattle from '../lan/PackBattle'
++import { parseInit, postPack, subscribeHost, type PackInit } from '../lan/packProtocol'
+ import GameCanvas from './GameCanvas'
+ import { GALLERY_TABS, replace, stagePath, useRoute, type Route } from './router'
+ import ChooseStage from './screens/ChooseStage'
+@@ -13,6 +15,21 @@ import Title from './screens/Title'
+ import { allStages, useUIStore, type GameResult } from './store'
+ 
+ export default function App() {
++  const [pack, setPack] = useState<{ config: PackInit; run: number } | null>(null)
++  useEffect(() => {
++    if (window.parent === window) return
++    const unsubscribe = subscribeHost((message) => {
++      if (message.type !== 'init') return
++      const config = parseInit(message.payload)
++      if (config == null) return
++      configureField(config.mode === 'wide' ? 17 : 13, config.mode === 'wide' ? 15 : 13)
++      setPack((previous) => ({ config, run: (previous?.run ?? 0) + 1 }))
++    })
++    postPack('ready')
++    return unsubscribe
++  }, [])
++  if (pack != null) return <PackBattle key={pack.run} config={pack.config} />
++  if (window.parent !== window) return null
+   return <CurrentScreen />
+ }
+ 
+@@ -81,6 +98,6 @@ function CurrentScreen() {
+     case 'options':
+       return <Options />
+     case 'lobby':
+-      return <Lobby view={route.view} />
++      return <Title />
+   }
+ }
+diff --git a/src/ui/BattleOverlay.tsx b/src/ui/BattleOverlay.tsx
+index bcdd383..687a250 100644
+--- a/src/ui/BattleOverlay.tsx
++++ b/src/ui/BattleOverlay.tsx
+@@ -1,8 +1,11 @@
+ import { useId } from 'react'
+ import {
+   BLOCK_SIZE as B,
+-  FIELD_SIZE,
++  FIELD_WIDTH,
++  FIELD_HEIGHT,
++  FIELD_COLUMNS,
+   PLAYER_SPAWN_POS,
++  PLAYER_SPAWN_POS_SQUAD,
+   SCREEN_HEIGHT,
+   SCREEN_WIDTH,
+   ZOOM_LEVEL,
+@@ -56,12 +59,14 @@ export default function BattleOverlay({
+         position: 'absolute',
+         top: 0,
+         left: 0,
++        width: '100%',
++        height: '100%',
+         pointerEvents: 'none',
+         imageRendering: 'pixelated',
+       }}
+     >
+       {view.hudVisible && (
+-        <g transform={`translate(${FIELD_SIZE + 1.5 * B}, ${1.5 * B})`}>
++        <g transform={`translate(${FIELD_WIDTH + 1.5 * B}, ${1.5 * B})`}>
+           <HudContent
+             remainingBots={view.remainingBots}
+             lives={view.lives}
+@@ -71,7 +76,7 @@ export default function BattleOverlay({
+       )}
+       {view.hudVisible &&
+         view.canBorrowLife.map(
+-          (can, i) => can && <BorrowLifeHint key={i} spawnPos={SPAWN_POS_BY_PLAYER[i]} />,
++          (can, i) => can && <BorrowLifeHint key={i} spawnPos={FIELD_COLUMNS > 13 ? PLAYER_SPAWN_POS_SQUAD[i] : SPAWN_POS_BY_PLAYER[i]} />,
+         )}
+       {view.gameoverProgress != null && <GameoverText progress={view.gameoverProgress} />}
+       {view.curtain > 0 && <StageEnterCurtain t={view.curtain} stageName={view.stageName} />}
+@@ -92,13 +97,31 @@ export function HudContent({
+   lives: number[]
+   autopilot: boolean[]
+ }) {
++  if (lives.length >= 3) {
++    return (
++      <g className="hud hud-squad">
++        {/* 扩编地图右栏只有 24 像素，敌军改用数字计数，避免图标列表压住玩家状态。 */}
++        <PixelText x={0} y={0} content="E" fill="#000000" />
++        <PixelText x={8} y={0} content={String(Math.min(99, remainingBots)).padStart(2, '0')} fill="#000000" />
++        <rect x={0} y={18} width={24} height={1} fill="#555555" />
++        {lives.map((count, seat) => (
++          <g key={seat} transform={`translate(0, ${28 + seat * 20})`}>
++            <title>{autopilot[seat] ? 'AI 托管' : '玩家'}{seat + 1}，剩余 {count} 命</title>
++            <PixelText x={0} y={0} content={String(seat + 1)} fill={autopilot[seat] ? '#db2b00' : '#000000'} />
++            <PixelText x={8} y={0} content={String(Math.min(99, Math.max(0, count))).padStart(2, '0')} fill="#000000" />
++            <rect x={0} y={11} width={24} height={1} fill="#888888" />
++          </g>
++        ))}
++      </g>
++    )
++  }
+   return (
+     <g className="hud">
+       <BotCountIndicator count={remainingBots} />
+       <g transform={`translate(0, ${6 * B})`}>
+         {lives.map((n, i) => (
+           <g key={i} transform={`translate(0, ${i * B})`}>
+-            <PlayerLabel numeral={i === 0 ? 'Ⅰ' : 'Ⅱ'} autopilot={autopilot[i]} />
++            <PlayerLabel numeral={['Ⅰ', 'Ⅱ', 'Ⅲ', 'Ⅳ', 'Ⅴ'][i] ?? String(i + 1)} autopilot={autopilot[i]} />
+             <PlayerTankThumbnail x={0} y={0.5 * B} />
+             <PixelText x={0.5 * B} y={0.5 * B} content={String(Math.max(0, n))} fill="#000000" />
+           </g>
+@@ -125,11 +148,11 @@ function PlayerLabel({ numeral, autopilot }: { numeral: string; autopilot: boole
+ 
+ /** 红色 GAME OVER 从战场底部上升 6 格（旧版 gameSaga.animateGameover） */
+ function GameoverText({ progress }: { progress: number }) {
+-  const y = 13 * B - 6 * B * progress
++  const y = FIELD_HEIGHT - 6 * B * progress
+   return (
+     <g>
+-      <PixelText x={6.5 * B} y={y} content="game" fill="red" />
+-      <PixelText x={6.5 * B} y={y + 0.5 * B} content="over" fill="red" />
++      <PixelText x={FIELD_WIDTH / 2} y={y} content="game" fill="red" />
++      <PixelText x={FIELD_WIDTH / 2} y={y + 0.5 * B} content="over" fill="red" />
+     </g>
+   )
+ }
+@@ -137,18 +160,19 @@ function GameoverText({ progress }: { progress: number }) {
+ /** 灰色幕布从上下两侧合拢，只覆盖战场（旧版 StageEnterCurtain + Curtain） */
+ function StageEnterCurtain({ t, stageName }: { t: number; stageName: string }) {
+   const clipId = useId()
+-  const size = 13 * B
++  const width = FIELD_WIDTH
++  const height = FIELD_HEIGHT
+   return (
+     <g transform={`translate(${B}, ${B})`}>
+       <defs>
+         <clipPath id={clipId}>
+-          <rect x={0} y={0} width={size} height={(size / 2) * t} />
+-          <rect x={0} y={size * (1 - t / 2)} width={size} height={(size / 2) * t} />
++          <rect x={0} y={0} width={width} height={(height / 2) * t} />
++          <rect x={0} y={height * (1 - t / 2)} width={width} height={(height / 2) * t} />
+         </clipPath>
+       </defs>
+       <g clipPath={`url(#${clipId})`}>
+-        <rect width={size} height={size} fill="#757575" />
+-        <PixelText x={5 * B} y={6 * B} content={`stage  ${stageName}`} fill="#000000" />
++        <rect width={width} height={height} fill="#757575" />
++        <PixelText x={width / 2 - 3 * B} y={height / 2 - B} content={`stage  ${stageName}`} fill="#000000" />
+       </g>
+     </g>
+   )
+diff --git a/src/ui/StatisticsScene.tsx b/src/ui/StatisticsScene.tsx
+index 116a0b1..f5c6df0 100644
+--- a/src/ui/StatisticsScene.tsx
++++ b/src/ui/StatisticsScene.tsx
+@@ -29,7 +29,7 @@ export default function StatisticsScene({
+       width={SCREEN_WIDTH * ZOOM_LEVEL}
+       height={SCREEN_HEIGHT * ZOOM_LEVEL}
+       viewBox={`0 0 ${SCREEN_WIDTH} ${SCREEN_HEIGHT}`}
+-      style={{ position: 'absolute', top: 0, left: 0, imageRendering: 'pixelated' }}
++      style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', imageRendering: 'pixelated' }}
+     >
+       <StatisticsContent view={view} scores={scores} hiScore={hiScore} />
+     </svg>
+@@ -46,6 +46,37 @@ export function StatisticsContent({
+   scores: number[]
+   hiScore: number
+ }) {
++  if (view.counts.length > 2) {
++    const width = SCREEN_WIDTH
++    const columnWidth = Math.floor((width - 2 * B) / view.counts.length)
++    return (
++      <g className="statistics-scene">
++        <rect fill="#000000" width={width} height={SCREEN_HEIGHT} />
++        <PixelText content={'STAGE ' + view.stageName} x={B} y={B} fill="#ffffff" />
++        <PixelText content={'HI ' + hiScore} x={width - 9 * B} y={B} fill="#feac4e" />
++        {view.counts.map((counts, index) => {
++          const x = B + index * columnWidth
++          const title = ['Ⅰ', 'Ⅱ', 'Ⅲ', 'Ⅳ', 'Ⅴ'][index] ?? String(index + 1)
++          return (
++            <g key={index}>
++              <PixelText content={title + (view.autopilot[index] ? ' CPU' : ' P')} x={x} y={3 * B} fill="#e44437" />
++              <PixelText content={String(scores[index] ?? 0)} x={x} y={4 * B} fill="#feac4e" />
++              {TANK_LEVELS.map((level, levelIndex) => (
++                <PixelText
++                  key={level}
++                  content={level.slice(0, 1).toUpperCase() + ':' + (counts[level] < 0 ? '-' : String(counts[level]))}
++                  x={x}
++                  y={(6 + levelIndex * 1.4) * B}
++                  fill="#ffffff"
++                />
++              ))}
++              <PixelText content={'T:' + (view.showTotal ? total(counts) : '-')} x={x} y={13 * B} fill="#ffffff" />
++            </g>
++          )
++        })}
++      </g>
++    )
++  }
+   const hiScoreText = String(hiScore)
+   const [p1, p2] = view.counts
+   return (
+diff --git a/src/ui/screens/Gallery.tsx b/src/ui/screens/Gallery.tsx
+index 10e93ba..7074e7e 100644
+--- a/src/ui/screens/Gallery.tsx
++++ b/src/ui/screens/Gallery.tsx
+@@ -252,13 +252,6 @@ function InfoTab() {
+           maxLength={28}
+           content="This remake version is codedby feichao93 on github."
+         />
+-        <TextButton
+-          x={8 + 16 * 8}
+-          y={12}
+-          content="github."
+-          onClick={() => window.open('https://github.com/feichao93/battle-city')}
+-          stroke="#9ed046"
+-        />
+         <WrappedText x={8} y={40} maxLength={28} content="Welcome fork and star." />
+         <PixelText x={8} y={72} fill="#999" content={`version ${__APP_VERSION__}`} />
+         <PixelText x={8} y={84} fill="#999" content={`build ${__BUILD_TIME__}`} />
+diff --git a/src/ui/screens/Title.tsx b/src/ui/screens/Title.tsx
+index 1c3ad31..8791c97 100644
+--- a/src/ui/screens/Title.tsx
++++ b/src/ui/screens/Title.tsx
+@@ -1,6 +1,5 @@
+ import { useEffect, useState } from 'react'
+ import { BLOCK_SIZE as B } from '../../engine/constants'
+-import { probeLan } from '../../lan/client'
+ import { BrickPatternDef, brickPatternFill } from '../pixel/BrickWall'
+ import { OverlayFrame, useOverlayKeys } from '../pixel/Overlay'
+ import PixelText, { textWidth } from '../pixel/PixelText'
+@@ -14,7 +13,6 @@ import { MULTI_PLAYERS_SEARCH, push } from '../router'
+ import { useUIStore } from '../store'
+ 
+ const VERSION = `v${__APP_VERSION__}`
+-const GITHUB_URL = 'https://github.com/feichao93/battle-city'
+ 
+ /**
+  * 原版的四个菜单项；options 是重写版新增的，做成右下角的齿轮，不改动原版菜单。
+@@ -72,18 +70,11 @@ function OptionsButton({ onClick }: { onClick: () => void }) {
+ /** 点左下角版本号弹出的作者、版本信息 */
+ function AboutOverlay({ onClose }: { onClose: () => void }) {
+   const first = 'this remake version is coded'
+-  const byline = 'by feichao93 on '
++  const byline = 'by feichao93'
+   return (
+     <OverlayFrame title="about" width={textWidth(first)} height={80} onClose={onClose}>
+       <PixelText x={0} y={0} content={first} />
+       <PixelText x={0} y={12} content={byline} />
+-      <TextButton
+-        x={textWidth(byline)}
+-        y={12}
+-        content="github."
+-        stroke="#9ed046"
+-        onClick={() => window.open(GITHUB_URL)}
+-      />
+       <PixelText x={0} y={36} content="welcome fork and star." />
+       <PixelText x={0} y={60} fill="#999" content={`version ${__APP_VERSION__}`} />
+       <PixelText x={0} y={72} fill="#999" content={`build ${__BUILD_TIME__}`} />
+@@ -94,14 +85,7 @@ function AboutOverlay({ onClose }: { onClose: () => void }) {
+ /** 标题页 */
+ export default function Title() {
+   const [aboutOpen, setAboutOpen] = useState(false)
+-  const [lan, setLan] = useState(false)
+-  useEffect(() => {
+-    let active = true
+-    void probeLan().then((ok) => active && setLan(ok))
+-    return () => {
+-      active = false
+-    }
+-  }, [])
++  const lan = false
+   useOverlayKeys(aboutOpen, () => setAboutOpen(false))
+   const help = useHelp(
+     [
