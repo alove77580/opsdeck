@@ -260,6 +260,33 @@ body.solo-only-game #mode-sidebar-section {
 }
 .file-tree li:hover { background: #2a2d2e; }
 .file-tree li.active { background: #37373d; color: #ffffff; font-weight: 700; }
+.file-tree li.home-tree-item {
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+  margin-bottom: 4px;
+  padding-bottom: 7px;
+  font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+.file-tree li.home-tree-item .file-icon {
+  font-size: 13px;
+  line-height: 1;
+}
+body[data-theme="design"] .file-tree li.home-tree-item,
+body[data-theme="jsdesign"] .file-tree li.home-tree-item {
+  border-bottom-color: #e5e6eb;
+}
+.editor-tab.home-tab {
+  flex-shrink: 0;
+  border-right: 1px solid rgba(148, 163, 184, 0.22);
+}
+.editor-tab.home-tab .file-icon {
+  font-size: 13px;
+  line-height: 1;
+}
+body[data-theme="design"] .editor-tab.home-tab,
+body[data-theme="jsdesign"] .editor-tab.home-tab {
+  border-right: none;
+  margin-right: 4px;
+}
 .ts-tag { color: #3794ff; font-weight: 800; font-size: 10px; }
 .file-cn { margin-left: auto; font-size: 11px; color: #858585; font-family: "Microsoft YaHei", sans-serif; }
 
@@ -4154,14 +4181,6 @@ body[data-theme="jsdesign"] .record-pill.tone-muted {
 }
 
 /* ================= 云豆经济 / 强制花名 / 局域网借贷 ================= */
-.profile-bean-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 6px;
-  flex-wrap: wrap;
-}
-
 .bean-pill {
   position: relative;
   display: inline-flex;
@@ -4182,8 +4201,9 @@ body[data-theme="jsdesign"] .record-pill.tone-muted {
   background: rgba(245, 158, 11, 0.24);
   border-color: rgba(245, 158, 11, 0.65);
 }
-.bean-pill.is-debt {
-  border-color: rgba(239, 68, 68, 0.48);
+.bean-pill.is-debt,
+.bean-pill.is-overdue {
+  border-color: rgba(239, 68, 68, 0.5);
   background: rgba(239, 68, 68, 0.16);
   color: #f87171;
 }
@@ -4199,14 +4219,26 @@ body[data-theme="jsdesign"] .record-pill.tone-muted {
   background: #22c55e;
   box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.22);
 }
-
-.overdue-mini-tag {
+.bean-inline-tag {
   font-size: 10px;
-  font-weight: 600;
-  padding: 1px 6px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 2px 5px;
   border-radius: 999px;
-  background: rgba(239, 68, 68, 0.18);
-  color: #f87171;
+  background: rgba(239, 68, 68, 0.24);
+  color: #fca5a5;
+}
+.bean-count-tag {
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #f59e0b;
+  color: #18181b;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 15px;
+  text-align: center;
 }
 
 .ide-btn-loan {
@@ -4593,11 +4625,16 @@ body[data-theme="jsdesign"] .ide-btn-loan {
 }
 body[data-theme="design"] .bean-pill.is-debt,
 body[data-theme="jsdesign"] .bean-pill.is-debt,
-body[data-theme="design"] .overdue-mini-tag,
-body[data-theme="jsdesign"] .overdue-mini-tag {
+body[data-theme="design"] .bean-pill.is-overdue,
+body[data-theme="jsdesign"] .bean-pill.is-overdue {
   color: #b91c1c;
   background: #fef2f2;
   border-color: rgba(220, 38, 38, 0.4);
+}
+body[data-theme="design"] .bean-inline-tag,
+body[data-theme="jsdesign"] .bean-inline-tag {
+  background: rgba(220, 38, 38, 0.14);
+  color: #b91c1c;
 }
 body[data-theme="design"] .modal-error,
 body[data-theme="jsdesign"] .modal-error,

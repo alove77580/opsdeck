@@ -928,6 +928,23 @@ async fn handle(
         } else {
             error(StatusCode::METHOD_NOT_ALLOWED, "请求方式不支持")
         }
+    } else if path.starts_with("/themes-preview/") {
+        if request.method() == "GET" || request.method() == "HEAD" {
+            let rest = path.trim_start_matches("/themes-preview/");
+            let mut parts = rest.splitn(3, '/');
+            match (parts.next(), parts.next(), parts.next()) {
+                (Some(id), Some(version), Some(file)) => {
+                    let mut resp = crate::themes::serve_preview(&state.app, id, version, file).await;
+                    if request.method() == "HEAD" {
+                        *resp.body_mut() = Body::empty();
+                    }
+                    resp
+                }
+                _ => error(StatusCode::NOT_FOUND, "主题预览图不存在"),
+            }
+        } else {
+            error(StatusCode::METHOD_NOT_ALLOWED, "请求方式不支持")
+        }
     } else if path.starts_with("/api/")
         || path == "/healthz"
         || path.starts_with("/desktop-updates/")
@@ -1795,7 +1812,8 @@ async fn desktop(state: &Arc<Shared>, request: Request<Body>) -> Response {
             }
             state.active_local_tasks.write().await.clear();
         }
-        crate::plugins::set_target_origins(&state.app, sources);
+        crate::plugins::set_target_origins(&state.app, sources.clone());
+        crate::themes::set_origins(&state.app, sources);
         if origin_changed || previous.is_none() {
             state.changes.send_replace(generation);
         }

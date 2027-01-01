@@ -317,6 +317,7 @@ func (a *App) newHandler() http.Handler {
 	m.HandleFunc("DELETE /api/admin/commercial/relays/{id}", a.adminRelayItemHTTP)
 	m.HandleFunc("GET /desktop-updates/", a.desktopUpdatesHTTP)
 	m.HandleFunc("GET /plugin-market/", a.pluginMarketHTTP)
+	m.HandleFunc("GET /theme-market/", a.themeMarketHTTP)
 	m.HandleFunc("GET /api/plugin-market", a.pluginMarketInfoHTTP)
 	m.HandleFunc("GET /api/plugin-market/catalog", a.pluginMarketCatalogHTTP)
 	m.HandleFunc("POST /api/login", a.login)

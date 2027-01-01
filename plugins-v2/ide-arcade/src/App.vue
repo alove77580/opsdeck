@@ -5,6 +5,7 @@ import StealthCodeView from './StealthCodeView.vue'
 import ChatOverlay from './ChatOverlay.vue'
 import AudioControlPopover from './AudioControlPopover.vue'
 import PackGameView from './PackGameView.vue'
+import HomeView from './HomeView.vue'
 import EconomyCenter from './EconomyCenter.vue'
 import EconomyUndoConfirm from './EconomyUndoConfirm.vue'
 import { type EconomyTab, type LoanDecisionDraft } from './economyPresentation'
@@ -160,6 +161,7 @@ import { THEME_BRAND } from './themes'
 const THEME_KEY = 'ide_arcade_theme_v1'
 const NICK_KEY = 'ide_arcade_nickname_v1'
 const MUTED_KEY = 'ide_arcade_muted_v1'
+const LAST_GAME_KEY = 'ide_arcade_last_game_v1'
 const CHAT_CUSTOM_KEY = 'ide_arcade_chat_custom_v1'
 const CHAT_PREFS_KEY = 'ide_arcade_chat_prefs_v1'
 const LOUNGE_QUICK_GAMES = ['gomoku', 'doudizhu', 'mahjong', 'bomberman', 'drawguess'] as const
@@ -209,6 +211,14 @@ function readInitialMuted(): boolean {
   }
 }
 
+function readInitialLastGameKey(): string | null {
+  try {
+    const raw = window.localStorage.getItem(LAST_GAME_KEY)
+    if (raw && raw in GAMES_BY_KEY) return raw
+  } catch { /* ignore */ }
+  return null
+}
+
 function readInitialChatPrefs(): { danmaku: boolean; logStyle: boolean } {
   try {
     const raw = window.localStorage.getItem(CHAT_PREFS_KEY)
@@ -227,7 +237,12 @@ const onlineClient = new OnlineLanClient()
 const bossTracker = new BossStealthTracker()
 
 const currentTheme = ref<ThemeKey>(readInitialTheme())
-const currentGameKey = ref<string>('gomoku')
+const activeView = ref<'home' | 'game'>('home')
+const lastPlayedGameKey = ref<string | null>(readInitialLastGameKey())
+const currentGameKey = ref<string>(lastPlayedGameKey.value || 'gomoku')
+const onlineCreateGameKey = ref<string>(
+  GAMES_MANIFEST.find((g) => isOnlineSupported(g.key))?.key || 'gomoku'
+)
 const currentMode = ref<GameMode>('ai')
 const personalStealth = ref(false)
 const confirmedHostBossPaused = ref(false)
@@ -386,6 +401,7 @@ const nowTickMs = ref<number>(Date.now())
 const confirmLeaveRoom = ref<boolean>(false)
 const pendingSwitchGameKey = ref<string | null>(null)
 const pendingSwitchMode = ref<'ai' | 'local' | null>(null)
+const pendingSwitchHome = ref<boolean>(false)
 const packsSupported = ref<boolean>(Boolean(window.opsdeckPlugin?.packs))
 const packFallbackFlags = ref<Partial<Record<OfflinePackId, boolean>>>({})
 const packStatuses = ref<Partial<Record<OfflinePackId, PackStatus | null>>>({})
@@ -416,7 +432,10 @@ const activePackManageTitle = computed(() => {
   }
   return parts.join(' · ')
 })
-const terminalCollapsed = computed(() => !stealthMode.value && usePackView.value && !terminalExpanded.value)
+const isHomeView = computed(() => activeView.value === 'home' && !room.value)
+const onlineSupportedGames = computed(() => GAMES_MANIFEST.filter((g) => isOnlineSupported(g.key)))
+const terminalToggleable = computed(() => !stealthMode.value && (isHomeView.value || usePackView.value))
+const terminalCollapsed = computed(() => terminalToggleable.value && !terminalExpanded.value)
 const ddzPrefs = ref(loadDdzPrefs())
 const ddzIframeReady = ref(false)
 const ddzPackInstalled = computed(() => {
@@ -747,7 +766,16 @@ const remotePeerEntries = computed(() =>
 const onlinePeerCount = computed(() => remotePeerEntries.value.length)
 const roomFull = computed(() => Boolean(room.value && room.value.members.length >= room.value.maxPlayers))
 
+const topBeanTitle = computed(() => {
+  const parts = ['打开云豆中心（签到 / 权益 / 成就 / 借还 / 收支）']
+  if (hasOverdueLoan.value) parts.push('存在逾期借款，点击前往还款')
+  if (pendingIncomingLoans.value.length > 0) parts.push(`${pendingIncomingLoans.value.length} 条借款待审批`)
+  if (canCheckIn.value) parts.push('今日可签到')
+  return parts.join(' · ')
+})
+
 const modeBadgeText = computed(() => {
+  if (isHomeView.value) return 'HOME'
   if (isLoungeRoom.value && room.value) return `MODE: ROOM · ${room.value.roomCode}`
   if (isSpectator.value && room.value) return `MODE: SPEC · ${room.value.roomCode}`
   if (currentMode.value === 'online') {
@@ -773,6 +801,7 @@ const sidebarTitle = computed(() => {
 })
 
 const crumbText = computed(() => {
+  if (isHomeView.value) return `${brand.value.crumbPrefix}首页`
   if (isLoungeRoom.value) return `${brand.value.crumbPrefix}dev-room`
   return brand.value.crumbPrefix + (brand.value.files[currentGameKey.value] || currentMeta.value.themeFiles.vscode)
 })
@@ -787,6 +816,7 @@ const titlebarFileText = computed(() => {
     if (currentTheme.value === 'vscode') return `${brand.value.project} — ${activeStealthCodeFile.value?.tabLabel || brand.value.stealthTab}`
     return brand.value.project
   }
+  if (isHomeView.value) return `${brand.value.project} — 首页`
   if (isLoungeRoom.value) return `${brand.value.project} — dev-room`
   return `${brand.value.project} — ${brand.value.files[currentGameKey.value] || currentMeta.value.themeFiles.vscode}`
 })
@@ -1080,7 +1110,7 @@ function syncActiveGamePaused(): void {
 }
 
 function syncDesiredGameBgm(): void {
-  if (stealthMode.value || usePackView.value || isLoungeRoom.value || isRoomLobbyView.value) {
+  if (stealthMode.value || isHomeView.value || usePackView.value || isLoungeRoom.value || isRoomLobbyView.value) {
     gameAudio.stopBgm({ fadeMs: 250 })
     return
   }
@@ -1118,7 +1148,7 @@ watch(
 )
 
 watch(
-  [currentGameKey, usePackView, isLoungeRoom, isRoomLobbyView, () => room.value?.phase],
+  [isHomeView, currentGameKey, usePackView, isLoungeRoom, isRoomLobbyView, () => room.value?.phase],
   () => {
     syncDesiredGameBgm()
   },
@@ -1374,10 +1404,12 @@ function applyAuthoritativeRoomSnapshot(
 
   room.value = nextRoom
   if (!nextRoom) {
-    if (currentGameKey.value === LOUNGE_GAME_KEY) currentGameKey.value = 'gomoku'
+    const wasLounge = currentGameKey.value === LOUNGE_GAME_KEY
     if (prevRoomId && currentMode.value === 'online') {
-      statusBanner.value = '当前不在房间内'
+      returnToHomeState('当前不在房间内', false)
+      return true
     }
+    if (wasLounge) currentGameKey.value = lastPlayedGameKey.value || 'gomoku'
     return true
   }
 
@@ -1389,10 +1421,12 @@ function applyAuthoritativeRoomSnapshot(
       lastOnlineInitData = null
       resetOnlineRoundTracking()
       if (currentMode.value === 'online' || opts.source === 'state' || opts.source === 'reconnect' || opts.source === 'resync') {
+        activeView.value = 'game'
         currentGameKey.value = nextRoom.gameKey
         statusBanner.value = `房间 ${nextRoom.roomCode} 等待开始`
       }
     } else if (currentMode.value === 'online') {
+      activeView.value = 'game'
       currentGameKey.value = nextRoom.gameKey
     }
     return true
@@ -1415,6 +1449,7 @@ function applyAuthoritativeRoomSnapshot(
     resetOnlineRoundTracking()
   }
   if (currentMode.value === 'online' || opts.source === 'room_state') {
+    activeView.value = 'game'
     currentGameKey.value = nextRoom.gameKey
   }
   reconcileBossControlFromRoom(nextRoom, inRecoveredReplay, trusted)
@@ -1625,7 +1660,8 @@ function onStealthResumeDblClick(): void {
 function syncBodyFlags(): void {
   document.body.dataset.theme = currentTheme.value
   document.body.classList.toggle('stealth-mode', stealthMode.value)
-  document.body.classList.toggle('solo-only-game', isSoloOnly.value)
+  document.body.classList.toggle('solo-only-game', !isHomeView.value && isSoloOnly.value)
+  document.body.classList.toggle('home-view-active', isHomeView.value && !stealthMode.value)
   document.title = `${windowTitleText.value} — ${windowSubtitleText.value}`
 }
 
@@ -1651,6 +1687,9 @@ function computeEffectiveGameKey(): string {
   if (room.value) {
     if (room.value.phase === 'playing') return room.value.gameKey
     return encodePresenceGameKey(room.value.gameKey, '', statusNote.value)
+  }
+  if (isHomeView.value) {
+    return encodePresenceGameKey('', computeEffectiveTag(), statusNote.value)
   }
   return encodePresenceGameKey(currentGameKey.value, computeEffectiveTag(), statusNote.value)
 }
@@ -1773,7 +1812,8 @@ function reportBackgroundOnUnload(): void {
   if (!onlineClient.supported || !backgroundEnabled.value || stealthMode.value || room.value) return
   if (computeEffectiveStatus() !== 'idle') return
   sentBgOnUnload = true
-  const encoded = encodePresenceGameKey(currentGameKey.value, 'bg', statusNote.value)
+  const baseKey = isHomeView.value ? '' : currentGameKey.value
+  const encoded = encodePresenceGameKey(baseKey, 'bg', statusNote.value)
   try {
     void onlineClient.setProfile({ status: 'idle', gameKey: encoded }).catch(() => { /* ignore */ })
   } catch { /* ignore */ }
@@ -1787,7 +1827,7 @@ function onPageShow(): void {
 }
 
 function markSoloActive(): void {
-  if (room.value || stealthMode.value || isLoungeRoom.value) return
+  if (room.value || stealthMode.value || isLoungeRoom.value || isHomeView.value) return
   if (!soloGameActive.value) {
     soloGameActive.value = true
     syncProfileStatus()
@@ -2369,10 +2409,22 @@ function helperLabel(feature: HelperFeature): string {
   return feature === 'doudizhu_tracker' ? '斗地主记牌器' : '麻将听牌助手'
 }
 
+function persistLastGameKey(gameKey: string): void {
+  if (!(gameKey in GAMES_BY_KEY)) return
+  lastPlayedGameKey.value = gameKey
+  try {
+    window.localStorage.setItem(LAST_GAME_KEY, gameKey)
+  } catch { /* ignore */ }
+}
+
 function openEconomyCenter(tab: EconomyTab = 'overview'): void {
   economyTab.value = tab
   unlockFeatureModal.value = null
   economyModalOpen.value = true
+}
+
+function openTopBeanCenter(): void {
+  openEconomyCenter(hasOverdueLoan.value || pendingIncomingLoans.value.length > 0 ? 'loans' : 'overview')
 }
 
 function closeEconomyCenter(): void {
@@ -2839,21 +2891,37 @@ async function refreshTankPackStatus(): Promise<PackStatus | null> {
   }
 }
 
+async function refreshAllPackStatuses(): Promise<void> {
+  const packsApi = window.opsdeckPlugin?.packs
+  if (!packsApi?.list) return
+  try {
+    const res = await packsApi.list()
+    if (!Array.isArray(res?.packs)) return
+    const next: Partial<Record<OfflinePackId, PackStatus | null>> = { ...packStatuses.value }
+    for (const item of res.packs) {
+      if (item && (item.packId === 'pvz1' || item.packId === 'xxl' || item.packId === 'ddz' || item.packId === 'tank')) {
+        next[item.packId] = item
+      }
+    }
+    packStatuses.value = next
+  } catch { /* ignore non-fatal pack probe errors */ }
+}
+
 function onTankBotsChange(e: Event): void {
   tankPrefs.value = saveTankPrefs({ soloBots: Number((e.target as HTMLSelectElement).value) })
-  if (!room.value && currentGameKey.value === 'tankbattle') {
+  if (!room.value && activeView.value === 'game' && currentGameKey.value === 'tankbattle') {
     void mountGame('tankbattle', { mode: 'solo' })
   }
 }
 
 function onTankStageChange(e: Event): void {
   tankPrefs.value = saveTankPrefs({ startStage: Number((e.target as HTMLSelectElement).value) })
-  if (!room.value && currentGameKey.value === 'tankbattle') void mountGame('tankbattle', { mode: 'solo' })
+  if (!room.value && activeView.value === 'game' && currentGameKey.value === 'tankbattle') void mountGame('tankbattle', { mode: 'solo' })
 }
 
 function onTankFriendlyFireChange(e: Event): void {
   tankPrefs.value = saveTankPrefs({ friendlyFire: (e.target as HTMLInputElement).checked })
-  if (!room.value && currentGameKey.value === 'tankbattle') void mountGame('tankbattle', { mode: 'solo' })
+  if (!room.value && activeView.value === 'game' && currentGameKey.value === 'tankbattle') void mountGame('tankbattle', { mode: 'solo' })
 }
 
 function onDdzModeChange(e: Event): void {
@@ -3396,7 +3464,9 @@ function handlePackCustomMessage(msg: Record<string, unknown>): void {
         ddzPrefs.value = saveDdzPrefs(patch)
       }
       activeSide.value = 'online'
+      activeView.value = 'game'
       currentGameKey.value = 'doudizhu'
+      onlineCreateGameKey.value = 'doudizhu'
       currentMode.value = 'online'
       if (!room.value) {
         personalStealth.value = false
@@ -3589,7 +3659,9 @@ async function mountGame(
 
   const meta = GAMES_BY_KEY[gameKey]
   if (!meta) return
+  activeView.value = 'game'
   currentGameKey.value = gameKey
+  persistLastGameKey(gameKey)
 
   if (options?.mode) {
     currentMode.value = options.mode
@@ -3930,9 +4002,44 @@ async function mountGame(
   }
 }
 
+function returnToHomeState(bannerText = '首页', syncPresence = true): void {
+  const wasLounge = currentGameKey.value === LOUNGE_GAME_KEY
+  pendingSwitchGameKey.value = null
+  pendingSwitchMode.value = null
+  pendingSwitchHome.value = false
+  personalStealth.value = false
+  activeView.value = 'home'
+  currentMode.value = 'ai'
+  soloGameActive.value = false
+  packFallbackFlags.value = {}
+  if (wasLounge) currentGameKey.value = lastPlayedGameKey.value || 'gomoku'
+  destroyActiveGame(true)
+  unloadOtherGames(null)
+  if (stageRef.value) stageRef.value.innerHTML = ''
+  setExtraButton(null)
+  statusBanner.value = bannerText
+  syncBodyFlags()
+  syncDesiredGameBgm()
+  if (syncPresence) syncProfileStatus()
+}
+
+function goHome(): void {
+  unlockAudio()
+  if (room.value) {
+    personalStealth.value = false
+    pendingSwitchGameKey.value = null
+    pendingSwitchMode.value = null
+    pendingSwitchHome.value = true
+    return
+  }
+  if (isHomeView.value && !stealthMode.value) return
+  returnToHomeState()
+}
+
 async function performSwitchGame(gameKey: string): Promise<void> {
   pendingSwitchGameKey.value = null
   pendingSwitchMode.value = null
+  pendingSwitchHome.value = false
   personalStealth.value = false
   if (room.value) {
     await doLeaveRoom(true)
@@ -3942,6 +4049,7 @@ async function performSwitchGame(gameKey: string): Promise<void> {
   }
   const meta = GAMES_BY_KEY[gameKey]
   const nextMode: GameMode = meta?.soloOnly ? 'solo' : 'ai'
+  activeView.value = 'game'
   soloGameActive.value = true
   void mountGame(gameKey, { mode: nextMode })
   syncProfileStatus()
@@ -3950,12 +4058,14 @@ async function performSwitchGame(gameKey: string): Promise<void> {
 async function performSwitchMode(mode: 'ai' | 'local'): Promise<void> {
   pendingSwitchGameKey.value = null
   pendingSwitchMode.value = null
+  pendingSwitchHome.value = false
   personalStealth.value = false
   const wasLounge = currentGameKey.value === LOUNGE_GAME_KEY
   if (room.value) {
     await doLeaveRoom(true)
   }
-  const targetGame = wasLounge ? 'gomoku' : currentGameKey.value
+  const targetGame = wasLounge ? (lastPlayedGameKey.value || 'gomoku') : currentGameKey.value
+  activeView.value = 'game'
   currentGameKey.value = targetGame
   currentMode.value = mode
   soloGameActive.value = true
@@ -3964,6 +4074,11 @@ async function performSwitchMode(mode: 'ai' | 'local'): Promise<void> {
 }
 
 function handleConfirmPendingSwitch(): void {
+  if (pendingSwitchHome.value) {
+    pendingSwitchHome.value = false
+    void doLeaveRoom(false)
+    return
+  }
   if (pendingSwitchGameKey.value) {
     void performSwitchGame(pendingSwitchGameKey.value)
     return
@@ -3976,6 +4091,7 @@ function handleConfirmPendingSwitch(): void {
 function cancelPendingSwitch(): void {
   pendingSwitchGameKey.value = null
   pendingSwitchMode.value = null
+  pendingSwitchHome.value = false
 }
 
 function formatPackStatusBanner(packId: OfflinePackId, next: PackStatus | null, isMountDefault = false): string {
@@ -4036,7 +4152,7 @@ function togglePackDrawerFromToolbar(): void {
 }
 
 function onTerminalTabsClick(): void {
-  if (!usePackView.value || stealthMode.value) return
+  if (!terminalToggleable.value) return
   terminalExpanded.value = !terminalExpanded.value
 }
 
@@ -4046,31 +4162,37 @@ watch(activePackId, () => {
 
 function selectGame(gameKey: string): void {
   unlockAudio()
-  if (gameKey === currentGameKey.value && !stealthMode.value) return
+  if (activeView.value === 'game' && gameKey === currentGameKey.value && !stealthMode.value) return
   if (room.value && room.value.gameKey !== gameKey) {
+    pendingSwitchHome.value = false
     pendingSwitchMode.value = null
     pendingSwitchGameKey.value = gameKey
     return
   }
   if (room.value && room.value.gameKey === gameKey) {
+    activeView.value = 'game'
     personalStealth.value = false
+    syncBodyFlags()
     return
   }
+  pendingSwitchHome.value = false
   personalStealth.value = false
+  activeView.value = 'game'
   if (!room.value) soloGameActive.value = true
   if (gameKey !== currentGameKey.value) {
     packFallbackFlags.value = {}
   }
   void mountGame(gameKey, room.value ? { mode: 'online', roomSnapshot: room.value } : undefined)
+  syncBodyFlags()
   syncProfileStatus()
 }
 
 function selectMode(mode: 'ai' | 'local' | 'online'): void {
   unlockAudio()
-  if (isSoloOnly.value && mode !== 'online') return
+  if (isSoloOnly.value && mode !== 'online' && !isHomeView.value) return
   if (mode === 'online') {
     activeSide.value = 'online'
-    if (isOnlineSupported(currentGameKey.value)) {
+    if (!isHomeView.value && isOnlineSupported(currentGameKey.value)) {
       currentMode.value = 'online'
       if (!room.value) {
         statusBanner.value = '局域网联机 · 可创建房间或等待邀请'
@@ -4079,12 +4201,16 @@ function selectMode(mode: 'ai' | 'local' | 'online'): void {
     return
   }
   if (room.value) {
+    pendingSwitchHome.value = false
     pendingSwitchGameKey.value = null
     pendingSwitchMode.value = mode
     return
   }
+  const targetKey = isHomeView.value ? (lastPlayedGameKey.value || currentGameKey.value) : currentGameKey.value
+  activeView.value = 'game'
   currentMode.value = mode
-  void mountGame(currentGameKey.value, { mode })
+  void mountGame(targetKey, { mode })
+  syncBodyFlags()
 }
 
 function handleUndo(): void {
@@ -4301,20 +4427,25 @@ async function handleCreateRoom(): Promise<void> {
   unlockAudio()
   if (!checkNicknameCompliance(true)) return
   if (!onlineClient.supported || roomBusy.value) return
-  if (!currentOnlineSupported.value) {
+  const targetKey = isHomeView.value ? onlineCreateGameKey.value : currentGameKey.value
+  const meta = GAMES_BY_KEY[targetKey]
+  if (!meta || !isOnlineSupported(meta.key)) {
     showToast('纯单机游戏不支持联机建房，请先切换双人/多人游戏', 'warn')
     return
   }
   roomBusy.value = true
   try {
-    const meta = currentMeta.value
     const res = await onlineClient.createRoom(meta.key, meta.title, meta.maxPlayers)
     room.value = res.room
+    activeView.value = 'game'
+    currentGameKey.value = meta.key
+    persistLastGameKey(meta.key)
     soloGameActive.value = false
     currentMode.value = 'online'
     activeSide.value = 'online'
     destroyActiveGame()
     statusBanner.value = `房间 ${res.room.roomCode} 等待加入`
+    syncBodyFlags()
     syncProfileStatus()
     showToast(`已创建房间 ${res.room.roomCode}（${meta.short}）`, 'ok')
     addLog(`lan.room.create -> ${res.room.roomCode} (${meta.key}, max=${meta.maxPlayers})`, 'ok')
@@ -4330,6 +4461,7 @@ async function handleCreateLounge(): Promise<void> {
   if (!checkNicknameCompliance(true)) return
   if (!onlineClient.supported || roomBusy.value) return
   if (isLoungeRoom.value) {
+    activeView.value = 'game'
     personalStealth.value = false
     activeSide.value = 'online'
     syncBodyFlags()
@@ -4339,6 +4471,7 @@ async function handleCreateLounge(): Promise<void> {
   try {
     const res = await onlineClient.createRoom(LOUNGE_GAME_KEY, LOUNGE_GAME_TITLE, LOUNGE_MAX_PLAYERS)
     room.value = res.room
+    activeView.value = 'game'
     soloGameActive.value = false
     currentGameKey.value = LOUNGE_GAME_KEY
     currentMode.value = 'online'
@@ -4377,7 +4510,6 @@ function requestLeaveRoom(): void {
 
 async function doLeaveRoom(silent: boolean): Promise<void> {
   const prevCode = room.value?.roomCode
-  const wasLounge = currentGameKey.value === LOUNGE_GAME_KEY
   const capturedEpoch = ++joinEpoch
   abortRecoveredReplay()
   // 先冻结并销毁旧实例、清空元数据，再执行异步离房请求，防止旧循环继续向旧房间发包。
@@ -4387,6 +4519,7 @@ async function doLeaveRoom(silent: boolean): Promise<void> {
   resetOnlineRoundTracking()
   pendingSwitchGameKey.value = null
   pendingSwitchMode.value = null
+  pendingSwitchHome.value = false
   room.value = null
   if (onlineClient.supported) {
     try {
@@ -4407,13 +4540,9 @@ async function doLeaveRoom(silent: boolean): Promise<void> {
     }
   }
   if (!silent) {
-    if (wasLounge) currentGameKey.value = 'gomoku'
-    const fallbackMode: GameMode = isSoloOnly.value ? 'solo' : 'ai'
-    currentMode.value = fallbackMode
-    statusBanner.value = '已离开房间'
+    returnToHomeState('已离开房间', false)
     addLog(`lan.room.leave -> ${prevCode || '-'}`, 'info')
     showToast(prevCode ? `已离开房间 ${prevCode}` : '已离开房间', 'info')
-    void mountGame(currentGameKey.value, { mode: fallbackMode })
   }
   syncProfileStatus()
 }
@@ -4463,6 +4592,7 @@ async function handleSpectatePeer(peer: PeerInfo): Promise<void> {
       resetOnlineRoundTracking()
       room.value = normalizeRoomPerspective(res.room)
     }
+    activeView.value = 'game'
     currentGameKey.value = (room.value as RoomSnapshot | null)?.gameKey ?? res.room.gameKey
     currentMode.value = 'online'
     activeSide.value = 'online'
@@ -4470,6 +4600,7 @@ async function handleSpectatePeer(peer: PeerInfo): Promise<void> {
     if (!alreadyActive || (!activeInstance && mountingOnlineRoundId === null && !inRecoveredReplay)) {
       statusBanner.value = `观战房间 #${res.room.roomCode} · 正在同步牌局…`
     }
+    syncBodyFlags()
     syncProfileStatus()
     ensureReconnectTicker()
     showToast(`已进入 ${peer.nickname} 的房间观战（只读）`, 'ok')
@@ -4495,11 +4626,13 @@ async function handleResumeMatch(rec: MatchRecordSummary): Promise<void> {
       joinEpoch++
       resetOnlineRoundTracking()
       room.value = normalizeRoomPerspective(res.room)
+      activeView.value = 'game'
       currentGameKey.value = res.room.gameKey
       currentMode.value = 'online'
       activeSide.value = 'online'
       soloGameActive.value = false
       statusBanner.value = `已恢复房间 #${res.room.roomCode} · 等待对手重连/同步`
+      syncBodyFlags()
       syncProfileStatus()
       ensureReconnectTicker()
     }
@@ -4749,6 +4882,7 @@ async function copyRoomCode(): Promise<void> {
 function handlePendingJoin(pj: PendingJoin, roomFromRes?: RoomSnapshot | null): void {
   if (!checkNicknameCompliance(true)) return
   pendingJoinHandledCount++
+  activeView.value = 'game'
   currentGameKey.value = pj.gameKey
   currentMode.value = 'online'
   activeSide.value = 'online'
@@ -5029,6 +5163,7 @@ function registerLanEvents(): void {
         joinEpoch++
       }
       room.value = normalizedRoom
+      activeView.value = 'game'
       currentGameKey.value = normalizedRoom.gameKey
       currentMode.value = 'online'
       // 绝不在 game_start / recovered 中清除 personalStealth，避免暴露玩家主动伪装。
@@ -5257,26 +5392,18 @@ function registerLanEvents(): void {
   unsubscribers.push(
     onlineClient.on('room_closed', (data) => {
       const reason = data?.reason ? `（${data.reason}）` : ''
-      const wasLounge = currentGameKey.value === LOUNGE_GAME_KEY
       joinEpoch++
       abortRecoveredReplay()
-      destroyActiveGame(true)
       clearBossMetadata()
       lastOnlineInitData = null
       resetOnlineRoundTracking()
-      pendingSwitchGameKey.value = null
-      pendingSwitchMode.value = null
       room.value = null
-      if (wasLounge) currentGameKey.value = 'gomoku'
-      const fallbackMode: GameMode = isSoloOnly.value ? 'solo' : 'ai'
-      currentMode.value = fallbackMode
-      statusBanner.value = `房间已关闭${reason}`
+      returnToHomeState(`房间已关闭${reason}`, false)
       ensureReconnectTicker()
       void refreshMatchRecords()
       syncProfileStatus()
       showToast(`房间已关闭${reason}`, 'warn')
       addLog(`lan.room.closed -> ${data?.reason || 'closed'}`, 'warn')
-      void mountGame(currentGameKey.value, { mode: fallbackMode })
     })
   )
 
@@ -5297,7 +5424,7 @@ async function bootLan(): Promise<void> {
   lanSupported.value = isLanSupported()
   if (!lanSupported.value) {
     addLog('lan.boot -> 当前宿主不支持局域网联机（需升级桌面端）', 'warn')
-    void mountGame('gomoku')
+    syncBodyFlags()
     return
   }
 
@@ -5360,17 +5487,23 @@ async function bootLan(): Promise<void> {
 
   if (!hasInitialJoin) {
     if (room.value && room.value.phase === 'playing') {
+      activeView.value = 'game'
       currentGameKey.value = room.value.gameKey
       currentMode.value = 'online'
       activeSide.value = 'online'
       statusBanner.value = `房间 ${room.value.roomCode} · 正在等待房主同步当前对局…`
+      syncBodyFlags()
     } else if (room.value && room.value.phase === 'lobby') {
+      activeView.value = 'game'
       currentGameKey.value = room.value.gameKey
       currentMode.value = 'online'
       activeSide.value = 'online'
       statusBanner.value = `房间 ${room.value.roomCode} 等待开始`
+      syncBodyFlags()
     } else {
-      void mountGame('gomoku')
+      activeView.value = 'home'
+      syncBodyFlags()
+      syncProfileStatus()
     }
   }
 }
@@ -5438,6 +5571,9 @@ function onFirstGestureKeydown(e: KeyboardEvent): void {
 let economyClock: number | null = null
 onMounted(() => {
   packsSupported.value = Boolean(window.opsdeckPlugin?.packs)
+  if (packsSupported.value) {
+    void refreshAllPackStatuses()
+  }
   initAudioManager()
   let previousEconomyTick = Date.now()
   economyClock = window.setInterval(() => {
@@ -5759,9 +5895,19 @@ onBeforeUnmount(() => {
                 <div class="tree-section-title">{{ brand.treeLabel }}</div>
                 <ul class="file-tree" id="game-file-tree">
                   <li
+                    class="home-tree-item"
+                    :class="{ active: isHomeView }"
+                    data-home="true"
+                    @click="goHome"
+                  >
+                    <span class="file-icon">⌂</span>
+                    <span class="file-name">首页</span>
+                    <span class="file-cn">大厅</span>
+                  </li>
+                  <li
                     v-for="g in GAMES_MANIFEST"
                     :key="g.key"
-                    :class="{ active: currentGameKey === g.key }"
+                    :class="{ active: !isHomeView && currentGameKey === g.key }"
                     :data-game="g.key"
                     @click="selectGame(g.key)"
                   >
@@ -5815,7 +5961,7 @@ onBeforeUnmount(() => {
                 </div>
               </div>
 
-              <div class="tree-section game-only-section" id="mode-sidebar-section">
+              <div v-show="!isHomeView" class="tree-section game-only-section" id="mode-sidebar-section">
                 <div class="tree-section-title">{{ brand.modeLabel }}</div>
                 <div class="mode-box">
                   <button
@@ -5847,7 +5993,7 @@ onBeforeUnmount(() => {
                 </div>
               </div>
 
-              <div v-if="isSoloOnly && !stealthMode" class="tree-section game-only-section">
+              <div v-if="!isHomeView && isSoloOnly && !stealthMode" class="tree-section game-only-section">
                 <div class="solo-hint-box">纯单机游戏不支持局域网联机</div>
               </div>
 
@@ -5867,18 +6013,6 @@ onBeforeUnmount(() => {
                   </div>
                   <div class="room-status">
                     {{ lanSupported ? (lanRunning ? `局域网已就绪 · ${onlinePeerCount} 位同事在线` : '局域网服务启动中…') : '离线模式 · 需升级桌面端支持联机' }}
-                  </div>
-                  <div class="profile-bean-row">
-                    <button
-                      type="button"
-                      class="bean-pill"
-                      :class="{ 'is-debt': isInDebt, 'has-checkin': canCheckIn }"
-                      @click="openEconomyCenter()"
-                    >
-                      <span>{{ isInDebt ? `负债 ${beanBalance}` : `云豆 ${beanBalance}` }}</span>
-                      <i v-if="canCheckIn" class="bean-dot" title="今日可签到"></i>
-                    </button>
-                    <span v-if="hasOverdueLoan" class="overdue-mini-tag">欠款逾期</span>
                   </div>
                 </div>
               </div>
@@ -6162,7 +6296,30 @@ onBeforeUnmount(() => {
                         {{ roomBusy ? '创建中…' : `进入${LOUNGE_GAME_TITLE}（最多 6 人）` }}
                       </button>
                     </div>
-                    <div v-if="currentOnlineSupported" class="create-room-box">
+                    <div v-if="isHomeView" class="create-room-box">
+                      <div class="create-room-info">
+                        <strong>选择游戏建房</strong>
+                        <small>{{ getOnlineGroupLabel(onlineCreateGameKey) }} · {{ getPlayerRangeLabel(onlineCreateGameKey) }}</small>
+                      </div>
+                      <select
+                        v-model="onlineCreateGameKey"
+                        class="ide-input mini-select"
+                        aria-label="选择要创建联机房间的游戏"
+                      >
+                        <option v-for="g in onlineSupportedGames" :key="g.key" :value="g.key">
+                          {{ g.short }}（{{ getPlayerRangeLabel(g.key) }}）
+                        </option>
+                      </select>
+                      <button
+                        type="button"
+                        class="ide-btn ide-btn-primary full-w"
+                        :disabled="roomBusy"
+                        @click="handleCreateRoom"
+                      >
+                        {{ roomBusy ? '创建中…' : '创建联机房间' }}
+                      </button>
+                    </div>
+                    <div v-else-if="currentOnlineSupported" class="create-room-box">
                       <div class="create-room-info">
                         <strong>{{ currentMeta.short }}</strong>
                         <small>{{ getOnlineGroupLabel(currentGameKey) }} · {{ getPlayerRangeLabel(currentGameKey) }}</small>
@@ -6406,10 +6563,19 @@ onBeforeUnmount(() => {
           <div class="editor-column">
             <div ref="editorTabsRef" class="editor-tabs" id="editor-tabs" @wheel="onTabsWheel">
               <div
+                class="editor-tab game-tab home-tab"
+                :class="{ active: isHomeView }"
+                data-home="true"
+                @click="goHome"
+              >
+                <span class="file-icon">⌂</span>
+                <span class="tab-name">首页</span>
+              </div>
+              <div
                 v-for="g in GAMES_MANIFEST"
                 :key="g.key"
                 class="editor-tab game-tab"
-                :class="{ active: currentGameKey === g.key }"
+                :class="{ active: !isHomeView && currentGameKey === g.key }"
                 :data-game="g.key"
                 @click="selectGame(g.key)"
               >
@@ -6449,19 +6615,21 @@ onBeforeUnmount(() => {
               <div class="breadcrumbs-bar">
                 <span>{{ crumbText }}</span>
                 <div class="game-toolbar">
-                  <span class="status-banner">{{ statusBanner }}</span>
+                  <span v-if="!isHomeView" class="status-banner">{{ statusBanner }}</span>
                   <button
                     v-if="!stealthMode"
                     type="button"
                     class="bean-pill toolbar-bean-pill"
-                    :class="{ 'is-debt': isInDebt, 'has-checkin': canCheckIn }"
-                    title="打开云豆中心（签到 / 权益 / 成就 / 借还 / 收支）"
-                    @click="openEconomyCenter()"
+                    :class="{ 'is-debt': isInDebt, 'is-overdue': hasOverdueLoan, 'has-checkin': canCheckIn }"
+                    :title="topBeanTitle"
+                    @click="openTopBeanCenter"
                   >
                     <span>{{ isInDebt ? `负债 ${beanBalance}` : `云豆 ${beanBalance}` }}</span>
-                    <i v-if="canCheckIn" class="bean-dot"></i>
+                    <span v-if="hasOverdueLoan" class="bean-inline-tag">逾期</span>
+                    <span v-else-if="pendingIncomingLoans.length > 0" class="bean-count-tag">{{ pendingIncomingLoans.length }}</span>
+                    <i v-if="canCheckIn && !hasOverdueLoan" class="bean-dot"></i>
                   </button>
-                  <div v-if="!isLoungeRoom" class="chat-toolbar-group" @keydown="onChatToolbarKeydown">
+                  <div v-if="!isHomeView && !isLoungeRoom" class="chat-toolbar-group" @keydown="onChatToolbarKeydown">
                     <button
                       type="button"
                       class="ide-btn"
@@ -6498,7 +6666,7 @@ onBeforeUnmount(() => {
                     @toast="showToast"
                   />
                   <button
-                    v-if="activePackToolbarFolded && !isLoungeRoom && activePackConfig && activePackConfig.allowFallbackClassic !== false"
+                    v-if="!isHomeView && activePackToolbarFolded && !isLoungeRoom && activePackConfig && activePackConfig.allowFallbackClassic !== false"
                     type="button"
                     class="ide-btn"
                     @click="handlePackFallbackClassic(activePackConfig.packId)"
@@ -6506,7 +6674,7 @@ onBeforeUnmount(() => {
                     {{ activePackConfig.fallbackLabel }}
                   </button>
                   <button
-                    v-if="activePackToolbarFolded && !isLoungeRoom"
+                    v-if="!isHomeView && activePackToolbarFolded && !isLoungeRoom"
                     type="button"
                     class="ide-btn pack-manage-btn"
                     :title="activePackManageTitle"
@@ -6515,7 +6683,7 @@ onBeforeUnmount(() => {
                     资源管理<i v-if="activePackHasUpdate" class="pack-update-dot" aria-hidden="true"></i>
                   </button>
                   <button
-                    v-if="currentPackFallbackConfig"
+                    v-if="!isHomeView && currentPackFallbackConfig"
                     type="button"
                     class="ide-btn"
                     @click="handleUsePack(currentPackFallbackConfig.packId)"
@@ -6523,7 +6691,7 @@ onBeforeUnmount(() => {
                     {{ currentPackFallbackConfig.usePackLabel }}
                   </button>
                   <button
-                    v-if="extraBtnLabel && !isLoungeRoom && !usePackView"
+                    v-if="!isHomeView && extraBtnLabel && !isLoungeRoom && !usePackView"
                     type="button"
                     class="ide-btn"
                     @click="triggerExtraButton"
@@ -6531,7 +6699,7 @@ onBeforeUnmount(() => {
                     {{ extraBtnLabel }}
                   </button>
                   <button
-                    v-if="!isLoungeRoom && !isSpectator && !usePackView"
+                    v-if="!isHomeView && !isLoungeRoom && !isSpectator && !usePackView"
                     type="button"
                     class="ide-btn"
                     :disabled="isRoomPlaying"
@@ -6541,7 +6709,7 @@ onBeforeUnmount(() => {
                     ↩ 悔棋
                   </button>
                   <button
-                    v-if="!isLoungeRoom && !isSpectator && !usePackView"
+                    v-if="!isHomeView && !isLoungeRoom && !isSpectator && !usePackView"
                     type="button"
                     class="ide-btn ide-btn-primary"
                     :disabled="currentMode === 'online' && Boolean(room) && !isHost"
@@ -6551,7 +6719,7 @@ onBeforeUnmount(() => {
                     ↺ 重开本局
                   </button>
                   <button
-                    v-if="isSpectator && room"
+                    v-if="!isHomeView && isSpectator && room"
                     type="button"
                     class="ide-btn"
                     @click="requestLeaveRoom"
@@ -6561,17 +6729,43 @@ onBeforeUnmount(() => {
                 </div>
               </div>
 
-              <!-- 切游戏或切模式离开房间内联确认条（无原生 confirm） -->
-              <div v-if="pendingSwitchGameKey || pendingSwitchMode" class="switch-confirm-bar">
-                <span v-if="pendingSwitchGameKey">当前正在{{ isLoungeRoom ? LOUNGE_GAME_TITLE : '联机房间' }} #{{ room?.roomCode }} 中，切换至「{{ GAMES_BY_KEY[pendingSwitchGameKey]?.short }}」将离开房间：</span>
+              <!-- 切游戏、切模式或返回首页离开房间内联确认条（无原生 confirm） -->
+              <div v-if="pendingSwitchGameKey || pendingSwitchMode || pendingSwitchHome" class="switch-confirm-bar">
+                <span v-if="pendingSwitchHome">当前正在{{ isLoungeRoom ? LOUNGE_GAME_TITLE : '联机房间' }} #{{ room?.roomCode }} 中，返回首页将离开房间：</span>
+                <span v-else-if="pendingSwitchGameKey">当前正在{{ isLoungeRoom ? LOUNGE_GAME_TITLE : '联机房间' }} #{{ room?.roomCode }} 中，切换至「{{ GAMES_BY_KEY[pendingSwitchGameKey]?.short }}」将离开房间：</span>
                 <span v-else>当前正在{{ isLoungeRoom ? LOUNGE_GAME_TITLE : '联机房间' }} #{{ room?.roomCode }} 中，切换至「{{ pendingSwitchMode === 'local' ? '本地双人同屏' : '单机打 AI' }}」将离开房间：</span>
                 <div class="switch-confirm-actions">
-                  <button type="button" class="ide-btn ide-btn-primary mini-btn" @click="handleConfirmPendingSwitch">离开并切换</button>
+                  <button type="button" class="ide-btn ide-btn-primary mini-btn" @click="handleConfirmPendingSwitch">{{ pendingSwitchHome ? '离开并返回首页' : '离开并切换' }}</button>
                   <button type="button" class="ide-btn mini-btn" @click="cancelPendingSwitch">取消</button>
                 </div>
               </div>
 
               <div class="stage-overlay-host">
+                <HomeView
+                  v-if="isHomeView"
+                  :nickname="nickname"
+                  :lan-supported="lanSupported"
+                  :lan-running="lanRunning"
+                  :online-peers="remotePeerEntries"
+                  :online-peer-count="onlinePeerCount"
+                  :economy="economy"
+                  :now-tick-ms="nowTickMs"
+                  :has-overdue-loan="hasOverdueLoan"
+                  :pending-loan-count="pendingIncomingLoans.length"
+                  :stats-store="statsStore"
+                  :last-game-key="lastPlayedGameKey"
+                  :pack-statuses="packStatuses"
+                  :packs-supported="packsSupported"
+                  :recoverable-matches="activeRecoverableMatches"
+                  :resume-busy-room-id="resumeBusyRoomId"
+                  :room-busy="roomBusy"
+                  @select-game="selectGame"
+                  @open-online="activeSide = 'online'"
+                  @create-lounge="handleCreateLounge"
+                  @check-in="handleDailyCheckIn"
+                  @open-economy="openEconomyCenter"
+                  @resume-match="handleResumeMatch"
+                />
                 <div v-if="isSpectator && room" class="stage-status-strip is-spectator">
                   <span>观战中 · 只读视角（{{ room.gameTitle }} · #{{ room.roomCode }}）</span>
                   <button type="button" class="ide-btn mini-btn" @click="requestLeaveRoom">退出观战</button>
@@ -6784,7 +6978,7 @@ onBeforeUnmount(() => {
                   </div>
                 </div>
 
-                <div v-if="!isRoomLobbyView && activePackId === 'tank' && !room" class="tank-solo-config">
+                <div v-if="!isHomeView && !isRoomLobbyView && activePackId === 'tank' && !room" class="tank-solo-config">
                   <label class="ddz-lobby-field">
                     <span>AI 队友</span>
                     <select :value="tankPrefs.soloBots" class="ide-input mini-select" @change="onTankBotsChange">
@@ -6804,7 +6998,7 @@ onBeforeUnmount(() => {
                   </label>
                 </div>
                 <PackGameView
-                  v-if="!isRoomLobbyView && activePackId"
+                  v-if="!isHomeView && !isRoomLobbyView && activePackId"
                   ref="packViewRef"
                   :key="activePackId"
                   :pack-id="activePackId"
@@ -6817,7 +7011,7 @@ onBeforeUnmount(() => {
                   @toggle-stealth="toggleStealth"
                   @custom-message="handlePackCustomMessage"
                 />
-                <div v-show="!isRoomLobbyView && !usePackView" ref="stageRef" class="stage-container" id="stage-container" @pointerdown="markSoloActive"></div>
+                <div v-show="!isHomeView && !isRoomLobbyView && !usePackView" ref="stageRef" class="stage-container" id="stage-container" @pointerdown="markSoloActive"></div>
 
                 <!-- 联机房主暂停期间，单个成员按 Esc 退出自己伪装时显示拦截蒙层，防止抢跑 -->
                 <div v-if="showGuestPauseOverlay" class="boss-pause-overlay">
@@ -6831,7 +7025,7 @@ onBeforeUnmount(() => {
                 </div>
 
                 <ChatOverlay
-                  v-if="!isLoungeRoom"
+                  v-if="!isHomeView && !isLoungeRoom"
                   ref="chatOverlayRef"
                   :game-key="currentGameKey"
                   :channel-label="chatChannelLabel"
@@ -6876,8 +7070,8 @@ onBeforeUnmount(() => {
             <section class="terminal-panel" :class="{ 'is-collapsed': terminalCollapsed }">
               <div
                 class="terminal-tabs"
-                :class="{ 'is-toggleable': usePackView && !stealthMode }"
-                :title="usePackView && !stealthMode ? (terminalExpanded ? '点击折叠底部面板' : '点击展开底部面板') : undefined"
+                :class="{ 'is-toggleable': terminalToggleable }"
+                :title="terminalToggleable ? (terminalExpanded ? '点击折叠底部面板' : '点击展开底部面板') : undefined"
                 @click="onTerminalTabsClick"
               >
                 <span class="term-tab active">{{ brand.term1 }}</span>
@@ -6885,7 +7079,7 @@ onBeforeUnmount(() => {
                 <span class="term-tab only-idea">SERVICES</span>
                 <span class="term-right" id="term-conn-info">
                   {{ lanSupported ? (lanWsConnected ? `lan · ${onlinePeerCount} peers online` : 'lan · connecting…') : `local · ${GAMES_MANIFEST.length} games ready` }}
-                  <span v-if="usePackView && !stealthMode" class="term-toggle-chevron" aria-hidden="true">{{ terminalExpanded ? '▾' : '▴' }}</span>
+                  <span v-if="terminalToggleable" class="term-toggle-chevron" aria-hidden="true">{{ terminalExpanded ? '▾' : '▴' }}</span>
                 </span>
               </div>
               <div ref="terminalLogRef" class="terminal-body" id="terminal-log">
@@ -7018,10 +7212,12 @@ onBeforeUnmount(() => {
               <span><IdeIcons name="vsc-error" :size="12" /> {{ activeStealthCodeFile?.errors ?? 0 }}</span>
               <span><IdeIcons name="vsc-warn" :size="12" /> {{ activeStealthCodeFile?.warnings ?? 0 }}</span>
             </span>
-            <span v-else>{{ stealthMode ? (activeStealthCodeFile?.tabLabel || brand.stealthTab) : (isLoungeRoom ? 'dev-room.log' : (brand.files[currentGameKey] || currentMeta.themeFiles.vscode)) }}</span>
+            <span v-else>{{ stealthMode ? (activeStealthCodeFile?.tabLabel || brand.stealthTab) : (isHomeView ? '首页' : isLoungeRoom ? 'dev-room.log' : (brand.files[currentGameKey] || currentMeta.themeFiles.vscode)) }}</span>
             <span id="status-room-badge">
               {{
-                currentMode === 'online'
+                isHomeView
+                  ? 'Home'
+                  : currentMode === 'online'
                     ? (room ? `LAN #${room.roomCode} (${room.members.length}/${room.maxPlayers})` : 'LAN Lobby')
                     : currentMode === 'local'
                       ? 'Local 2P'

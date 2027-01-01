@@ -1,5 +1,5 @@
 // 作者：Lethe；创建日期：2026-12-31。
-// 外观扩展包管理器：Ed25519 验签、纯静态无压缩 ZIP 安全解包、GitHub Releases 目录拉取（gh-proxy 优先）及本机静态托管。
+// 外观扩展包管理器：Ed25519 验签、纯静态无压缩 ZIP 安全解包、服务端分发缓存优先（回退 GitHub Releases 多镜像池）、预览图本机缓存及进度推送。
 use crate::plugin_package::{self as package, Engines};
 use crate::sync_util::MutexRecover;
 use axum::{
@@ -22,12 +22,19 @@ pub const LIMIT: usize = 16 * 1024 * 1024;
 pub const MAX_FILES: usize = 64;
 pub const MAX_PLUGIN_CSS_BYTES: usize = 256 * 1024;
 const MAX_CATALOG_BYTES: usize = 4 * 1024 * 1024;
-const MAX_RELEASES_API_BYTES: usize = 2 * 1024 * 1024;
+const MAX_RELEASES_API_BYTES: usize = 8 * 1024 * 1024;
+const MAX_PREVIEW_BYTES: usize = 1024 * 1024;
 const GITHUB_REPO: &str = "alove77580/opsdeck";
 const RELEASE_TAG_PREFIX: &str = "themes-v";
-const GH_PROXY_PREFIX: &str = "https://gh-proxy.com/";
+const DEFAULT_MIRRORS: &[&str] = &[
+    "https://gh-proxy.org/",
+    "https://v4.gh-proxy.org/",
+    "https://v6.gh-proxy.org/",
+    "https://cdn.gh-proxy.org/",
+];
 const STATIC_CSP: &str = "default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'";
 const ALLOWED_EXTS: &[&str] = &[".css", ".json", ".svg", ".png", ".jpg", ".jpeg", ".webp", ".woff2"];
+const PREVIEW_EXTS: &[&str] = &[".svg", ".png", ".jpg", ".jpeg", ".webp"];
 const RENDER_ENGINES: &[&str] = &[
     "liquid-glass-v1",
     "ui-effects-v2",
@@ -160,6 +167,7 @@ struct ActiveOp {
 #[derive(Clone, Debug)]
 struct CatalogContext {
     catalog: ThemeCatalog,
+    origin: Option<String>,
     release_tag: String,
     assets: BTreeMap<String, String>,
     raw_signed: Vec<u8>,
@@ -168,6 +176,8 @@ struct CatalogContext {
 struct ThemeState {
     registry: ThemeRegistry,
     catalog_ctx: Option<CatalogContext>,
+    origins: Vec<String>,
+    origin: Option<String>,
     channel: String,
     error: String,
     transparency_applied: bool,
@@ -183,6 +193,7 @@ pub struct ThemeManager {
     state: Arc<Mutex<ThemeState>>,
     operation: Arc<tokio::sync::Mutex<()>>,
     refresh_lock: Arc<tokio::sync::Mutex<()>>,
+    preview_lock: Arc<tokio::sync::Mutex<()>>,
     client: reqwest::Client,
 }
 
@@ -284,7 +295,209 @@ fn download_candidates(url: &str) -> Vec<String> {
     if !is_trusted_release_url(url) {
         return Vec::new();
     }
-    vec![format!("{GH_PROXY_PREFIX}{url}"), url.to_owned()]
+    let mut out = Vec::with_capacity(DEFAULT_MIRRORS.len() + 1);
+    for prefix in DEFAULT_MIRRORS {
+        out.push(format!("{prefix}{url}"));
+    }
+    out.push(url.to_owned());
+    out
+}
+
+fn safe_preview_asset_name(name: &str) -> Result<(), String> {
+    if name.is_empty()
+        || name.len() > 200
+        || name.starts_with('.')
+        || name.ends_with('.')
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains("..")
+        || !name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
+    {
+        return Err("主题预览图文件名无效".into());
+    }
+    let lower = name.to_ascii_lowercase();
+    if !PREVIEW_EXTS.iter().any(|ext| lower.ends_with(ext)) {
+        return Err("主题预览图格式不受支持".into());
+    }
+    Ok(())
+}
+
+fn is_safe_svg_bytes(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("<script")
+        || lower.contains("<foreignobject")
+        || lower.contains("javascript:")
+    {
+        return false;
+    }
+    let raw = lower.as_bytes();
+    let mut in_tag = false;
+    let mut i = 0;
+    while i < raw.len() {
+        match raw[i] {
+            b'<' => in_tag = true,
+            b'>' => in_tag = false,
+            b' ' | b'\t' | b'\n' | b'\r' | b'/' if in_tag && i + 3 < raw.len() => {
+                if raw[i + 1] == b'o' && raw[i + 2] == b'n' {
+                    let mut j = i + 3;
+                    while j < raw.len() && raw[j].is_ascii_alphabetic() {
+                        j += 1;
+                    }
+                    let attr_len = j - (i + 3);
+                    while j < raw.len() && matches!(raw[j], b' ' | b'\t' | b'\n' | b'\r') {
+                        j += 1;
+                    }
+                    if attr_len >= 2 && j < raw.len() && raw[j] == b'=' {
+                        return false;
+                    }
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    true
+}
+
+fn catalog_cache_filename(origin: Option<&str>, channel: &str) -> String {
+    match origin {
+        Some(o) => format!(
+            "catalog-{}-{channel}.json",
+            package::hash(o.trim_end_matches('/').as_bytes())
+        ),
+        None => format!("catalog-{channel}.json"),
+    }
+}
+
+fn preview_cache_path(root: &Path, id: &str, version: &str, file_name: &str) -> Result<PathBuf, String> {
+    if !valid_theme_id(id) || package::version(version).is_err() {
+        return Err("主题预览图路径无效".into());
+    }
+    safe_preview_asset_name(file_name)?;
+    let target = root.join("previews").join(id).join(version).join(file_name);
+    no_links(root, &target)?;
+    Ok(target)
+}
+
+fn local_preview_cached(root: &Path, id: &str, version: &str, file_name: &str) -> bool {
+    let Ok(target) = preview_cache_path(root, id, version, file_name) else {
+        return false;
+    };
+    fs::symlink_metadata(&target)
+        .is_ok_and(|meta| meta.file_type().is_file() && meta.len() > 0 && meta.len() <= MAX_PREVIEW_BYTES as u64)
+}
+
+fn prune_stale_previews(root: &Path, catalog: &ThemeCatalog) {
+    let previews_root = root.join("previews");
+    if no_links(root, &previews_root).is_err() || !previews_root.is_dir() {
+        return;
+    }
+    let keep: BTreeMap<&str, (&str, Option<&str>)> = catalog
+        .themes
+        .iter()
+        .map(|r| {
+            (
+                r.manifest.id.as_str(),
+                (r.manifest.version.as_str(), r.preview_asset.as_deref()),
+            )
+        })
+        .collect();
+    let Ok(id_entries) = fs::read_dir(&previews_root) else {
+        return;
+    };
+    for id_entry in id_entries.flatten() {
+        let id_path = id_entry.path();
+        if no_links(root, &id_path).is_err() {
+            continue;
+        }
+        let id_name = id_entry.file_name().to_string_lossy().into_owned();
+        if !id_path.is_dir() {
+            if id_name.ends_with(".tmp") {
+                let _ = fs::remove_file(&id_path);
+            }
+            continue;
+        }
+        let Some((keep_ver, keep_asset)) = keep.get(id_name.as_str()).copied() else {
+            let _ = fs::remove_dir_all(&id_path);
+            continue;
+        };
+        let Ok(ver_entries) = fs::read_dir(&id_path) else {
+            continue;
+        };
+        for ver_entry in ver_entries.flatten() {
+            let ver_path = ver_entry.path();
+            if no_links(root, &ver_path).is_err() {
+                continue;
+            }
+            let ver_name = ver_entry.file_name().to_string_lossy().into_owned();
+            if ver_name != keep_ver {
+                if ver_path.is_dir() {
+                    let _ = fs::remove_dir_all(&ver_path);
+                } else {
+                    let _ = fs::remove_file(&ver_path);
+                }
+                continue;
+            }
+            let Ok(file_entries) = fs::read_dir(&ver_path) else {
+                continue;
+            };
+            for file_entry in file_entries.flatten() {
+                let fpath = file_entry.path();
+                if no_links(root, &fpath).is_err() {
+                    continue;
+                }
+                let fname = file_entry.file_name().to_string_lossy().into_owned();
+                if keep_asset != Some(fname.as_str()) {
+                    let _ = fs::remove_file(&fpath);
+                }
+            }
+        }
+    }
+}
+
+fn restore_cached_catalog(root: &Path, origins: &[String], channel: &str) -> Option<CatalogContext> {
+    for origin in origins {
+        let trimmed = origin.trim_end_matches('/');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let path = root.join(catalog_cache_filename(Some(trimmed), channel));
+        if no_links(root, &path).is_err() {
+            continue;
+        }
+        let Ok(raw) = fs::read(&path) else {
+            continue;
+        };
+        if let Ok(catalog) = verify_catalog(&raw, channel) {
+            return Some(CatalogContext {
+                catalog,
+                origin: Some(trimmed.to_owned()),
+                release_tag: String::new(),
+                assets: BTreeMap::new(),
+                raw_signed: raw,
+            });
+        }
+    }
+    let legacy = root.join(catalog_cache_filename(None, channel));
+    if no_links(root, &legacy).is_ok() {
+        if let Ok(raw) = fs::read(&legacy) {
+            if let Ok(catalog) = verify_catalog(&raw, channel) {
+                return Some(CatalogContext {
+                    catalog,
+                    origin: None,
+                    release_tag: String::new(),
+                    assets: BTreeMap::new(),
+                    raw_signed: raw,
+                });
+            }
+        }
+    }
+    None
 }
 
 fn valid_palette_id(id: &str) -> bool {
@@ -944,12 +1157,16 @@ pub fn init(app: &tauri::AppHandle, data: PathBuf) {
             active.seasonal_pack.clone(),
         );
     }
+    let cached_catalog = restore_cached_catalog(&root, &[], &channel);
+    let cached_origin = cached_catalog.as_ref().and_then(|ctx| ctx.origin.clone());
     let manager = ThemeManager {
         app: app.clone(),
         root,
         state: Arc::new(Mutex::new(ThemeState {
             registry,
-            catalog_ctx: None,
+            catalog_ctx: cached_catalog,
+            origins: Vec::new(),
+            origin: cached_origin,
             channel,
             error: String::new(),
             transparency_applied: false,
@@ -959,9 +1176,68 @@ pub fn init(app: &tauri::AppHandle, data: PathBuf) {
         })),
         operation: Arc::new(tokio::sync::Mutex::new(())),
         refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+        preview_lock: Arc::new(tokio::sync::Mutex::new(())),
         client: crate::distribution::client(),
     };
+    let bg_manager = manager.clone();
+    tauri::async_runtime::spawn(async move {
+        // 启动阶段由 set_origins 立即触发首次刷新；20 秒后仅在尚无目录时补刷一次，之后每 30 分钟同步。
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        let need_initial = {
+            let s = bg_manager.state.recover_lock();
+            s.catalog_ctx.is_none() && !s.origins.is_empty()
+        };
+        if need_initial && bg_manager.refresh_lock.try_lock().is_ok() {
+            let _ = bg_manager.refresh().await;
+        }
+        let mut interval = tokio::time::interval(Duration::from_secs(30 * 60));
+        // 消耗立即触发的首 tick，避免刚启动就重复刷新。
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            let has_origins = !bg_manager.state.recover_lock().origins.is_empty();
+            if has_origins && bg_manager.refresh_lock.try_lock().is_ok() {
+                let _ = bg_manager.refresh().await;
+            }
+        }
+    });
     app.manage(manager);
+}
+
+/// 更新主题市场优先使用的服务端源（对齐插件市场），切换后先恢复对应本地缓存再异步刷新。
+pub fn set_origins(app: &tauri::AppHandle, origins: Vec<String>) {
+    let Some(mgr) = app.try_state::<ThemeManager>() else {
+        return;
+    };
+    let mgr = mgr.inner().clone();
+    let normalized: Vec<String> = origins
+        .into_iter()
+        .map(|o| o.trim().trim_end_matches('/').to_owned())
+        .filter(|o| !o.is_empty())
+        .collect();
+    let should_emit = {
+        let mut s = mgr.state.recover_lock();
+        if s.origins == normalized && s.origin.is_some() && s.catalog_ctx.is_some() {
+            return;
+        }
+        s.origins = normalized.clone();
+        s.origin = None;
+        s.generation = s.generation.saturating_add(1);
+        let channel = s.channel.clone();
+        let restored = restore_cached_catalog(&mgr.root, &normalized, &channel);
+        let restored_any = restored.is_some();
+        if let Some(ctx) = restored {
+            s.origin = ctx.origin.clone();
+            s.catalog_ctx = Some(ctx);
+        }
+        restored_any
+    };
+    if should_emit {
+        mgr.emit_changed();
+    }
+    tauri::async_runtime::spawn(async move {
+        let _ = mgr.refresh().await;
+    });
 }
 
 /// 查询当前已启用主主题包是否声明需要透明窗口；默认无主题包时返回 `false`。
@@ -1099,6 +1375,72 @@ pub async fn serve_static(
     response
 }
 
+/// 托管经后台多镜像池预取并落盘缓存的未安装主题预览图（严格路径/扩展名/大小与 CSP 隔离）。
+pub async fn serve_preview(
+    app: &tauri::AppHandle,
+    id: &str,
+    version: &str,
+    file_name: &str,
+) -> Response {
+    let not_found = || {
+        (
+            StatusCode::NOT_FOUND,
+            axum::Json(json!({ "error": "主题预览图不存在" })),
+        )
+            .into_response()
+    };
+    let forbidden = || {
+        (
+            StatusCode::FORBIDDEN,
+            axum::Json(json!({ "error": "主题预览图路径不允许访问" })),
+        )
+            .into_response()
+    };
+    let Some(mgr) = app.try_state::<ThemeManager>() else {
+        return not_found();
+    };
+    let Ok(target) = preview_cache_path(&mgr.root, id, version, file_name) else {
+        return forbidden();
+    };
+    let Ok(mime) = mime_for_theme_path(file_name) else {
+        return forbidden();
+    };
+    let Ok(meta) = fs::symlink_metadata(&target) else {
+        return not_found();
+    };
+    if !meta.file_type().is_file() || meta.len() == 0 || meta.len() > MAX_PREVIEW_BYTES as u64 {
+        return not_found();
+    }
+    let Ok(bytes) = fs::read(&target) else {
+        return not_found();
+    };
+    if file_name.to_ascii_lowercase().ends_with(".svg") && !is_safe_svg_bytes(&bytes) {
+        return forbidden();
+    }
+    let mut response = Response::new(Body::from(bytes));
+    *response.status_mut() = StatusCode::OK;
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    response.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    response.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(STATIC_CSP),
+    );
+    response.headers_mut().insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=86400"),
+    );
+    response
+}
+
 impl ThemeManager {
     fn snapshot_value(&self) -> Value {
         let s = self.state.recover_lock();
@@ -1177,9 +1519,27 @@ impl ThemeManager {
                         let preview_url = r
                             .preview_asset
                             .as_deref()
-                            .and_then(|name| ctx.assets.get(name))
-                            .map(|url| format!("{GH_PROXY_PREFIX}{url}"))
-                            .or_else(|| r.preview_url.clone());
+                            .filter(|name| {
+                                local_preview_cached(
+                                    &self.root,
+                                    &r.manifest.id,
+                                    &r.manifest.version,
+                                    name,
+                                )
+                            })
+                            .map(|name| {
+                                format!(
+                                    "/themes-preview/{}/{}/{}",
+                                    r.manifest.id, r.manifest.version, name
+                                )
+                            })
+                            .or_else(|| {
+                                if r.preview_asset.is_none() {
+                                    r.preview_url.clone()
+                                } else {
+                                    None
+                                }
+                            });
                         json!({
                             "manifest": r.manifest,
                             "size": r.size,
@@ -1228,8 +1588,19 @@ impl ThemeManager {
         crate::dynamic_plugins::sync_theme_css(&self.app);
     }
 
+    fn emit_progress(&self, op: Option<&ActiveOp>) {
+        if let Some(win) = self.app.get_webview_window("plugin-market") {
+            let payload = serde_json::to_string(&op).unwrap_or_else(|_| "null".into());
+            let _ = win.eval(&format!(
+                "window.dispatchEvent(new CustomEvent('yunduo:themes-progress', {{ detail: {} }}))",
+                payload
+            ));
+        }
+    }
+
     fn set_active_op(&self, op: Option<ActiveOp>) {
-        self.state.recover_lock().active_op = op;
+        self.state.recover_lock().active_op = op.clone();
+        self.emit_progress(op.as_ref());
     }
 
     fn sync_preferences(&self, active: &ActiveSelection) -> Result<(), String> {
@@ -1243,54 +1614,161 @@ impl ThemeManager {
         .map(|_| ())
     }
 
-    async fn download_asset(
+    async fn download_asset_candidates(
         &self,
-        url: &str,
+        candidates: Vec<String>,
         limit: usize,
+        header_timeout: Duration,
+        chunk_timeout: Duration,
         progress: Option<(&str, &str)>,
     ) -> Result<Vec<u8>, String> {
-        let candidates = download_candidates(url);
         if candidates.is_empty() {
             return Err("主题资源下载地址不受信任".into());
         }
         let mut last_err = "主题资源下载失败".to_owned();
+        let mut all_not_found = true;
         for addr in candidates {
             let state = self.state.clone();
+            let app = self.app.clone();
             let op_id = progress.map(|(id, _)| id.to_owned());
             let op_phase = progress.map(|(_, phase)| phase.to_owned());
+            let last_emit = std::sync::Mutex::new((
+                std::time::Instant::now() - Duration::from_secs(1),
+                0usize,
+            ));
             let res = crate::distribution::read_with_progress(
                 &self.client,
                 &addr,
                 limit,
-                Duration::from_secs(12),
-                Duration::from_secs(15),
+                header_timeout,
+                chunk_timeout,
                 |downloaded, total| {
                     if let (Some(id), Some(phase)) = (&op_id, &op_phase) {
-                        let mut s = state.recover_lock();
-                        s.active_op = Some(ActiveOp {
-                            id: id.clone(),
-                            phase: phase.clone(),
-                            downloaded,
-                            total,
-                        });
+                        let should_emit = {
+                            let mut prev = last_emit.lock().unwrap_or_else(|e| e.into_inner());
+                            let elapsed = prev.0.elapsed() >= Duration::from_millis(120);
+                            let completed = total > 0 && downloaded >= total;
+                            let delta_pct = total > 0
+                                && downloaded.saturating_sub(prev.1).saturating_mul(20) >= total;
+                            if downloaded == 0 || completed || elapsed || delta_pct {
+                                *prev = (std::time::Instant::now(), downloaded);
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if should_emit {
+                            let op = ActiveOp {
+                                id: id.clone(),
+                                phase: phase.clone(),
+                                downloaded,
+                                total,
+                            };
+                            if let Ok(mut s) = state.try_lock() {
+                                s.active_op = Some(op.clone());
+                            }
+                            if let Some(win) = app.get_webview_window("plugin-market") {
+                                let payload =
+                                    serde_json::to_string(&op).unwrap_or_else(|_| "null".into());
+                                let _ = win.eval(&format!(
+                                    "window.dispatchEvent(new CustomEvent('yunduo:themes-progress', {{ detail: {} }}))",
+                                    payload
+                                ));
+                            }
+                        }
                     }
                 },
             )
             .await;
             match res {
                 Ok(bytes) => return Ok(bytes),
-                Err(err) => last_err = err,
+                Err(err) => {
+                    if err != "NOT_FOUND" {
+                        all_not_found = false;
+                    }
+                    last_err = err;
+                }
             }
         }
-        Err(last_err)
+        if all_not_found {
+            Err("NOT_FOUND".into())
+        } else {
+            Err(last_err)
+        }
     }
 
+    async fn download_asset(
+        &self,
+        url: &str,
+        limit: usize,
+        progress: Option<(&str, &str)>,
+    ) -> Result<Vec<u8>, String> {
+        self.download_asset_candidates(
+            download_candidates(url),
+            limit,
+            Duration::from_secs(10),
+            Duration::from_secs(12),
+            progress,
+        )
+        .await
+    }
+
+    /// 优先从已配置的业务服务端内存缓存拉取签名主题目录，旧后端未支持 /theme-market/ 时自动退回 GitHub Releases。
     async fn fetch_release_catalog(
+        &self,
+        origins: &[String],
+        channel: &str,
+    ) -> Result<Option<CatalogContext>, String> {
+        let catalog_asset_name = if channel == "beta" {
+            "themes-catalog-beta.json"
+        } else {
+            "themes-catalog.json"
+        };
+        let mut server_err = None;
+        for origin in origins {
+            let clean_origin = origin.trim_end_matches('/');
+            if clean_origin.is_empty() {
+                continue;
+            }
+            let url = format!("{clean_origin}/theme-market/{catalog_asset_name}");
+            match crate::distribution::read_with_timeout(
+                &self.client,
+                &url,
+                MAX_CATALOG_BYTES,
+                Duration::from_secs(10),
+            )
+            .await
+            {
+                Ok(raw_signed) => match verify_catalog(&raw_signed, channel) {
+                    Ok(catalog) => {
+                        return Ok(Some(CatalogContext {
+                            catalog,
+                            origin: Some(clean_origin.to_owned()),
+                            release_tag: String::new(),
+                            assets: BTreeMap::new(),
+                            raw_signed,
+                        }));
+                    }
+                    Err(err) => server_err = Some(err),
+                },
+                Err(err) => server_err = Some(err),
+            }
+        }
+        match self.fetch_github_release_catalog(channel).await {
+            Ok(found) => Ok(found),
+            Err(fallback_err) => {
+                let _ = server_err;
+                Err(fallback_err)
+            }
+        }
+    }
+
+    async fn fetch_github_release_catalog(
         &self,
         channel: &str,
     ) -> Result<Option<CatalogContext>, String> {
         let api_url = format!(
-            "https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=20"
+            "https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=100"
         );
         let resp = tokio::time::timeout(
             Duration::from_secs(10),
@@ -1350,24 +1828,145 @@ impl ThemeManager {
         let catalog = verify_catalog(&raw_signed, channel)?;
         Ok(Some(CatalogContext {
             catalog,
+            origin: None,
             release_tag,
             assets,
             raw_signed,
         }))
     }
 
+    /// 异步预取未安装（或待更新）主题的预览图到本机缓存，复用镜像池并按单版本保留。
+    fn spawn_preview_prefetch(&self, ctx: &CatalogContext, generation: u64) {
+        let mut tasks = Vec::new();
+        {
+            let s = self.state.recover_lock();
+            for r in &ctx.catalog.themes {
+                let Some(preview_asset) = r.preview_asset.as_deref() else {
+                    continue;
+                };
+                if safe_preview_asset_name(preview_asset).is_err() {
+                    continue;
+                }
+                let installed_same_ver = s
+                    .registry
+                    .installed
+                    .get(&r.manifest.id)
+                    .is_some_and(|inst| inst.release.manifest.version == r.manifest.version);
+                if installed_same_ver
+                    || local_preview_cached(&self.root, &r.manifest.id, &r.manifest.version, preview_asset)
+                {
+                    continue;
+                }
+                let github_url = ctx
+                    .assets
+                    .get(preview_asset)
+                    .cloned()
+                    .or_else(|| {
+                        if !ctx.release_tag.is_empty() {
+                            let url = format!(
+                                "https://github.com/{GITHUB_REPO}/releases/download/{}/{}",
+                                ctx.release_tag, preview_asset
+                            );
+                            is_trusted_release_url(&url).then_some(url)
+                        } else {
+                            None
+                        }
+                    });
+                tasks.push((
+                    r.manifest.id.clone(),
+                    r.manifest.version.clone(),
+                    preview_asset.to_owned(),
+                    ctx.origin.clone(),
+                    github_url,
+                ));
+            }
+        }
+        let mgr = self.clone();
+        let catalog_snapshot = ctx.catalog.clone();
+        tauri::async_runtime::spawn(async move {
+            let Ok(_guard) = mgr.preview_lock.try_lock() else {
+                return;
+            };
+            prune_stale_previews(&mgr.root, &catalog_snapshot);
+            if tasks.is_empty() {
+                return;
+            }
+            let mut saved_any = false;
+            for (id, version, preview_asset, origin, github_url) in tasks {
+                if mgr.state.recover_lock().generation != generation {
+                    return;
+                }
+                let Ok(dest) = preview_cache_path(&mgr.root, &id, &version, &preview_asset) else {
+                    continue;
+                };
+                let mut candidates = Vec::new();
+                if let Some(ref o) = origin {
+                    let market_path =
+                        format!("/theme-market/themes/{id}/versions/{version}/{preview_asset}");
+                    candidates = crate::distribution::urls(&mgr.client, o, &market_path).await;
+                }
+                if let Some(ref gh) = github_url {
+                    for url in download_candidates(gh) {
+                        if !candidates.contains(&url) {
+                            candidates.push(url);
+                        }
+                    }
+                }
+                if candidates.is_empty() {
+                    continue;
+                }
+                let Ok(bytes) = mgr
+                    .download_asset_candidates(
+                        candidates,
+                        MAX_PREVIEW_BYTES,
+                        Duration::from_secs(8),
+                        Duration::from_secs(10),
+                        None,
+                    )
+                    .await
+                else {
+                    continue;
+                };
+                if bytes.is_empty()
+                    || (preview_asset.to_ascii_lowercase().ends_with(".svg")
+                        && !is_safe_svg_bytes(&bytes))
+                {
+                    continue;
+                }
+                if let Some(parent) = dest.parent() {
+                    if fs::create_dir_all(parent).is_err() {
+                        continue;
+                    }
+                }
+                let tmp = dest.with_extension(format!("{}.tmp", uuid::Uuid::new_v4().simple()));
+                if fs::write(&tmp, &bytes)
+                    .and_then(|_| fs::rename(&tmp, &dest))
+                    .is_ok()
+                {
+                    saved_any = true;
+                } else {
+                    let _ = fs::remove_file(&tmp);
+                }
+            }
+            if saved_any && mgr.state.recover_lock().generation == generation {
+                mgr.emit_changed();
+            }
+        });
+    }
+
     pub async fn refresh(&self) -> Result<(), String> {
         let _refresh_guard = self.refresh_lock.lock().await;
-        let (channel, generation) = {
+        let (origins, channel, generation) = {
             let s = self.state.recover_lock();
-            (s.channel.clone(), s.generation)
+            (s.origins.clone(), s.channel.clone(), s.generation)
         };
-        let outcome = self.fetch_release_catalog(&channel).await;
+        let outcome = self.fetch_release_catalog(&origins, &channel).await;
         match outcome {
             Ok(None) => {
                 let mut s = self.state.recover_lock();
                 if s.generation == generation {
                     s.catalog_ctx = None;
+                    s.origin = None;
                     s.error = if channel == "beta" {
                         "抢先版通道暂未发布在线主题目录".into()
                     } else {
@@ -1379,7 +1978,9 @@ impl ThemeManager {
                 Ok(())
             }
             Ok(Some(ctx)) => {
-                let checkpoint = self.root.join(format!("catalog-{channel}.json"));
+                let checkpoint = self
+                    .root
+                    .join(catalog_cache_filename(ctx.origin.as_deref(), &channel));
                 if no_links(&self.root, &checkpoint).is_ok() {
                     if let Ok(old_raw) = fs::read(&checkpoint) {
                         if let Ok(old_cat) = verify_catalog(&old_raw, &channel) {
@@ -1397,22 +1998,30 @@ impl ThemeManager {
                             }
                         }
                     }
-                    let tmp = checkpoint.with_extension("tmp");
-                    let _ = fs::write(&tmp, &ctx.raw_signed)
-                        .and_then(|_| fs::rename(&tmp, &checkpoint));
+                    let tmp = checkpoint.with_extension(format!("{}.tmp", uuid::Uuid::new_v4().simple()));
+                    if fs::write(&tmp, &ctx.raw_signed)
+                        .and_then(|_| fs::rename(&tmp, &checkpoint))
+                        .is_err()
+                    {
+                        let _ = fs::remove_file(&tmp);
+                    }
                 }
+                let ctx_for_prefetch = ctx.clone();
                 let mut s = self.state.recover_lock();
                 if s.generation == generation {
+                    s.origin = ctx.origin.clone();
                     s.catalog_ctx = Some(ctx);
                     s.error.clear();
                 }
                 drop(s);
                 self.emit_changed();
+                self.spawn_preview_prefetch(&ctx_for_prefetch, generation);
                 Ok(())
             }
             Err(err) => {
                 let mut s = self.state.recover_lock();
                 if s.generation == generation {
+                    // 保留已验证的目录，网络波动时不清空当前列表。
                     s.error = err.clone();
                 }
                 drop(s);
@@ -1439,6 +2048,9 @@ impl ThemeManager {
                 return Ok(found.clone());
             }
         }
+        if ctx.release_tag.is_empty() {
+            return Err("主题包下载地址尚未解析".into());
+        }
         let candidate = format!(
             "https://github.com/{GITHUB_REPO}/releases/download/{}/{}",
             ctx.release_tag,
@@ -1451,16 +2063,50 @@ impl ThemeManager {
         }
     }
 
+    async fn resolve_download_candidates(
+        &self,
+        ctx: &CatalogContext,
+        release: &ThemeRelease,
+    ) -> Result<Vec<String>, String> {
+        let mut candidates = Vec::new();
+        if let Some(origin) = &ctx.origin {
+            let market_path = format!("/theme-market/{}", release.url.trim_start_matches('/'));
+            candidates = crate::distribution::urls(&self.client, origin, &market_path).await;
+        }
+        if candidates.len() <= 1 {
+            if let Ok(url) = Self::resolve_release_download_url(ctx, release) {
+                for candidate in download_candidates(&url) {
+                    if !candidates.contains(&candidate) {
+                        candidates.push(candidate);
+                    }
+                }
+            }
+        }
+        if candidates.is_empty() {
+            Err("主题包下载地址不受信任".into())
+        } else {
+            Ok(candidates)
+        }
+    }
+
     async fn install_or_update(&self, id: &str) -> Result<(), String> {
         if !valid_theme_id(id) {
             return Err("主题包编号无效".into());
         }
+        let mut retried_refresh = false;
         let has_catalog = self
             .state
             .recover_lock()
             .catalog_ctx
             .as_ref()
-            .is_some_and(|ctx| ctx.catalog.themes.iter().any(|r| r.manifest.id == id));
+            .is_some_and(|ctx| {
+                ctx.catalog.themes.iter().any(|r| {
+                    r.manifest.id == id
+                        && (ctx.origin.is_some()
+                            || is_trusted_release_url(&r.url)
+                            || !ctx.release_tag.is_empty())
+                })
+            });
         if !has_catalog {
             self.set_active_op(Some(ActiveOp {
                 id: id.into(),
@@ -1469,44 +2115,75 @@ impl ThemeManager {
                 total: 0,
             }));
             self.refresh().await?;
+            retried_refresh = true;
         }
-        let (release, download_url, raw_signed_catalog, generation) = {
-            let s = self.state.recover_lock();
-            let ctx = s
-                .catalog_ctx
-                .as_ref()
-                .ok_or("暂未发布在线主题目录")?;
-            let r = ctx
-                .catalog
-                .themes
-                .iter()
-                .find(|r| r.manifest.id == id)
-                .ok_or("主题目录中未找到该外观包")?
-                .clone();
-            if r.revoked || !r.manifest.compatible(env!("CARGO_PKG_VERSION")) {
-                return Err("该主题包已撤回或与当前客户端不兼容".into());
-            }
-            if let Some(old) = s.registry.installed.get(id) {
-                if package::version(&r.manifest.version)?
-                    < package::version(&old.release.manifest.version)?
-                    || (r.manifest.version == old.release.manifest.version
-                        && r.sha256 != old.release.sha256)
-                {
-                    return Err("不允许降级或同版本替换主题包".into());
+        let (release, raw_signed_catalog, generation, raw) = loop {
+            let (release, ctx_snapshot, raw_signed_catalog, generation) = {
+                let s = self.state.recover_lock();
+                let ctx = s
+                    .catalog_ctx
+                    .as_ref()
+                    .ok_or("暂未发布在线主题目录")?;
+                let r = ctx
+                    .catalog
+                    .themes
+                    .iter()
+                    .find(|r| r.manifest.id == id)
+                    .ok_or("主题目录中未找到该外观包")?
+                    .clone();
+                if r.revoked || !r.manifest.compatible(env!("CARGO_PKG_VERSION")) {
+                    return Err("该主题包已撤回或与当前客户端不兼容".into());
+                }
+                if let Some(old) = s.registry.installed.get(id) {
+                    if package::version(&r.manifest.version)?
+                        < package::version(&old.release.manifest.version)?
+                        || (r.manifest.version == old.release.manifest.version
+                            && r.sha256 != old.release.sha256)
+                    {
+                        return Err("不允许降级或同版本替换主题包".into());
+                    }
+                }
+                (r, ctx.clone(), ctx.raw_signed.clone(), s.generation)
+            };
+            let candidates = self.resolve_download_candidates(&ctx_snapshot, &release).await?;
+            self.set_active_op(Some(ActiveOp {
+                id: id.into(),
+                phase: "下载主题包".into(),
+                downloaded: 0,
+                total: release.size,
+            }));
+            match self
+                .download_asset_candidates(
+                    candidates,
+                    LIMIT,
+                    Duration::from_secs(10),
+                    Duration::from_secs(12),
+                    Some((id, "下载主题包")),
+                )
+                .await
+            {
+                Ok(bytes) => break (release, raw_signed_catalog, generation, bytes),
+                Err(err) if err == "NOT_FOUND" && !retried_refresh => {
+                    // 缓存目录恰好遇到线上发布切换时自动补刷一次目录后重试。
+                    self.set_active_op(Some(ActiveOp {
+                        id: id.into(),
+                        phase: "刷新目录并重试".into(),
+                        downloaded: 0,
+                        total: 0,
+                    }));
+                    self.refresh().await?;
+                    retried_refresh = true;
+                    continue;
+                }
+                Err(err) => {
+                    return Err(if err == "NOT_FOUND" {
+                        "主题发布包不存在或已下架".into()
+                    } else {
+                        err
+                    });
                 }
             }
-            let url = Self::resolve_release_download_url(ctx, &r)?;
-            (r, url, ctx.raw_signed.clone(), s.generation)
         };
-        self.set_active_op(Some(ActiveOp {
-            id: id.into(),
-            phase: "下载主题包".into(),
-            downloaded: 0,
-            total: release.size,
-        }));
-        let raw = self
-            .download_asset(&download_url, LIMIT, Some((id, "下载主题包")))
-            .await?;
         self.set_active_op(Some(ActiveOp {
             id: id.into(),
             phase: "校验签名并解包".into(),
@@ -1590,10 +2267,18 @@ impl ThemeManager {
                 {
                     let mut s = self.state.recover_lock();
                     s.channel = channel.into();
-                    s.catalog_ctx = None;
+                    s.origin = None;
+                    let restored = restore_cached_catalog(&self.root, &s.origins, channel);
+                    if let Some(ctx) = restored {
+                        s.origin = ctx.origin.clone();
+                        s.catalog_ctx = Some(ctx);
+                    } else {
+                        s.catalog_ctx = None;
+                    }
                     s.error.clear();
                     s.generation = s.generation.saturating_add(1);
                 }
+                self.emit_changed();
                 drop(_op);
                 let _ = self.refresh().await;
                 return Ok(());
@@ -1949,6 +2634,8 @@ mod tests {
         let state = ThemeState {
             registry: ThemeRegistry::default(),
             catalog_ctx: None,
+            origins: Vec::new(),
+            origin: None,
             channel: "stable".into(),
             error: String::new(),
             transparency_applied: false,
@@ -2020,5 +2707,83 @@ mod tests {
                 .unwrap_or_else(|e| panic!("解析清单失败 {}: {e}", path.display()));
             parsed.validate().unwrap_or_else(|e| panic!("校验清单失败 {}: {e}", path.display()));
         }
+    }
+
+    #[test]
+    fn mirror_candidates_and_preview_safety_checks() {
+        let valid = "https://github.com/alove77580/opsdeck/releases/download/themes-v1/marry-liquid-glass-1.0.0.ostp";
+        let candidates = download_candidates(valid);
+        assert_eq!(candidates.len(), DEFAULT_MIRRORS.len() + 1);
+        assert_eq!(candidates[0], format!("https://gh-proxy.org/{valid}"));
+        assert_eq!(candidates.last().map(String::as_str), Some(valid));
+        assert!(download_candidates("https://evil.example.com/theme.ostp").is_empty());
+        assert!(download_candidates("https://github.com/other/repo/releases/download/themes-v1/a.ostp").is_empty());
+
+        assert!(safe_preview_asset_name("marry-liquid-glass-1.0.0-preview.svg").is_ok());
+        assert!(safe_preview_asset_name("card.webp").is_ok());
+        for bad in ["../a.svg", "sub/a.svg", "a\\b.svg", ".hidden.svg", "a.js", "a.html", ""] {
+            assert!(safe_preview_asset_name(bad).is_err(), "应拒绝非法预览图文件名: {bad}");
+        }
+
+        assert!(is_safe_svg_bytes(br#"<svg xmlns="http://www.w3.org/2000/svg"><text>turn on = off</text><rect width="10" height="10"/></svg>"#));
+        assert!(!is_safe_svg_bytes(br#"<svg><script>alert(1)</script></svg>"#));
+        assert!(!is_safe_svg_bytes(br#"<svg><foreignObject></foreignObject></svg>"#));
+        assert!(!is_safe_svg_bytes(br#"<svg onload="alert(1)"></svg>"#));
+        assert!(!is_safe_svg_bytes(br#"<svg/onclick=alert(1)></svg>"#));
+        assert!(!is_safe_svg_bytes(br#"<svg><a href="javascript:alert(1)"></a></svg>"#));
+
+        assert_eq!(catalog_cache_filename(None, "stable"), "catalog-stable.json");
+        let with_origin = catalog_cache_filename(Some("https://example.com"), "beta");
+        assert!(with_origin.starts_with("catalog-") && with_origin.ends_with("-beta.json"));
+        assert_eq!(
+            with_origin,
+            catalog_cache_filename(Some("https://example.com/"), "beta")
+        );
+
+        let root = std::env::temp_dir().join(format!("opsdeck-themes-test-{}", uuid::Uuid::new_v4().simple()));
+        let keep_file = preview_cache_path(&root, "marry-liquid-glass", "1.1.0", "marry-liquid-glass-1.1.0-preview.svg").unwrap();
+        let stale_ver = preview_cache_path(&root, "marry-liquid-glass", "1.0.0", "marry-liquid-glass-1.0.0-preview.svg").unwrap();
+        let stale_id = preview_cache_path(&root, "removed-pack", "1.0.0", "removed-pack-1.0.0-preview.svg").unwrap();
+        for p in [&keep_file, &stale_ver, &stale_id] {
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, b"<svg></svg>").unwrap();
+        }
+        assert!(local_preview_cached(&root, "marry-liquid-glass", "1.1.0", "marry-liquid-glass-1.1.0-preview.svg"));
+        let manifest: ThemeManifest = serde_json::from_slice(&format!(
+            r#"{{
+                "id": "marry-liquid-glass",
+                "name": "测试主题",
+                "author": "Lethe",
+                "version": "1.1.0",
+                "description": "d",
+                "category": "full-theme",
+                "apiVersion": 1,
+                "renderEngines": [],
+                "performanceTier": "light",
+                "entryCss": "theme.css",
+                "files": ["theme.css"]
+            }}"#
+        ).into_bytes()).unwrap();
+        let cat = ThemeCatalog {
+            schema_version: 1,
+            kind: Some("theme-catalog".into()),
+            revision: 2,
+            channel: "stable".into(),
+            themes: vec![ThemeRelease {
+                manifest,
+                url: "themes/marry-liquid-glass/versions/1.1.0/package.ostp".into(),
+                asset: Some("marry-liquid-glass-1.1.0.ostp".into()),
+                preview_asset: Some("marry-liquid-glass-1.1.0-preview.svg".into()),
+                sha256: "0".repeat(64),
+                size: 100,
+                preview_url: None,
+                revoked: false,
+            }],
+        };
+        prune_stale_previews(&root, &cat);
+        assert!(keep_file.exists());
+        assert!(!stale_ver.exists());
+        assert!(!stale_id.exists());
+        let _ = fs::remove_dir_all(&root);
     }
 }

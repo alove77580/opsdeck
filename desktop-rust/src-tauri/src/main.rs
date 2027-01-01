@@ -87,6 +87,7 @@ fn main() {
                 app.manage(lan);
             }
             themes::init(app.handle(), data_dir.clone());
+            themes::set_origins(app.handle(), gateway::default_endpoints());
             plugins::init(
                 app.handle(),
                 data_dir,

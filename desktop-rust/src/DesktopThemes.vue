@@ -8,6 +8,7 @@ import SettingsToggle from './SettingsToggle.vue'
 import { desktopAction } from './desktopClient'
 import {
   THEMES_CHANGED_EVENT,
+  THEMES_PROGRESS_EVENT,
   emptyThemeSnapshot,
   fetchThemeSnapshot,
   formatThemePackSize,
@@ -129,8 +130,9 @@ function itemRequiresTransparency(item: ThemePackItem): boolean {
 }
 
 function itemPreviewUrl(item: ThemePackItem): string {
-  if (brokenPreviews.value[item.id]) return ''
-  return (item.previewUrl || item.installedManifest?.previewUrl || item.manifest?.previewUrl || '').trim()
+  const url = (item.previewUrl || item.installedManifest?.previewUrl || item.manifest?.previewUrl || '').trim()
+  if (!url || brokenPreviews.value[url]) return ''
+  return url
 }
 
 function itemSizeText(item: ThemePackItem): string {
@@ -306,6 +308,15 @@ function onThemesChanged(event: Event) {
   void syncSnapshot()
 }
 
+function onThemesProgress(event: Event) {
+  const detail = (event as CustomEvent<ThemeSnapshot['operation'] | null>).detail
+  snapshot.value = {
+    ...snapshot.value,
+    operation: detail || null,
+    busy: Boolean(detail),
+  }
+}
+
 function onDesktopEvent(event: Event) {
   const detail = (event as CustomEvent<{ action?: string }>).detail
   if (detail?.action === 'themes-changed') void syncSnapshot()
@@ -331,21 +342,28 @@ watch(() => props.initialChannel, channel => {
 
 onMounted(async () => {
   window.addEventListener(THEMES_CHANGED_EVENT, onThemesChanged)
+  window.addEventListener(THEMES_PROGRESS_EVENT, onThemesProgress)
   window.addEventListener('yunduo:desktop', onDesktopEvent)
   window.addEventListener('keydown', onKeydown)
   await syncSnapshot()
+  let switchedChannel = false
   if (
     props.native &&
     (props.initialChannel === 'stable' || props.initialChannel === 'beta') &&
     snapshot.value.channel !== props.initialChannel
   ) {
+    switchedChannel = true
     await runAction('set-channel', { channel: props.initialChannel })
+  }
+  if (props.native && !switchedChannel && !snapshot.value.themes.length) {
+    await runAction('refresh')
   }
 })
 
 onUnmounted(() => {
   clearTimeout(statusTimer)
   window.removeEventListener(THEMES_CHANGED_EVENT, onThemesChanged)
+  window.removeEventListener(THEMES_PROGRESS_EVENT, onThemesProgress)
   window.removeEventListener('yunduo:desktop', onDesktopEvent)
   window.removeEventListener('keydown', onKeydown)
 })
@@ -489,7 +507,7 @@ onUnmounted(() => {
             :src="itemPreviewUrl(item)"
             :alt="item.manifest?.name || item.id"
             loading="lazy"
-            @error="brokenPreviews[item.id] = true"
+            @error="brokenPreviews[itemPreviewUrl(item)] = true"
           >
           <span v-else class="tm-preview-placeholder" aria-hidden="true">
             <Icon :name="themePackCategoryOf(item) === 'palette' ? 'palette' : themePackCategoryOf(item) === 'seasonal' ? 'sparkles' : 'grid'" :size="26" />
@@ -617,7 +635,7 @@ onUnmounted(() => {
                 v-if="itemPreviewUrl(detailItem)"
                 :src="itemPreviewUrl(detailItem)"
                 :alt="detailItem.manifest?.name || detailItem.id"
-                @error="brokenPreviews[detailItem.id] = true"
+                @error="brokenPreviews[itemPreviewUrl(detailItem)] = true"
               >
               <span v-else class="tm-preview-placeholder">
                 <Icon name="palette" :size="32" />

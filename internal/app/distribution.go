@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -71,6 +72,7 @@ type distributionState struct {
 }
 
 var distributionRepositoryPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+var distributionSHA256Pattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 func netPrivateDistributionHost(host string) bool {
 	ip := net.ParseIP(host)
@@ -219,9 +221,9 @@ func collectDistributionRelease(ctx context.Context, c distributionConfig, relea
 		}
 	}
 	entries := map[string]distributionEntry{}
-	channel, pointer, catalog := "stable", "release.json", "catalog-v2.json"
+	channel, pointer, catalog, themeCatalog := "stable", "release.json", "catalog-v2.json", "themes-catalog.json"
 	if release.Prerelease {
-		channel, pointer, catalog = "beta", "release-beta.json", "catalog-v2-beta.json"
+		channel, pointer, catalog, themeCatalog = "beta", "release-beta.json", "catalog-v2-beta.json", "themes-catalog-beta.json"
 	}
 	fetch := func(name, key string, target any) ([]byte, error) {
 		asset, ok := assets[name]
@@ -331,6 +333,86 @@ func collectDistributionRelease(ctx context.Context, c distributionConfig, relea
 			}
 			entries["/plugin-market/"+strings.TrimSuffix(plugin.URL, "package.opsp")+"release.json"] = distributionEntry{Body: signedRaw, URL: assets[releaseName].URL, Size: int64(len(signedRaw))}
 		}
+	} else if strings.HasPrefix(release.Tag, "themes-v") {
+		var payload struct {
+			SchemaVersion int    `json:"schemaVersion"`
+			Kind          string `json:"kind"`
+			Channel       string `json:"channel"`
+			Revision      int64  `json:"revision"`
+			Themes        []struct {
+				Manifest struct {
+					ID      string `json:"id"`
+					Version string `json:"version"`
+					Preview string `json:"preview"`
+				} `json:"manifest"`
+				URL          string `json:"url"`
+				Asset        string `json:"asset"`
+				PreviewAsset string `json:"previewAsset"`
+				SHA256       string `json:"sha256"`
+				Size         int64  `json:"size"`
+				Revoked      bool   `json:"revoked"`
+			} `json:"themes"`
+		}
+		raw, err := fetch(themeCatalog, distributionPluginKey, &payload)
+		if err != nil {
+			return nil, err
+		}
+		if payload.SchemaVersion != 1 || (payload.Kind != "" && payload.Kind != "theme-catalog") || payload.Channel != channel || payload.Revision <= 0 || len(payload.Themes) > 128 {
+			return nil, errors.New("主题发布通道无效")
+		}
+		entries["/theme-market/"+themeCatalog] = distributionEntry{Body: raw, URL: assets[themeCatalog].URL, Size: int64(len(raw))}
+		seenIDs := map[string]bool{}
+		for _, theme := range payload.Themes {
+			if theme.Manifest.ID == "" || seenIDs[theme.Manifest.ID] {
+				return nil, errors.New("主题发布条目重复或无效")
+			}
+			seenIDs[theme.Manifest.ID] = true
+			if theme.Revoked {
+				continue
+			}
+			assetBase := theme.Manifest.ID + "-" + theme.Manifest.Version
+			expectedURL := "themes/" + theme.Manifest.ID + "/versions/" + theme.Manifest.Version + "/package.ostp"
+			expectedAsset := assetBase + ".ostp"
+			if !themeMarketPathPattern.MatchString(theme.URL) || theme.URL != expectedURL || (theme.Asset != "" && theme.Asset != expectedAsset) || theme.Size < 22 || theme.Size > 16<<20 || !distributionSHA256Pattern.MatchString(theme.SHA256) {
+				return nil, errors.New("主题发布路径或摘要无效")
+			}
+			asset, ok := assets[expectedAsset]
+			if !ok || asset.Size != theme.Size {
+				return nil, errors.New("主题发布包不完整")
+			}
+			entries["/theme-market/"+theme.URL] = distributionEntry{URL: asset.URL, Size: asset.Size}
+			releaseName := assetBase + ".release.json"
+			var signed map[string]any
+			signedRaw, err := fetch(releaseName, distributionPluginKey, &signed)
+			if err != nil {
+				return nil, err
+			}
+			signedSize, _ := signed["size"].(float64)
+			signedPreview, _ := signed["previewAsset"].(string)
+			if signed["schemaVersion"] != float64(1) || signed["kind"] != "theme-release" || signed["url"] != theme.URL || signed["sha256"] != theme.SHA256 || int64(signedSize) != theme.Size || signed["revoked"] == true || (signed["asset"] != nil && signed["asset"] != expectedAsset) || signedPreview != theme.PreviewAsset {
+				return nil, errors.New("主题签名与目录不一致")
+			}
+			entries["/theme-market/"+strings.TrimSuffix(theme.URL, "package.ostp")+"release.json"] = distributionEntry{Body: signedRaw, URL: assets[releaseName].URL, Size: int64(len(signedRaw))}
+			if theme.PreviewAsset != "" {
+				expectedPrefix := assetBase + "-preview."
+				if theme.Manifest.Preview != "" {
+					ext := strings.ToLower(path.Ext(theme.Manifest.Preview))
+					if theme.PreviewAsset != assetBase+"-preview"+ext {
+						return nil, errors.New("主题预览图名称与清单不符")
+					}
+				}
+				previewRel := strings.TrimSuffix(theme.URL, "package.ostp") + theme.PreviewAsset
+				if !strings.HasPrefix(theme.PreviewAsset, expectedPrefix) || !themeMarketPathPattern.MatchString(previewRel) {
+					return nil, errors.New("主题预览图路径无效")
+				}
+				previewAsset, ok := assets[theme.PreviewAsset]
+				if !ok || previewAsset.Size <= 0 || previewAsset.Size > 1<<20 {
+					return nil, errors.New("主题预览图附件无效")
+				}
+				// 预览图仅缓存跳转 URL 与大小，避免二进制图片混入 JSON 缓存体。
+				entries["/theme-market/"+previewRel] = distributionEntry{URL: previewAsset.URL, Size: previewAsset.Size}
+			}
+		}
 	}
 	return entries, nil
 }
@@ -400,6 +482,9 @@ func (a *App) refreshDistribution(ctx context.Context) error {
 		}
 		if strings.HasPrefix(release.Tag, "plugins-v") {
 			kind = "plugins"
+		}
+		if strings.HasPrefix(release.Tag, "themes-v") {
+			kind = "themes"
 		}
 		if kind == "" {
 			continue

@@ -104,6 +104,7 @@ export interface ThemeSnapshot {
 }
 
 export const THEMES_CHANGED_EVENT = 'yunduo:themes-changed'
+export const THEMES_PROGRESS_EVENT = 'yunduo:themes-progress'
 
 export const THEME_LINK_IDS: Record<ThemePackCategory, string> = {
   full: 'opsdeck-theme-pack-full',
