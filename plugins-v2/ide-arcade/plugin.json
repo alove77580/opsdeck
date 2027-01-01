@@ -3,7 +3,7 @@
   "name": "摸鱼游戏中心",
   "description": "IDE 与设计稿伪装风本地及局域网联机游戏工作台，内置 18 款经典游戏、零 WebView 原生后台局域网侦测、右下角液态玻璃邀请弹窗、4 套工作台皮肤与 Esc 一键伪装。",
   "author": "Lethe",
-  "version": "1.6.2",
+  "version": "1.6.3",
   "apiVersion": 2,
   "dataVersion": 1,
   "engines": {

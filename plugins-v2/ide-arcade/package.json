@@ -1,6 +1,6 @@
 {
   "name": "opsdeck-plugin-ide-arcade",
-  "version": "1.0.0",
+  "version": "1.6.3",
   "private": true,
   "license": "AGPL-3.0-only",
   "type": "module",
