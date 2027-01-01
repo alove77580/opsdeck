@@ -1,5 +1,36 @@
 [
   {
+    "version": "0.2.51",
+    "date": "2027-01-02",
+    "summary": [
+      "插件宿主新增受控 cloud 云端桥接与按账号隔离的本地缓存，支持大存档 10 MiB 读写",
+      "官网云端模式禁用摸鱼云存档并返回 supported:false，插件静默进入本地模式不弹报错",
+      "外观市场对齐插件市场分发缓存与多镜像池，移除旧后端 GitHub 直连兜底"
+    ],
+    "items": [
+      {
+        "category": "feature",
+        "title": "插件宿主新增受控 cloud 云端桥接与账号缓存隔离",
+        "description": "gateway.rs 与 dynamic_plugins.rs 新增受白名单保护的 cloud.* 宿主能力（仅放行 /api/me、/api/plugin-saves/*、/api/arcade/*，不向插件 iframe 暴露原始 Cookie 或 Token）；plugin_package.rs 权限白名单新增 cloud；本地缓存按 (serverOrigin, userId) 哈希分目录隔离并支持旧存档一次性认领标记；单次云存档请求/响应上限扩至 10 MiB。"
+      },
+      {
+        "category": "fix",
+        "title": "官网云端登录态禁用摸鱼云存档并静默降级本地模式",
+        "description": "当 service_profile 为 official 时，gateway.rs 拒绝转发 /api/plugin-saves/* 与 /api/arcade/*，dynamic_plugins.rs 的 cloud.status 直接返回 supported:false 与 officialProfile:true，避免官网用户打开摸鱼插件时卡在同步失败弹窗。"
+      },
+      {
+        "category": "performance",
+        "title": "外观市场对齐多镜像池缓存与预览图本机缓存",
+        "description": "themes.rs、DesktopThemes.vue 与 themePacks.ts 对齐插件市场分发缓存、多镜像池与预览图本机缓存逻辑，并同步后端 theme_market.go 与 distribution.go 改动。"
+      },
+      {
+        "category": "upgrade",
+        "title": "移除旧后端 GitHub 直连兜底及无用 gzip 依赖",
+        "description": "清理主题市场旧后端直连 GitHub 兜底路径与冗余 gzip 依赖，统一走签名分发与镜像池。"
+      }
+    ]
+  },
+  {
     "version": "0.2.50",
     "date": "2026-12-31",
     "summary": [

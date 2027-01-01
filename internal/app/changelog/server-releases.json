@@ -1,5 +1,48 @@
 [
   {
+    "version": "0.2.95",
+    "date": "2027-01-02",
+    "summary": [
+      "私有部署新增按账号隔离的插件云存档、摸鱼云豆权威账本、同服账号借贷与聚合排行榜",
+      "官网云端模式统一返回 404 屏蔽摸鱼云存档与借贷接口，防止跨租户互看与大存档污染主库",
+      "对齐外观市场多镜像池缓存，优化官网流水线舞台与节日粒子合成，并统一后台列表分页筛选与排版"
+    ],
+    "items": [
+      {
+        "category": "feature",
+        "title": "新增插件云存档、摸鱼云豆账本、同服借贷与全服排行榜接口",
+        "description": "collab_schema.go 追加 V5 迁移（plugin_saves、arcade_wallets、arcade_ledger、arcade_loans、arcade_matches、arcade_stats）；plugin_saves.go 提供按 User.ID 硬隔离、自动 gzip 压缩与 ETag/409 乐观锁的存档读写；arcade_cloud.go 实现一次迁移、签到、成就、辅助兑换、悔棋、对局防刷结算、同服务器账号借贷及聚合排行榜接口。"
+      },
+      {
+        "category": "fix",
+        "title": "官网云端模式屏蔽摸鱼云存档与借贷接口",
+        "description": "当 AUTOSHIP_CLOUD_MODE=true 时，/api/plugin-saves/* 与 /api/arcade/* 统一返回 404，确保陌生官网租户不会通过排行榜/借贷互相可见，也避免大体积游戏存档写入官网主库。"
+      },
+      {
+        "category": "performance",
+        "title": "对齐外观市场分发缓存并优化官网渲染性能",
+        "description": "外观市场对齐插件市场分发缓存、多镜像池与预览图本机缓存；优化官网发布流水线舞台、节日粒子画布与毛玻璃合成性能。"
+      },
+      {
+        "category": "feature",
+        "title": "还原默认主题并统一后台列表分页筛选与弹窗编辑",
+        "description": "默认回归经典主题并将主题扩展拆至外观市场；统一管理后台与工作台列表的分页、筛选与弹窗编辑交互，并同步环境配置与 UI 重构改动。"
+      },
+      {
+        "category": "fix",
+        "title": "修复管理后台与站点表格列挤压及徽章换行",
+        "description": "修正多个管理与站点列表视图在常规宽度下的表格列挤压与状态徽章异常换行问题。"
+      }
+    ],
+    "fnosItems": [
+      {
+        "category": "upgrade",
+        "title": "同步内置服务端 v0.2.95（含飞牛云存档与云豆账本）",
+        "description": "随服务端 v0.2.95 打包 x86 / arm 原生 .fpk，启用 collabSchemaV5 云存档、权威云豆账本、同服账号借贷、排行榜及最新 Web 工作台界面。本次未涉及飞牛 .fpk 打包模板调整。"
+      }
+    ]
+  },
+  {
     "version": "0.2.92",
     "date": "2026-12-29",
     "summary": [
