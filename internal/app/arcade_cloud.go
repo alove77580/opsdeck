@@ -244,7 +244,15 @@ type arcadeLeaderboardEntry struct {
 }
 
 func (a *App) registerArcadeCloud(m *http.ServeMux) {
-	rt := func(pattern string, h http.HandlerFunc) { a.route(m, pattern, "", h) }
+	rt := func(pattern string, h http.HandlerFunc) {
+		a.route(m, pattern, "", func(w http.ResponseWriter, r *http.Request) {
+			if isCloudMode() {
+				fail(w, 404, "官网云端暂未启用摸鱼云存档")
+				return
+			}
+			h(w, r)
+		})
+	}
 	rt("GET /api/arcade/bootstrap", a.arcadeBootstrapHTTP)
 	rt("POST /api/arcade/init", a.arcadeInitHTTP)
 	rt("POST /api/arcade/migrate", a.arcadeMigrateHTTP)

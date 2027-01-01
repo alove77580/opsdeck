@@ -37,7 +37,15 @@ type pluginSaveMeta struct {
 }
 
 func (a *App) registerPluginSaves(m *http.ServeMux) {
-	rt := func(pattern string, h http.HandlerFunc) { a.route(m, pattern, "", h) }
+	rt := func(pattern string, h http.HandlerFunc) {
+		a.route(m, pattern, "", func(w http.ResponseWriter, r *http.Request) {
+			if isCloudMode() {
+				fail(w, 404, "官网云端暂未启用摸鱼云存档")
+				return
+			}
+			h(w, r)
+		})
+	}
 	rt("GET /api/plugin-saves/{pluginId}", a.pluginSavesListHTTP)
 	rt("GET /api/plugin-saves/{pluginId}/{slot}", a.pluginSaveGetHTTP)
 	rt("PUT /api/plugin-saves/{pluginId}/{slot}", a.pluginSavePutHTTP)

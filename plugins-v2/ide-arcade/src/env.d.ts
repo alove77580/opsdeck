@@ -110,8 +110,9 @@ declare interface OpsdeckCloudUser {
 }
 
 declare interface OpsdeckCloudStatus {
-  supported: true;
+  supported: boolean;
   loggedIn: boolean;
+  officialProfile?: boolean;
   unreachable?: boolean;
   serverOrigin: string | null;
   user: OpsdeckCloudUser | null;

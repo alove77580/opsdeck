@@ -2760,6 +2760,15 @@ fn is_valid_plugin_cloud_path(path: &str) -> bool {
     !(lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c"))
 }
 
+/// 返回当前是否处于官网云端模式（官网云端不启用摸鱼云存档/借贷/排行榜）。
+pub async fn is_official_profile(app: &tauri::AppHandle) -> bool {
+    let Some(bridge) = app.try_state::<PluginSession>() else {
+        return false;
+    };
+    let is_official = bridge.0.config.read().await.service_profile == "official";
+    is_official
+}
+
 /// 返回当前用于插件云端存档/联机同步的远程宿主源。
 pub async fn plugin_cloud_origin(app: &tauri::AppHandle) -> Option<String> {
     remote_target_origin(app).await
@@ -2786,6 +2795,9 @@ pub async fn plugin_cloud_request(
         .try_state::<PluginSession>()
         .ok_or("宿主会话尚未初始化")?;
     let state = &bridge.0;
+    if state.config.read().await.service_profile == "official" {
+        return Err("官网云端暂未启用摸鱼云存档".into());
+    }
     let remote = state
         .target
         .read()
@@ -2793,16 +2805,7 @@ pub async fn plugin_cloud_request(
         .clone()
         .ok_or("未配置远程服务器连接")?;
     let mut headers = HeaderMap::new();
-    if state.config.read().await.service_profile == "official" {
-        let official_headers = state.official_auth.headers().await;
-        if !official_headers.contains_key(header::AUTHORIZATION) {
-            return Ok(CloudHttpResponse {
-                status: 401,
-                json: serde_json::json!({ "error": "请先在主窗口登录" }),
-            });
-        }
-        headers.extend(official_headers);
-    } else {
+    {
         let Some(cookie) = state
             .session
             .read()

@@ -2588,6 +2588,21 @@ async fn handle_cloud_call(
 ) -> Result<Value, String> {
     let runtime = &server.runtime;
     let id = &server.manifest.id;
+    // 官网云端暂不启用摸鱼云存档、云豆账本与排行榜：直接返回不支持，让插件静默走本地模式。
+    if crate::gateway::is_official_profile(&runtime.app).await {
+        *server.verified_account.write().await = None;
+        if method == "cloud.status" {
+            return Ok(json!({
+                "supported": false,
+                "loggedIn": false,
+                "officialProfile": true,
+                "serverOrigin": Value::Null,
+                "user": Value::Null,
+                "reason": "官网云端暂未启用摸鱼云存档"
+            }));
+        }
+        return Err("官网云端暂未启用摸鱼云存档".into());
+    }
     match method {
         "cloud.status" => {
             let Some(server_origin) = crate::gateway::plugin_cloud_origin(&runtime.app).await else {

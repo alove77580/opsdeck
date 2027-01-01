@@ -464,10 +464,28 @@ export async function checkAccountSwitch(): Promise<void> {
   checkingSwitch = true
   try {
     const st = await withTimeout(api.status(), 8000, '检查账号状态')
+    const wasCloud = cloudState.mode === 'cloud'
+    if (st.supported === false || st.officialProfile) {
+      if (wasCloud) {
+        syncEpoch += 1
+        boundOrigin = null
+        boundUserId = null
+        setCloudProfileBridge({ suppressLocalFlush: true, onChange: null })
+        callbacks.onBeforeAccountSwitch?.()
+        clearAccountMemoryState()
+        clearProfilePrefsLocal()
+        cloudState.user = null
+        cloudState.serverOrigin = null
+        cloudState.mode = 'local'
+        cloudState.gateState = 'ready'
+        cloudState.syncStatus = 'idle'
+        setCloudProfileBridge({ suppressLocalFlush: false, onChange: null })
+        callbacks.onLoggedOut?.()
+      }
+      return
+    }
     const nextOrigin = st.serverOrigin ?? null
     const nextUserId = st.loggedIn && st.user ? st.user.id : null
-
-    const wasCloud = cloudState.mode === 'cloud'
     if (wasCloud && (!st.loggedIn || !nextUserId || nextUserId !== boundUserId || nextOrigin !== boundOrigin)) {
       if (st.unreachable) {
         cloudState.syncStatus = 'offline'
@@ -543,6 +561,19 @@ export async function bootCloudSync(cbs?: CloudSyncCallbacks): Promise<void> {
       const status = await withTimeout(api.status(), REQUEST_TIMEOUT_MS, '校验登录状态')
       if (epoch !== syncEpoch) return
       cloudState.serverOrigin = status.serverOrigin ?? null
+
+      if (status.supported === false || status.officialProfile) {
+        boundOrigin = null
+        boundUserId = null
+        cloudState.user = null
+        cloudState.serverOrigin = null
+        cloudState.mode = 'local'
+        cloudState.gateState = 'ready'
+        cloudState.syncStatus = 'idle'
+        setCloudProfileBridge({ suppressLocalFlush: false, onChange: null })
+        startWatcher()
+        return
+      }
 
       if (!status.loggedIn || !status.user) {
         if (status.unreachable) {
