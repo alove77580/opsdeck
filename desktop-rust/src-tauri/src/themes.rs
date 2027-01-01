@@ -1,5 +1,5 @@
 // 作者：Lethe；创建日期：2026-12-31。
-// 外观扩展包管理器：Ed25519 验签、纯静态无压缩 ZIP 安全解包、服务端分发缓存优先（回退 GitHub Releases 多镜像池）、预览图本机缓存及进度推送。
+// 外观扩展包管理器：Ed25519 验签、纯静态无压缩 ZIP 安全解包、服务端 /theme-market/ 缓存与镜像池分发、预览图本机缓存及进度推送。
 use crate::plugin_package::{self as package, Engines};
 use crate::sync_util::MutexRecover;
 use axum::{
@@ -22,16 +22,9 @@ pub const LIMIT: usize = 16 * 1024 * 1024;
 pub const MAX_FILES: usize = 64;
 pub const MAX_PLUGIN_CSS_BYTES: usize = 256 * 1024;
 const MAX_CATALOG_BYTES: usize = 4 * 1024 * 1024;
-const MAX_RELEASES_API_BYTES: usize = 8 * 1024 * 1024;
 const MAX_PREVIEW_BYTES: usize = 1024 * 1024;
 const GITHUB_REPO: &str = "alove77580/opsdeck";
 const RELEASE_TAG_PREFIX: &str = "themes-v";
-const DEFAULT_MIRRORS: &[&str] = &[
-    "https://gh-proxy.org/",
-    "https://v4.gh-proxy.org/",
-    "https://v6.gh-proxy.org/",
-    "https://cdn.gh-proxy.org/",
-];
 const STATIC_CSP: &str = "default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'";
 const ALLOWED_EXTS: &[&str] = &[".css", ".json", ".svg", ".png", ".jpg", ".jpeg", ".webp", ".woff2"];
 const PREVIEW_EXTS: &[&str] = &[".svg", ".png", ".jpg", ".jpeg", ".webp"];
@@ -167,9 +160,7 @@ struct ActiveOp {
 #[derive(Clone, Debug)]
 struct CatalogContext {
     catalog: ThemeCatalog,
-    origin: Option<String>,
-    release_tag: String,
-    assets: BTreeMap<String, String>,
+    origin: String,
     raw_signed: Vec<u8>,
 }
 
@@ -291,18 +282,6 @@ fn is_trusted_release_url(value: &str) -> bool {
         && !url.path().contains('\\')
 }
 
-fn download_candidates(url: &str) -> Vec<String> {
-    if !is_trusted_release_url(url) {
-        return Vec::new();
-    }
-    let mut out = Vec::with_capacity(DEFAULT_MIRRORS.len() + 1);
-    for prefix in DEFAULT_MIRRORS {
-        out.push(format!("{prefix}{url}"));
-    }
-    out.push(url.to_owned());
-    out
-}
-
 fn safe_preview_asset_name(name: &str) -> Result<(), String> {
     if name.is_empty()
         || name.len() > 200
@@ -364,14 +343,11 @@ fn is_safe_svg_bytes(bytes: &[u8]) -> bool {
     true
 }
 
-fn catalog_cache_filename(origin: Option<&str>, channel: &str) -> String {
-    match origin {
-        Some(o) => format!(
-            "catalog-{}-{channel}.json",
-            package::hash(o.trim_end_matches('/').as_bytes())
-        ),
-        None => format!("catalog-{channel}.json"),
-    }
+fn catalog_cache_filename(origin: &str, channel: &str) -> String {
+    format!(
+        "catalog-{}-{channel}.json",
+        package::hash(origin.trim_end_matches('/').as_bytes())
+    )
 }
 
 fn preview_cache_path(root: &Path, id: &str, version: &str, file_name: &str) -> Result<PathBuf, String> {
@@ -466,7 +442,7 @@ fn restore_cached_catalog(root: &Path, origins: &[String], channel: &str) -> Opt
         if trimmed.is_empty() {
             continue;
         }
-        let path = root.join(catalog_cache_filename(Some(trimmed), channel));
+        let path = root.join(catalog_cache_filename(trimmed, channel));
         if no_links(root, &path).is_err() {
             continue;
         }
@@ -476,25 +452,9 @@ fn restore_cached_catalog(root: &Path, origins: &[String], channel: &str) -> Opt
         if let Ok(catalog) = verify_catalog(&raw, channel) {
             return Some(CatalogContext {
                 catalog,
-                origin: Some(trimmed.to_owned()),
-                release_tag: String::new(),
-                assets: BTreeMap::new(),
+                origin: trimmed.to_owned(),
                 raw_signed: raw,
             });
-        }
-    }
-    let legacy = root.join(catalog_cache_filename(None, channel));
-    if no_links(root, &legacy).is_ok() {
-        if let Ok(raw) = fs::read(&legacy) {
-            if let Ok(catalog) = verify_catalog(&raw, channel) {
-                return Some(CatalogContext {
-                    catalog,
-                    origin: None,
-                    release_tag: String::new(),
-                    assets: BTreeMap::new(),
-                    raw_signed: raw,
-                });
-            }
         }
     }
     None
@@ -1157,16 +1117,14 @@ pub fn init(app: &tauri::AppHandle, data: PathBuf) {
             active.seasonal_pack.clone(),
         );
     }
-    let cached_catalog = restore_cached_catalog(&root, &[], &channel);
-    let cached_origin = cached_catalog.as_ref().and_then(|ctx| ctx.origin.clone());
     let manager = ThemeManager {
         app: app.clone(),
         root,
         state: Arc::new(Mutex::new(ThemeState {
             registry,
-            catalog_ctx: cached_catalog,
+            catalog_ctx: None,
             origins: Vec::new(),
-            origin: cached_origin,
+            origin: None,
             channel,
             error: String::new(),
             transparency_applied: false,
@@ -1227,7 +1185,7 @@ pub fn set_origins(app: &tauri::AppHandle, origins: Vec<String>) {
         let restored = restore_cached_catalog(&mgr.root, &normalized, &channel);
         let restored_any = restored.is_some();
         if let Some(ctx) = restored {
-            s.origin = ctx.origin.clone();
+            s.origin = Some(ctx.origin.clone());
             s.catalog_ctx = Some(ctx);
         }
         restored_any
@@ -1697,34 +1655,22 @@ impl ThemeManager {
         }
     }
 
-    async fn download_asset(
-        &self,
-        url: &str,
-        limit: usize,
-        progress: Option<(&str, &str)>,
-    ) -> Result<Vec<u8>, String> {
-        self.download_asset_candidates(
-            download_candidates(url),
-            limit,
-            Duration::from_secs(10),
-            Duration::from_secs(12),
-            progress,
-        )
-        .await
-    }
-
-    /// 优先从已配置的业务服务端内存缓存拉取签名主题目录，旧后端未支持 /theme-market/ 时自动退回 GitHub Releases。
+    /// 从已配置的业务服务端 /theme-market/ 缓存拉取签名主题目录（与插件市场完全一致，无直连 GitHub 兜底）。
     async fn fetch_release_catalog(
         &self,
         origins: &[String],
         channel: &str,
     ) -> Result<Option<CatalogContext>, String> {
+        if origins.is_empty() {
+            return Err("请在连接设置中配置远程外观市场地址".into());
+        }
         let catalog_asset_name = if channel == "beta" {
             "themes-catalog-beta.json"
         } else {
             "themes-catalog.json"
         };
-        let mut server_err = None;
+        let mut last_err = "外观市场连接失败".to_owned();
+        let mut all_not_found = true;
         for origin in origins {
             let clean_origin = origin.trim_end_matches('/');
             if clean_origin.is_empty() {
@@ -1743,99 +1689,31 @@ impl ThemeManager {
                     Ok(catalog) => {
                         return Ok(Some(CatalogContext {
                             catalog,
-                            origin: Some(clean_origin.to_owned()),
-                            release_tag: String::new(),
-                            assets: BTreeMap::new(),
+                            origin: clean_origin.to_owned(),
                             raw_signed,
                         }));
                     }
-                    Err(err) => server_err = Some(err),
+                    Err(err) => {
+                        all_not_found = false;
+                        last_err = err;
+                    }
                 },
-                Err(err) => server_err = Some(err),
-            }
-        }
-        match self.fetch_github_release_catalog(channel).await {
-            Ok(found) => Ok(found),
-            Err(fallback_err) => {
-                let _ = server_err;
-                Err(fallback_err)
-            }
-        }
-    }
-
-    async fn fetch_github_release_catalog(
-        &self,
-        channel: &str,
-    ) -> Result<Option<CatalogContext>, String> {
-        let api_url = format!(
-            "https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=100"
-        );
-        let resp = tokio::time::timeout(
-            Duration::from_secs(10),
-            self.client
-                .get(&api_url)
-                .header(reqwest::header::ACCEPT, "application/vnd.github+json")
-                .header(reqwest::header::USER_AGENT, "OpsDeck-Desktop")
-                .send(),
-        )
-        .await
-        .map_err(|_| "主题目录查询超时".to_owned())?
-        .map_err(|_| "暂无法连接 GitHub 查询主题目录".to_owned())?;
-        if resp.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-        if !resp.status().is_success() {
-            return Err("暂无法读取在线主题目录".into());
-        }
-        let body = crate::distribution::read_response(resp, MAX_RELEASES_API_BYTES).await?;
-        let releases: Vec<Value> =
-            serde_json::from_slice(&body).map_err(|_| "GitHub Release 目录格式无效")?;
-        let catalog_asset_name = if channel == "beta" {
-            "themes-catalog-beta.json"
-        } else {
-            "themes-catalog.json"
-        };
-        let matched = releases.into_iter().find_map(|rel| {
-            let draft = rel.get("draft").and_then(Value::as_bool).unwrap_or(true);
-            let prerelease = rel
-                .get("prerelease")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let tag = rel.get("tag_name").and_then(Value::as_str)?;
-            if draft || !tag.starts_with(RELEASE_TAG_PREFIX) {
-                return None;
-            }
-            if (channel == "stable" && prerelease) || (channel == "beta" && !prerelease) {
-                return None;
-            }
-            let mut assets = BTreeMap::new();
-            for asset in rel.get("assets").and_then(Value::as_array)? {
-                let name = asset.get("name").and_then(Value::as_str)?;
-                let dl = asset.get("browser_download_url").and_then(Value::as_str)?;
-                if is_trusted_release_url(dl) {
-                    assets.insert(name.to_owned(), dl.to_owned());
+                Err(err) => {
+                    if err != "NOT_FOUND" {
+                        all_not_found = false;
+                        last_err = err;
+                    }
                 }
             }
-            let catalog_url = assets.get(catalog_asset_name)?.clone();
-            Some((tag.to_owned(), catalog_url, assets))
-        });
-        let Some((release_tag, catalog_url, assets)) = matched else {
-            return Ok(None);
-        };
-        let raw_signed = self
-            .download_asset(&catalog_url, MAX_CATALOG_BYTES, None)
-            .await?;
-        let catalog = verify_catalog(&raw_signed, channel)?;
-        Ok(Some(CatalogContext {
-            catalog,
-            origin: None,
-            release_tag,
-            assets,
-            raw_signed,
-        }))
+        }
+        if all_not_found {
+            Ok(None)
+        } else {
+            Err(last_err)
+        }
     }
 
-    /// 异步预取未安装（或待更新）主题的预览图到本机缓存，复用镜像池并按单版本保留。
+    /// 异步预取未安装（或待更新）主题的预览图到本机缓存，统一经服务端 /api/distribution/resolve 镜像池下载并按单版本保留。
     fn spawn_preview_prefetch(&self, ctx: &CatalogContext, generation: u64) {
         let mut tasks = Vec::new();
         {
@@ -1857,27 +1735,11 @@ impl ThemeManager {
                 {
                     continue;
                 }
-                let github_url = ctx
-                    .assets
-                    .get(preview_asset)
-                    .cloned()
-                    .or_else(|| {
-                        if !ctx.release_tag.is_empty() {
-                            let url = format!(
-                                "https://github.com/{GITHUB_REPO}/releases/download/{}/{}",
-                                ctx.release_tag, preview_asset
-                            );
-                            is_trusted_release_url(&url).then_some(url)
-                        } else {
-                            None
-                        }
-                    });
                 tasks.push((
                     r.manifest.id.clone(),
                     r.manifest.version.clone(),
                     preview_asset.to_owned(),
                     ctx.origin.clone(),
-                    github_url,
                 ));
             }
         }
@@ -1892,26 +1754,16 @@ impl ThemeManager {
                 return;
             }
             let mut saved_any = false;
-            for (id, version, preview_asset, origin, github_url) in tasks {
+            for (id, version, preview_asset, origin) in tasks {
                 if mgr.state.recover_lock().generation != generation {
                     return;
                 }
                 let Ok(dest) = preview_cache_path(&mgr.root, &id, &version, &preview_asset) else {
                     continue;
                 };
-                let mut candidates = Vec::new();
-                if let Some(ref o) = origin {
-                    let market_path =
-                        format!("/theme-market/themes/{id}/versions/{version}/{preview_asset}");
-                    candidates = crate::distribution::urls(&mgr.client, o, &market_path).await;
-                }
-                if let Some(ref gh) = github_url {
-                    for url in download_candidates(gh) {
-                        if !candidates.contains(&url) {
-                            candidates.push(url);
-                        }
-                    }
-                }
+                let market_path =
+                    format!("/theme-market/themes/{id}/versions/{version}/{preview_asset}");
+                let candidates = crate::distribution::urls(&mgr.client, &origin, &market_path).await;
                 if candidates.is_empty() {
                     continue;
                 }
@@ -1980,7 +1832,7 @@ impl ThemeManager {
             Ok(Some(ctx)) => {
                 let checkpoint = self
                     .root
-                    .join(catalog_cache_filename(ctx.origin.as_deref(), &channel));
+                    .join(catalog_cache_filename(&ctx.origin, &channel));
                 if no_links(&self.root, &checkpoint).is_ok() {
                     if let Ok(old_raw) = fs::read(&checkpoint) {
                         if let Ok(old_cat) = verify_catalog(&old_raw, &channel) {
@@ -2009,7 +1861,7 @@ impl ThemeManager {
                 let ctx_for_prefetch = ctx.clone();
                 let mut s = self.state.recover_lock();
                 if s.generation == generation {
-                    s.origin = ctx.origin.clone();
+                    s.origin = Some(ctx.origin.clone());
                     s.catalog_ctx = Some(ctx);
                     s.error.clear();
                 }
@@ -2031,57 +1883,13 @@ impl ThemeManager {
         }
     }
 
-    fn resolve_release_download_url(ctx: &CatalogContext, release: &ThemeRelease) -> Result<String, String> {
-        if is_trusted_release_url(&release.url) {
-            return Ok(release.url.clone());
-        }
-        if let Some(asset_name) = &release.asset {
-            if let Some(found) = ctx.assets.get(asset_name) {
-                return Ok(found.clone());
-            }
-        }
-        if let Some(found) = ctx.assets.get(&release.url) {
-            return Ok(found.clone());
-        }
-        if let Some(base_name) = release.url.rsplit('/').next() {
-            if let Some(found) = ctx.assets.get(base_name) {
-                return Ok(found.clone());
-            }
-        }
-        if ctx.release_tag.is_empty() {
-            return Err("主题包下载地址尚未解析".into());
-        }
-        let candidate = format!(
-            "https://github.com/{GITHUB_REPO}/releases/download/{}/{}",
-            ctx.release_tag,
-            release.url.trim_start_matches('/')
-        );
-        if is_trusted_release_url(&candidate) {
-            Ok(candidate)
-        } else {
-            Err("主题包下载地址不受信任".into())
-        }
-    }
-
     async fn resolve_download_candidates(
         &self,
         ctx: &CatalogContext,
         release: &ThemeRelease,
     ) -> Result<Vec<String>, String> {
-        let mut candidates = Vec::new();
-        if let Some(origin) = &ctx.origin {
-            let market_path = format!("/theme-market/{}", release.url.trim_start_matches('/'));
-            candidates = crate::distribution::urls(&self.client, origin, &market_path).await;
-        }
-        if candidates.len() <= 1 {
-            if let Ok(url) = Self::resolve_release_download_url(ctx, release) {
-                for candidate in download_candidates(&url) {
-                    if !candidates.contains(&candidate) {
-                        candidates.push(candidate);
-                    }
-                }
-            }
-        }
+        let market_path = format!("/theme-market/{}", release.url.trim_start_matches('/'));
+        let candidates = crate::distribution::urls(&self.client, &ctx.origin, &market_path).await;
         if candidates.is_empty() {
             Err("主题包下载地址不受信任".into())
         } else {
@@ -2099,14 +1907,7 @@ impl ThemeManager {
             .recover_lock()
             .catalog_ctx
             .as_ref()
-            .is_some_and(|ctx| {
-                ctx.catalog.themes.iter().any(|r| {
-                    r.manifest.id == id
-                        && (ctx.origin.is_some()
-                            || is_trusted_release_url(&r.url)
-                            || !ctx.release_tag.is_empty())
-                })
-            });
+            .is_some_and(|ctx| ctx.catalog.themes.iter().any(|r| r.manifest.id == id));
         if !has_catalog {
             self.set_active_op(Some(ActiveOp {
                 id: id.into(),
@@ -2270,7 +2071,7 @@ impl ThemeManager {
                     s.origin = None;
                     let restored = restore_cached_catalog(&self.root, &s.origins, channel);
                     if let Some(ctx) = restored {
-                        s.origin = ctx.origin.clone();
+                        s.origin = Some(ctx.origin.clone());
                         s.catalog_ctx = Some(ctx);
                     } else {
                         s.catalog_ctx = None;
@@ -2710,14 +2511,14 @@ mod tests {
     }
 
     #[test]
-    fn mirror_candidates_and_preview_safety_checks() {
-        let valid = "https://github.com/alove77580/opsdeck/releases/download/themes-v1/marry-liquid-glass-1.0.0.ostp";
-        let candidates = download_candidates(valid);
-        assert_eq!(candidates.len(), DEFAULT_MIRRORS.len() + 1);
-        assert_eq!(candidates[0], format!("https://gh-proxy.org/{valid}"));
-        assert_eq!(candidates.last().map(String::as_str), Some(valid));
-        assert!(download_candidates("https://evil.example.com/theme.ostp").is_empty());
-        assert!(download_candidates("https://github.com/other/repo/releases/download/themes-v1/a.ostp").is_empty());
+    fn preview_safety_and_cache_checks() {
+        assert!(is_trusted_release_url(
+            "https://github.com/alove77580/opsdeck/releases/download/themes-v1/marry-liquid-glass-1.0.0.ostp"
+        ));
+        assert!(!is_trusted_release_url("https://evil.example.com/theme.ostp"));
+        assert!(!is_trusted_release_url(
+            "https://github.com/other/repo/releases/download/themes-v1/a.ostp"
+        ));
 
         assert!(safe_preview_asset_name("marry-liquid-glass-1.0.0-preview.svg").is_ok());
         assert!(safe_preview_asset_name("card.webp").is_ok());
@@ -2732,12 +2533,11 @@ mod tests {
         assert!(!is_safe_svg_bytes(br#"<svg/onclick=alert(1)></svg>"#));
         assert!(!is_safe_svg_bytes(br#"<svg><a href="javascript:alert(1)"></a></svg>"#));
 
-        assert_eq!(catalog_cache_filename(None, "stable"), "catalog-stable.json");
-        let with_origin = catalog_cache_filename(Some("https://example.com"), "beta");
+        let with_origin = catalog_cache_filename("https://example.com", "beta");
         assert!(with_origin.starts_with("catalog-") && with_origin.ends_with("-beta.json"));
         assert_eq!(
             with_origin,
-            catalog_cache_filename(Some("https://example.com/"), "beta")
+            catalog_cache_filename("https://example.com/", "beta")
         );
 
         let root = std::env::temp_dir().join(format!("opsdeck-themes-test-{}", uuid::Uuid::new_v4().simple()));
